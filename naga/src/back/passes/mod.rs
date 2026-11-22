@@ -26,6 +26,7 @@ and removes everything the entry points don't use.
 )]
 
 mod emit;
+mod loop_bounding;
 
 use alloc::{borrow::Cow, boxed::Box};
 
@@ -65,12 +66,17 @@ pub struct PassOptions {
 pub(crate) struct Passes {
     /// See [`PassOptions::compact`].
     pub compact: bool,
+    /// Run [`loop_bounding`].
+    pub loop_bounding: bool,
 }
 
 impl From<PassOptions> for Passes {
     fn from(options: PassOptions) -> Self {
         let PassOptions { compact } = options;
-        Self { compact }
+        Self {
+            compact,
+            loop_bounding: false,
+        }
     }
 }
 
@@ -79,17 +85,25 @@ impl From<PassOptions> for Passes {
 /// Return the module the backend should write and its [`ModuleInfo`], which
 /// are `module` and `info` themselves if no pass changed anything.
 pub(crate) fn run<'a>(
-    module: Cow<'a, Module>,
+    mut module: Cow<'a, Module>,
     info: &'a ModuleInfo,
     passes: &Passes,
 ) -> Result<(Cow<'a, Module>, Cow<'a, ModuleInfo>), PassError> {
-    let Passes { compact } = *passes;
+    let Passes {
+        compact,
+        loop_bounding,
+    } = *passes;
     // Each pass calls `Cow::to_mut` only if it will change the module, which
     // copies a borrowed module and is free for an owned one, reports whether
     // it changed it, and adds what it left for compaction to remove to
     // `dropped`.
-    let changed = false;
+    let mut changed = false;
     let dropped = Dropped::default();
+    // Loop bounding runs before any pass that writes loops of its own, so
+    // those loops aren't bounded.
+    if loop_bounding {
+        changed |= loop_bounding::run(&mut module);
+    }
     finish(module, info, changed, compact, &dropped)
 }
 
