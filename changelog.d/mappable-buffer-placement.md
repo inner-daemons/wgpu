@@ -3,4 +3,4 @@ category = "changes"
 area = "general"
 +++
 
-Mappable buffers are placed in host memory on every backend: cached for `MAP_READ`, write-combined for `MAP_WRITE`. On Vulkan, staging buffers and `MAP_WRITE` buffers with GPU usages no longer use the BAR/ReBAR VRAM window, and `MAP_READ | MAP_WRITE` buffers no longer use uncached memory.
+`MAP_WRITE` buffers without `MAP_READ`, including staging buffers, are now placed in host memory on Vulkan instead of CPU-visible VRAM (BAR/ReBAR). On discrete GPUs, GPU access to `MAP_WRITE` buffers with other GPU usages is slower than before; use a non-mappable buffer with `Queue::write_buffer` for GPU-heavy data. Buffers with both `MAP_READ` and `MAP_WRITE` now use CPU-cached memory on Vulkan, DX12 and Metal.
