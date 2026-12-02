@@ -1,20 +1,21 @@
 /*!
 IR passes that backends run on a module before writing it.
 
-Each backend calls `run` on the module it is given, which the caller may pass
-by reference or by value. The caller decides which entry points the module
-contains, must replace its overrides with constants first, for example with
+Each backend calls `run` on the module it is given, a [`Cow`] the caller may
+pass borrowed or owned, and the module's [`ModuleInfo`]. The caller decides
+which entry points the module contains, must replace its overrides with
+constants first, for example with
 [`process_overrides`](crate::back::pipeline_constants::process_overrides), and
-must have validated it. Backends don't take a [`ModuleInfo`]: `run` validates
-the module after the passes and returns its info.
+must have validated it.
 
 A pass that changes a borrowed module works on a copy; an owned module is
 changed in place. A pass may leave unused items, forward references among a
 function's expressions, and calls to functions that come later in the arena:
 if any pass changed the module, the runner compacts it, which removes the
-unused items and puts the rest in order, before validating it. With
-[`PassOptions::compact`], the runner always compacts, and removes everything
-the entry points don't use.
+unused items and puts the rest in order, then validates it again and returns
+the new info. If no pass changed the module, the runner returns the module and
+info it was given. With [`PassOptions::compact`], the runner always compacts,
+and removes everything the entry points don't use.
 */
 #![cfg_attr(
     not(any(glsl_out, hlsl_out, msl_out, spv_out)),
@@ -73,14 +74,15 @@ impl From<PassOptions> for Passes {
     }
 }
 
-/// Run `passes` on `module`, and validate the result.
+/// Run `passes` on `module`, whose validation results are `info`.
 ///
-/// Return the module the backend should write, which is `module` itself if no
-/// pass changed anything, and its [`ModuleInfo`].
+/// Return the module the backend should write and its [`ModuleInfo`], which
+/// are `module` and `info` themselves if no pass changed anything.
 pub(crate) fn run<'a>(
     module: Cow<'a, Module>,
+    info: &'a ModuleInfo,
     passes: &Passes,
-) -> Result<(Cow<'a, Module>, ModuleInfo), PassError> {
+) -> Result<(Cow<'a, Module>, Cow<'a, ModuleInfo>), PassError> {
     let Passes { compact } = *passes;
     // Each pass calls `Cow::to_mut` only if it will change the module, which
     // copies a borrowed module and is free for an owned one, reports whether
@@ -88,11 +90,11 @@ pub(crate) fn run<'a>(
     // `dropped`.
     let changed = false;
     let dropped = Dropped::default();
-    finish(module, changed, compact, &dropped)
+    finish(module, info, changed, compact, &dropped)
 }
 
 /// Compact `module` if a pass `changed` it or `compact` is set, and validate
-/// it.
+/// it again. Otherwise return `module` and `info` unchanged.
 ///
 /// Compaction removes the items in `dropped`, and with `compact` everything
 /// else unused too. Named expressions count as used, so a pass that leaves an
@@ -100,16 +102,19 @@ pub(crate) fn run<'a>(
 /// rule described in [`ReorderError`].
 fn finish<'a>(
     mut module: Cow<'a, Module>,
+    info: &'a ModuleInfo,
     changed: bool,
     compact: bool,
     dropped: &Dropped,
-) -> Result<(Cow<'a, Module>, ModuleInfo), PassError> {
+) -> Result<(Cow<'a, Module>, Cow<'a, ModuleInfo>), PassError> {
     if compact {
         try_compact(module.to_mut(), KeepUnused::No, dropped)?;
     } else if changed {
         // The caller chose what the module contains, so keep what's unused.
         try_compact(module.to_mut(), KeepUnused::Yes, dropped)?;
+    } else {
+        return Ok((module, Cow::Borrowed(info)));
     }
     let info = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module)?;
-    Ok((module, info))
+    Ok((module, Cow::Owned(info)))
 }

@@ -75,7 +75,7 @@ use alloc::{
 };
 use core::fmt::{Error as FmtError, Write};
 
-use crate::{arena::Handle, back::TaskDispatchLimits, ir, proc::index};
+use crate::{arena::Handle, back::TaskDispatchLimits, ir, proc::index, valid::ModuleInfo};
 
 mod hoist;
 mod keywords;
@@ -840,13 +840,14 @@ pub struct TranslationInfo {
     pub entry_point_names: Vec<Result<String, EntryPointError>>,
 }
 
-pub fn write_string<'m>(
-    module: impl Into<alloc::borrow::Cow<'m, crate::Module>>,
+pub fn write_string(
+    module: alloc::borrow::Cow<'_, crate::Module>,
+    info: &ModuleInfo,
     options: &Options,
     pipeline_options: &PipelineOptions,
 ) -> Result<(String, TranslationInfo), Error> {
     let mut w = Writer::new(String::new());
-    let info = w.write(module, options, pipeline_options)?;
+    let info = w.write(module, info, options, pipeline_options)?;
     Ok((w.finish(), info))
 }
 

@@ -4,6 +4,8 @@ Test SPIR-V backend capability checks.
 
 #![cfg(all(feature = "wgsl-in", spv_out))]
 
+use alloc::borrow::Cow;
+
 use spirv::Capability as Ca;
 
 use rspirv::binary::Disassemble;
@@ -19,13 +21,15 @@ fn capabilities_used(source: &str) -> naga::FastIndexSet<Ca> {
         );
     });
 
-    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
         .validate(&module)
         .expect("validation failed");
 
     let mut words = vec![];
     let mut writer = spv::Writer::new(&spv::Options::default()).unwrap();
-    writer.write(&module, None, &None, &mut words).unwrap();
+    writer
+        .write(Cow::Borrowed(&module), &info, None, &None, &mut words)
+        .unwrap();
     writer.get_capabilities_used().clone()
 }
 
@@ -246,7 +250,7 @@ fn f16_io_capabilities() {
     use naga::valid;
 
     let module = naga::front::wgsl::parse_str(source).unwrap();
-    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
         .validate(&module)
         .unwrap();
 
@@ -259,7 +263,13 @@ fn f16_io_capabilities() {
     let mut words_native = vec![];
     let mut writer_native = spv::Writer::new(&options_native).unwrap();
     writer_native
-        .write(&module, None, &None, &mut words_native)
+        .write(
+            Cow::Borrowed(&module),
+            &info,
+            None,
+            &None,
+            &mut words_native,
+        )
         .unwrap();
     let caps_native = writer_native.get_capabilities_used();
 
@@ -275,7 +285,13 @@ fn f16_io_capabilities() {
     let mut words_polyfill = vec![];
     let mut writer_polyfill = spv::Writer::new(&options_polyfill).unwrap();
     writer_polyfill
-        .write(&module, None, &None, &mut words_polyfill)
+        .write(
+            Cow::Borrowed(&module),
+            &info,
+            None,
+            &None,
+            &mut words_polyfill,
+        )
         .unwrap();
     let caps_polyfill = writer_polyfill.get_capabilities_used();
 
@@ -310,7 +326,7 @@ fn f16_io_polyfill_codegen() {
     use naga::{back::spv, valid};
 
     let module = naga::front::wgsl::parse_str(source).unwrap();
-    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
         .validate(&module)
         .unwrap();
 
@@ -322,7 +338,13 @@ fn f16_io_polyfill_codegen() {
     let mut words_native = vec![];
     let mut writer_native = spv::Writer::new(&options_native).unwrap();
     writer_native
-        .write(&module, None, &None, &mut words_native)
+        .write(
+            Cow::Borrowed(&module),
+            &info,
+            None,
+            &None,
+            &mut words_native,
+        )
         .unwrap();
     let caps_native = writer_native.get_capabilities_used();
     let dis_native = rspirv::dr::load_words(words_native).unwrap().disassemble();
@@ -339,7 +361,13 @@ fn f16_io_polyfill_codegen() {
     let mut words_polyfill = vec![];
     let mut writer_polyfill = spv::Writer::new(&options_polyfill).unwrap();
     writer_polyfill
-        .write(&module, None, &None, &mut words_polyfill)
+        .write(
+            Cow::Borrowed(&module),
+            &info,
+            None,
+            &None,
+            &mut words_polyfill,
+        )
         .unwrap();
     let caps_polyfill = writer_polyfill.get_capabilities_used();
     let dis_polyfill = rspirv::dr::load_words(words_polyfill)

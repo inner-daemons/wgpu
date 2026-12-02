@@ -2,6 +2,8 @@
 //!
 //! There are also some validation tests in [`wgsl_errors`](super::wgsl_errors).
 
+use alloc::borrow::Cow;
+
 use naga::{
     ir::{self, Expression, Function, Module, Scalar},
     valid::{self, Capabilities, ModuleInfo, ValidationFlags},
@@ -714,7 +716,7 @@ fn no_flat_first_in_glsl() {
     } = DummyInterpolationShader::new(naga::Interpolation::Flat, Some(naga::Sampling::First));
 
     let mut validator = naga::valid::Validator::new(Default::default(), Default::default());
-    validator.validate(&module).unwrap();
+    let module_info = validator.validate(&module).unwrap();
 
     let options = Default::default();
     let pipeline_options = naga::back::glsl::PipelineOptions {
@@ -729,9 +731,11 @@ fn no_flat_first_in_glsl() {
         Default::default(),
     );
 
-    let err = glsl_writer.write(&module).expect_err(&format!(
-        "`{interpolate_attr}` should fail backend validation"
-    ));
+    let err = glsl_writer
+        .write(Cow::Borrowed(&module), &module_info)
+        .expect_err(&format!(
+            "`{interpolate_attr}` should fail backend validation"
+        ));
 
     assert!(matches!(
         err,
@@ -751,7 +755,7 @@ fn no_linear_interpolation_in_glsl_es() {
     } = DummyInterpolationShader::new(naga::Interpolation::Linear, None);
 
     let mut validator = naga::valid::Validator::new(Default::default(), valid::Capabilities::all());
-    validator.validate(&module).unwrap();
+    let module_info = validator.validate(&module).unwrap();
 
     let options = naga::back::glsl::Options {
         version: naga::back::glsl::Version::Embedded {
@@ -771,7 +775,7 @@ fn no_linear_interpolation_in_glsl_es() {
         &pipeline_options,
         Default::default(),
     )
-    .write(&module)
+    .write(Cow::Borrowed(&module), &module_info)
     .err()
     .unwrap_or_else(|| {
         panic!("`{interpolate_attr}` should fail backend validation on GLSL ES");
@@ -2174,11 +2178,11 @@ fn write_spv_with_entry_point_name_len(name_len: usize) -> Vec<u32> {
     let source = format!("@compute @workgroup_size(1) fn {name}() {{}}");
 
     let module = naga::front::wgsl::parse_str(&source).unwrap();
-    naga::valid::Validator::new(Default::default(), Default::default())
+    let info = naga::valid::Validator::new(Default::default(), Default::default())
         .validate(&module)
         .unwrap();
 
-    naga::back::spv::write_vec(&module, &Default::default(), None).unwrap()
+    naga::back::spv::write_vec(Cow::Borrowed(&module), &info, &Default::default(), None).unwrap()
 }
 
 /// Ensure we behave when entry-point name is at its limit.

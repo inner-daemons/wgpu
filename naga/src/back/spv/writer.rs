@@ -4056,15 +4056,16 @@ impl Writer {
         Ok(())
     }
 
-    pub fn write<'m>(
+    pub fn write(
         &mut self,
-        ir_module: impl Into<alloc::borrow::Cow<'m, crate::Module>>,
+        ir_module: alloc::borrow::Cow<'_, crate::Module>,
+        info: &ModuleInfo,
         pipeline_options: Option<&PipelineOptions>,
         debug_info: &Option<DebugInfo>,
         words: &mut Vec<Word>,
     ) -> Result<(), Error> {
-        let (ir_module, info) = crate::back::passes::run(ir_module.into(), &self.passes.into())?;
-        let (ir_module, info) = (&*ir_module, &info);
+        let (ir_module, info) = crate::back::passes::run(ir_module, info, &self.passes.into())?;
+        let (ir_module, info) = (&*ir_module, &*info);
         self.reset();
 
         // Try to find the entry point and corresponding index
