@@ -42,29 +42,29 @@ layout(set = 0, binding = 3, std430) buffer _26_25
 
 void main()
 {
-    mat3x2 _55 = mat3x2(_16._m0._m0, _16._m0._m1, _16._m0._m2);
-    vec2 _65;
+    mat3x2 _51 = mat3x2(_16._m0._m0, _16._m0._m1, _16._m0._m2);
+    vec2 _61;
     if (gl_LocalInvocationIndex < 3u)
     {
-        _65 = _55[gl_LocalInvocationIndex];
+        _61 = _51[gl_LocalInvocationIndex];
     }
     else
     {
-        _65 = vec2(0.0);
+        _61 = vec2(0.0);
     }
-    _25._m0[0u] = _65;
+    _25._m0[0u] = _61;
     _25._m0[1u] = _19._m0[min(gl_LocalInvocationIndex, 1u)]._m1;
-    mat3x2 _82 = mat3x2(_19._m0[min(gl_LocalInvocationIndex, 1u)]._m0, _19._m0[min(gl_LocalInvocationIndex, 1u)]._m1, _19._m0[min(gl_LocalInvocationIndex, 1u)]._m2);
-    vec2 _88;
+    mat3x2 _80 = mat3x2(_19._m0[min(gl_LocalInvocationIndex, 1u)]._m0, _19._m0[min(gl_LocalInvocationIndex, 1u)]._m1, _19._m0[min(gl_LocalInvocationIndex, 1u)]._m2);
+    vec2 _86;
     if (gl_LocalInvocationIndex < 3u)
     {
-        _88 = _82[gl_LocalInvocationIndex];
+        _86 = _80[gl_LocalInvocationIndex];
     }
     else
     {
-        _88 = vec2(0.0);
+        _86 = vec2(0.0);
     }
-    _25._m0[2u] = _88;
+    _25._m0[2u] = _86;
     _25._m0[3u] = _22._m0[min(gl_LocalInvocationIndex, 1u)].xy;
 }
 
