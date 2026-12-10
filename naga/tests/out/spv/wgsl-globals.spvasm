@@ -1,7 +1,7 @@
 ; SPIR-V
 ; Version: 1.1
 ; Generator: rspirv
-; Bound: 197
+; Bound: 192
 OpCapability Shader
 OpExtension "SPV_KHR_storage_buffer_storage_class"
 %1 = OpExtInstImport "GLSL.std.450"
@@ -140,18 +140,17 @@ OpDecorate %98 BuiltIn LocalInvocationIndex
 %140 = OpConstant  %7  264
 %142 = OpTypePointer Uniform %26
 %143 = OpTypePointer Uniform %25
-%144 = OpTypePointer Uniform %10
-%151 = OpConstant  %7  3
-%155 = OpTypePointer Uniform %17
-%156 = OpTypePointer Uniform %16
-%157 = OpTypePointer Uniform %12
-%162 = OpConstant  %7  7
-%174 = OpConstant  %7  6
-%176 = OpTypePointer StorageBuffer %10
-%179 = OpConstant  %7  5
-%181 = OpTypePointer Uniform %4
-%184 = OpConstant  %7  4
-%196 = OpConstant  %21  2
+%151 = OpTypePointer Uniform %17
+%152 = OpTypePointer Uniform %16
+%153 = OpTypePointer Uniform %12
+%158 = OpConstant  %7  7
+%168 = OpConstant  %7  6
+%170 = OpTypePointer StorageBuffer %10
+%173 = OpConstant  %7  5
+%175 = OpTypePointer Uniform %4
+%176 = OpConstant  %7  3
+%179 = OpConstant  %7  4
+%191 = OpConstant  %21  2
 %56 = OpFunction  %2  None %57
 %55 = OpFunctionParameter  %8
 %54 = OpLabel
@@ -237,55 +236,51 @@ OpBranch %138
 %138 = OpLabel
 OpControlBarrier %18 %18 %140
 %141 = OpFunctionCall  %2  %60
-%145 = OpAccessChain  %144  %114 %63 %63 %63
-%146 = OpLoad  %10  %145
-%147 = OpAccessChain  %144  %114 %63 %63 %115
-%148 = OpLoad  %10  %147
-%149 = OpAccessChain  %144  %114 %63 %63 %18
-%150 = OpLoad  %10  %149
-%152 = OpAccessChain  %144  %114 %63 %63 %151
-%153 = OpLoad  %10  %152
-%154 = OpCompositeConstruct  %20  %146 %148 %150 %153
-%158 = OpAccessChain  %157  %112 %63 %63 %63
-%159 = OpLoad  %12  %158
-%160 = OpMatrixTimesVector  %10  %154 %159
-%161 = OpCompositeExtract  %4  %160 0
-%163 = OpAccessChain  %134  %29 %162
-OpStore %163 %161
-%164 = OpAccessChain  %144  %110 %63
-%165 = OpLoad  %10  %164
-%166 = OpAccessChain  %144  %110 %115
-%167 = OpLoad  %10  %166
-%168 = OpAccessChain  %144  %110 %18
-%169 = OpLoad  %10  %168
-%170 = OpCompositeConstruct  %15  %165 %167 %169
-%171 = OpLoad  %8  %108
-%172 = OpMatrixTimesVector  %10  %170 %171
-%173 = OpCompositeExtract  %4  %172 0
-%175 = OpAccessChain  %134  %29 %174
-OpStore %175 %173
-%177 = OpAccessChain  %76  %104 %115 %115
+%144 = OpAccessChain  %143  %114 %63 %63
+%145 = OpLoad  %25  %144
+%146 = OpCompositeExtract  %10  %145 0
+%147 = OpCompositeExtract  %10  %145 1
+%148 = OpCompositeExtract  %10  %145 2
+%149 = OpCompositeExtract  %10  %145 3
+%150 = OpCompositeConstruct  %20  %146 %147 %148 %149
+%154 = OpAccessChain  %153  %112 %63 %63 %63
+%155 = OpLoad  %12  %154
+%156 = OpMatrixTimesVector  %10  %150 %155
+%157 = OpCompositeExtract  %4  %156 0
+%159 = OpAccessChain  %134  %29 %158
+OpStore %159 %157
+%160 = OpLoad  %24  %110
+%161 = OpCompositeExtract  %10  %160 0
+%162 = OpCompositeExtract  %10  %160 1
+%163 = OpCompositeExtract  %10  %160 2
+%164 = OpCompositeConstruct  %15  %161 %162 %163
+%165 = OpLoad  %8  %108
+%166 = OpMatrixTimesVector  %10  %164 %165
+%167 = OpCompositeExtract  %4  %166 0
+%169 = OpAccessChain  %134  %29 %168
+OpStore %169 %167
+%171 = OpAccessChain  %76  %104 %115 %115
+%172 = OpLoad  %4  %171
+%174 = OpAccessChain  %134  %29 %173
+OpStore %174 %172
+%177 = OpAccessChain  %175  %106 %63 %176
 %178 = OpLoad  %4  %177
 %180 = OpAccessChain  %134  %29 %179
 OpStore %180 %178
-%182 = OpAccessChain  %181  %106 %63 %151
-%183 = OpLoad  %4  %182
-%185 = OpAccessChain  %134  %29 %184
-OpStore %185 %183
-%186 = OpAccessChain  %76  %102 %115
-%187 = OpLoad  %4  %186
-%188 = OpAccessChain  %134  %29 %151
-OpStore %188 %187
-%189 = OpAccessChain  %76  %102 %63 %63
-%190 = OpLoad  %4  %189
-%191 = OpAccessChain  %134  %29 %18
-OpStore %191 %190
-%192 = OpAccessChain  %76  %102 %115
-OpStore %192 %116
-%193 = OpArrayLength  %7  %36 0
-%194 = OpConvertUToF  %4  %193
-%195 = OpAccessChain  %134  %29 %115
-OpStore %195 %194
-OpAtomicStore %31 %196 %63 %18
+%181 = OpAccessChain  %76  %102 %115
+%182 = OpLoad  %4  %181
+%183 = OpAccessChain  %134  %29 %176
+OpStore %183 %182
+%184 = OpAccessChain  %76  %102 %63 %63
+%185 = OpLoad  %4  %184
+%186 = OpAccessChain  %134  %29 %18
+OpStore %186 %185
+%187 = OpAccessChain  %76  %102 %115
+OpStore %187 %116
+%188 = OpArrayLength  %7  %36 0
+%189 = OpConvertUToF  %4  %188
+%190 = OpAccessChain  %134  %29 %115
+OpStore %190 %189
+OpAtomicStore %31 %191 %63 %18
 OpReturn
 OpFunctionEnd

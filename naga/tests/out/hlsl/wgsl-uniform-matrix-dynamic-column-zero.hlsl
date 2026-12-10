@@ -40,28 +40,24 @@ RWByteAddressBuffer out_ : register(u3);
 [numthreads(1, 1, 1)]
 void main(uint i : SV_GroupIndex)
 {
-    float2 _e4 = u_m.c_0_;
-    float2 _e6 = u_m.c_1_;
-    float2 _e8 = u_m.c_2_;
-    out_.Store2(0, asuint(float3x2(_e4, _e6, _e8)[min(uint(i), 2u)]));
-    float2 _e16 = u_s.m_0_;
-    float2 _e18 = u_s.m_1_;
-    float2 _e20 = u_s.m_2_;
-    out_.Store2(8, asuint(float3x2(_e16, _e18, _e20)[min(uint(i), 2u)]));
-    float2 _e27 = u_m.c_0_;
-    float2 _e29 = u_m.c_1_;
-    float2 _e31 = u_m.c_2_;
-    float2 _e37 = u_s.m_0_;
-    float2 _e39 = u_s.m_1_;
-    float2 _e41 = u_s.m_2_;
-    out_.Store2(16, asuint(float2(float3x2(_e27, _e29, _e31)[min(uint(i), 2u)][min(uint(i), 1u)], float3x2(_e37, _e39, _e41)[min(uint(i), 2u)][min(uint(i), 1u)])));
-    float2 _e51 = u_arr[i].m_0_;
-    float2 _e53 = u_arr[i].m_1_;
-    float2 _e55 = u_arr[i].m_2_;
-    out_.Store2(24, asuint(float3x2(_e51, _e53, _e55)[min(uint(i), 2u)]));
-    float2 _e63 = u_arr[i].m_0_;
-    float2 _e65 = u_arr[i].m_1_;
-    float2 _e67 = u_arr[i].m_2_;
-    out_.Store2(32, asuint(float2(float3x2(_e63, _e65, _e67)[min(uint(i), 2u)][min(uint(i), 1u)], 0.0)));
+    mat3x2f32_std140_ _e3 = u_m;
+    out_.Store2(0, asuint(float3x2(_e3.c_0_, _e3.c_1_, _e3.c_2_)[min(uint(i), 2u)]));
+    float2 _e14 = u_s.m_0_;
+    float2 _e16 = u_s.m_1_;
+    float2 _e18 = u_s.m_2_;
+    out_.Store2(8, asuint(float3x2(_e14, _e16, _e18)[min(uint(i), 2u)]));
+    mat3x2f32_std140_ _e24 = u_m;
+    float2 _e33 = u_s.m_0_;
+    float2 _e35 = u_s.m_1_;
+    float2 _e37 = u_s.m_2_;
+    out_.Store2(16, asuint(float2(float3x2(_e24.c_0_, _e24.c_1_, _e24.c_2_)[min(uint(i), 2u)][min(uint(i), 1u)], float3x2(_e33, _e35, _e37)[min(uint(i), 2u)][min(uint(i), 1u)])));
+    float2 _e47 = u_arr[i].m_0_;
+    float2 _e49 = u_arr[i].m_1_;
+    float2 _e51 = u_arr[i].m_2_;
+    out_.Store2(24, asuint(float3x2(_e47, _e49, _e51)[min(uint(i), 2u)]));
+    float2 _e59 = u_arr[i].m_0_;
+    float2 _e61 = u_arr[i].m_1_;
+    float2 _e63 = u_arr[i].m_2_;
+    out_.Store2(32, asuint(float2(float3x2(_e59, _e61, _e63)[min(uint(i), 2u)][min(uint(i), 1u)], 0.0)));
     return;
 }

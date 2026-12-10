@@ -69,12 +69,13 @@ enum Place {
     /// A pointer to the decomposed counterpart of this type.
     Pointer(Handle<Type>),
     /// A matrix whose columns are the members of the struct `base` points to,
-    /// starting at `first`.
+    /// starting at `first`. `whole` is whether that struct holds only them.
     SplitMatrix {
         base: Handle<Expression>,
         first: u32,
         columns: VectorSize,
         matrix: Handle<Type>,
+        whole: bool,
     },
     /// An access into a dynamically indexed column of a split matrix. It is
     /// rewritten as an access into the loaded matrix.
@@ -171,6 +172,7 @@ impl Rewriter<'_> {
                                     first,
                                     columns,
                                     matrix: member.ty,
+                                    whole: false,
                                 }),
                             }
                         }
@@ -233,6 +235,7 @@ impl Rewriter<'_> {
                 first: 0,
                 columns,
                 matrix: ty,
+                whole: true,
             }),
             _ => self
                 .layouts
@@ -261,8 +264,9 @@ impl Rewriter<'_> {
                 first,
                 columns,
                 matrix,
+                whole,
             } => {
-                let columns = out.load_columns(base, first, columns);
+                let columns = out.load_columns(base, first, columns, whole);
                 Ok(Pending::Expression(Expression::Compose {
                     ty: matrix,
                     components: columns,
@@ -280,11 +284,12 @@ impl Rewriter<'_> {
                     first,
                     columns,
                     matrix,
+                    whole,
                 }) = places.get(&cursor)
                 else {
                     return Err(UnsupportedUse(cursor));
                 };
-                let columns = out.load_columns(base, first, columns);
+                let columns = out.load_columns(base, first, columns, whole);
                 let mut value = out.expr(Expression::Compose {
                     ty: matrix,
                     components: columns,
@@ -579,13 +584,19 @@ impl Emitting<'_> {
             .collect()
     }
 
-    /// Load the columns of a split matrix in the struct `base` points to.
+    /// Load the columns of a split matrix in the struct `base` points to, with
+    /// a single load of the struct if `whole`.
     fn load_columns(
         &mut self,
         base: Handle<Expression>,
         first: u32,
         columns: VectorSize,
+        whole: bool,
     ) -> Vec<Handle<Expression>> {
+        if whole {
+            let value = self.expr(Expression::Load { pointer: base });
+            return self.columns(value, first, columns);
+        }
         (first..first + columns as u32)
             .map(|index| {
                 let pointer = self.expr(Expression::AccessIndex { base, index });
@@ -1023,6 +1034,53 @@ mod tests {
             .map(|&matrix| compose_members(function, matrix))
             .collect();
         assert_eq!(members, [[0, 1], [2, 3]]);
+    }
+
+    /// The loads that the columns composed by `handle` come from.
+    fn column_loads(function: &Function, handle: Handle<Expression>) -> Vec<Handle<Expression>> {
+        let Expression::Compose { ref components, .. } = function.expressions[handle] else {
+            panic!("not a compose: {:?}", function.expressions[handle]);
+        };
+        let mut loads: Vec<_> = components
+            .iter()
+            .map(|&component| match function.expressions[component] {
+                Expression::Load { .. } => component,
+                Expression::AccessIndex { base, .. } => {
+                    assert!(matches!(
+                        function.expressions[base],
+                        Expression::Load { .. }
+                    ));
+                    base
+                }
+                ref other => panic!("not a column: {other:?}"),
+            })
+            .collect();
+        loads.dedup();
+        loads
+    }
+
+    #[test]
+    fn whole_wrapper_is_loaded_once() {
+        let (module, _) = prepare(
+            "
+            struct S { a: mat3x2<f32>, @align(16) arr: array<mat4x2<f32>, 4> }
+            @group(0) @binding(0) var<uniform> u: S;
+            @compute @workgroup_size(1) fn main() {
+                var i = 1;
+                let element = u.arr[i];
+                let dynamic = u.arr[i][i];
+                let member = u.a;
+            }
+            ",
+        );
+        let function = &module.entry_points[0].function;
+        assert_eq!(column_loads(function, named(function, "element")).len(), 1);
+        let Expression::Access { base, .. } = function.expressions[named(function, "dynamic")]
+        else {
+            panic!("dynamic column is not an access");
+        };
+        assert_eq!(column_loads(function, base).len(), 1);
+        assert_eq!(column_loads(function, named(function, "member")).len(), 3);
     }
 
     fn has_loop(block: &[Statement]) -> bool {

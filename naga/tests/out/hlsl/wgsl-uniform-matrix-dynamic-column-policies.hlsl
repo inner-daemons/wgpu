@@ -26,17 +26,15 @@ RWByteAddressBuffer out_ : register(u3);
 [numthreads(1, 1, 1)]
 void main(uint i : SV_GroupIndex)
 {
-    float2 _e4 = u_m.c_0_;
-    float2 _e6 = u_m.c_1_;
-    float2 _e8 = u_m.c_2_;
-    out_.Store2(0, asuint(float3x2(_e4, _e6, _e8)[min(uint(i), 2u)]));
-    float2 _e17 = u_arr[i].m_1_;
-    out_.Store2(8, asuint(_e17));
-    float2 _e23 = u_arr[i].m_0_;
-    float2 _e25 = u_arr[i].m_1_;
-    float2 _e27 = u_arr[i].m_2_;
-    out_.Store2(16, asuint(float3x2(_e23, _e25, _e27)[min(uint(i), 2u)]));
-    float4 _e34 = u_v[i];
-    out_.Store2(24, asuint(_e34.xy));
+    mat3x2f32_std140_ _e3 = u_m;
+    out_.Store2(0, asuint(float3x2(_e3.c_0_, _e3.c_1_, _e3.c_2_)[min(uint(i), 2u)]));
+    float2 _e15 = u_arr[i].m_1_;
+    out_.Store2(8, asuint(_e15));
+    float2 _e21 = u_arr[i].m_0_;
+    float2 _e23 = u_arr[i].m_1_;
+    float2 _e25 = u_arr[i].m_2_;
+    out_.Store2(16, asuint(float3x2(_e21, _e23, _e25)[min(uint(i), 2u)]));
+    float4 _e32 = u_v[i];
+    out_.Store2(24, asuint(_e32.xy));
     return;
 }

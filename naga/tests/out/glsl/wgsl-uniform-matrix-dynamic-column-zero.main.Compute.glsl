@@ -39,29 +39,25 @@ layout(std430) buffer type_3_block_3Compute { vec2 _group_0_binding_3_cs[8]; };
 
 void main() {
     uint i = gl_LocalInvocationIndex;
-    vec2 _e4 = _group_0_binding_0_cs.c_0_;
-    vec2 _e6 = _group_0_binding_0_cs.c_1_;
-    vec2 _e8 = _group_0_binding_0_cs.c_2_;
-    _group_0_binding_3_cs[0] = mat3x2(_e4, _e6, _e8)[i];
-    vec2 _e16 = _group_0_binding_1_cs.m_0_;
-    vec2 _e18 = _group_0_binding_1_cs.m_1_;
-    vec2 _e20 = _group_0_binding_1_cs.m_2_;
-    _group_0_binding_3_cs[1] = mat3x2(_e16, _e18, _e20)[i];
-    vec2 _e27 = _group_0_binding_0_cs.c_0_;
-    vec2 _e29 = _group_0_binding_0_cs.c_1_;
-    vec2 _e31 = _group_0_binding_0_cs.c_2_;
-    vec2 _e37 = _group_0_binding_1_cs.m_0_;
-    vec2 _e39 = _group_0_binding_1_cs.m_1_;
-    vec2 _e41 = _group_0_binding_1_cs.m_2_;
-    _group_0_binding_3_cs[2] = vec2(mat3x2(_e27, _e29, _e31)[i][i], mat3x2(_e37, _e39, _e41)[i][i]);
-    vec2 _e51 = _group_0_binding_2_cs[i].m_0_;
-    vec2 _e53 = _group_0_binding_2_cs[i].m_1_;
-    vec2 _e55 = _group_0_binding_2_cs[i].m_2_;
-    _group_0_binding_3_cs[3] = mat3x2(_e51, _e53, _e55)[i];
-    vec2 _e63 = _group_0_binding_2_cs[i].m_0_;
-    vec2 _e65 = _group_0_binding_2_cs[i].m_1_;
-    vec2 _e67 = _group_0_binding_2_cs[i].m_2_;
-    _group_0_binding_3_cs[4] = vec2(mat3x2(_e63, _e65, _e67)[i][i], 0.0);
+    mat3x2f32_std140_ _e3 = _group_0_binding_0_cs;
+    _group_0_binding_3_cs[0] = mat3x2(_e3.c_0_, _e3.c_1_, _e3.c_2_)[i];
+    vec2 _e14 = _group_0_binding_1_cs.m_0_;
+    vec2 _e16 = _group_0_binding_1_cs.m_1_;
+    vec2 _e18 = _group_0_binding_1_cs.m_2_;
+    _group_0_binding_3_cs[1] = mat3x2(_e14, _e16, _e18)[i];
+    mat3x2f32_std140_ _e24 = _group_0_binding_0_cs;
+    vec2 _e33 = _group_0_binding_1_cs.m_0_;
+    vec2 _e35 = _group_0_binding_1_cs.m_1_;
+    vec2 _e37 = _group_0_binding_1_cs.m_2_;
+    _group_0_binding_3_cs[2] = vec2(mat3x2(_e24.c_0_, _e24.c_1_, _e24.c_2_)[i][i], mat3x2(_e33, _e35, _e37)[i][i]);
+    vec2 _e47 = _group_0_binding_2_cs[i].m_0_;
+    vec2 _e49 = _group_0_binding_2_cs[i].m_1_;
+    vec2 _e51 = _group_0_binding_2_cs[i].m_2_;
+    _group_0_binding_3_cs[3] = mat3x2(_e47, _e49, _e51)[i];
+    vec2 _e59 = _group_0_binding_2_cs[i].m_0_;
+    vec2 _e61 = _group_0_binding_2_cs[i].m_1_;
+    vec2 _e63 = _group_0_binding_2_cs[i].m_2_;
+    _group_0_binding_3_cs[4] = vec2(mat3x2(_e59, _e61, _e63)[i][i], 0.0);
     return;
 }
 
