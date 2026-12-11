@@ -119,9 +119,18 @@ p90. The time comes from timestamp queries on the compute pass where the device 
 (`timing_source: timestamp`) and from wall time around submit and poll otherwise (`wall`, which
 includes some overhead). The shaders:
 
-- `zeroinit_{1k,16k,max}_wg{64,256}`: a workgroup array of 1 KB, 16 KB, and the device's
+- `zeroinit_{1k,8k,16k,max}_wg{64,256}`: a workgroup array of 1 KB, 8 KB, 16 KB, and the device's
   `max_compute_workgroup_storage_size` minus 1 KB. The shader writes the array, reads it back in
   a different order and writes a result, so the workgroup memory cannot be dropped;
+- `zeroinit_noloop_*`: the same sizes, with no loop in the shader. Each invocation writes one
+  word and reads four, two of them from words nobody wrote, which must read as zero. Any loop in
+  the compiled shader is the backend's zero-initialization;
+- `zeroinit_manual_*`: `zeroinit_noloop_*` plus a hand-written strided loop at the start that
+  zeroes the whole array, with the backend's zero-initialization still on. The loop is the
+  counterpart of the one backends emit. `zeroinit_manual_nozi_*` is the same shader created with
+  `zero_initialize_workgroup_memory: false`, so the hand-written loop is the only zeroing and the
+  backend emits none. If `noloop` hangs and `manual_nozi` does not (or the other way round), the
+  difference is the backend's zero-initialization, not the size of the workgroup memory;
 - `zeroinit_2d_*`: a nested 2D workgroup array; `zeroinit_atomic_*`: workgroup atomics;
 - `loops_*`: nested loops with trip counts that are only known at run time;
 - `helpers_*`: many small functions with pointer parameters, nested several calls deep;
