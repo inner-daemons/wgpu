@@ -24,8 +24,9 @@ and times each step:
 3. `naga::back::pipeline_constants::process_overrides` for that entry point, with overrides that
    have no default set to 1;
 4. write SPIR-V, HLSL, MSL and GLSL, with options like wgpu-hal's: workgroup zero
-   initialization on, loop bounding on, `Restrict` bounds checks (except GLSL, which wgpu-hal
-   leaves `Unchecked`), SPIR-V 1.6, HLSL shader model 6.6, MSL 3.1, GLES 3.1.
+   initialization on, no loop bounding and no bounds checks (the runtime checks that the GPU
+   benchmark turns off, so both measure the same configuration), SPIR-V 1.6, HLSL shader
+   model 6.6, MSL 3.1, GLES 3.1.
 
 Reported per shader and entry point: `parse`, `validate`, `overrides`, `spv`, `hlsl`, `msl`,
 `glsl`, `total` (the sum of those, which counts each backend once), plus `spv_polyfill` (the

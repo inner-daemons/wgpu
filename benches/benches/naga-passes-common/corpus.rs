@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use super::env_list;
+use super::{env_list, expected::Check};
 
 const ZERO_INIT_ARRAY: &str = include_str!("shaders/zero_init_array.wgsl");
 const ZERO_INIT_2D: &str = include_str!("shaders/zero_init_2d.wgsl");
@@ -22,6 +22,10 @@ pub struct ShaderSource {
     pub workgroup_size: u32,
     /// Bytes of `var<workgroup>` memory of a `bench` shader.
     pub workgroup_bytes: u32,
+    /// What a `bench` shader must write to the results buffer.
+    pub check: Option<Check>,
+    /// The `zero_initialize_workgroup_memory` pipeline option the runtime benchmark uses.
+    pub zero_init: bool,
 }
 
 /// Replace the value of `const NAME: u32 = ...;` declarations.
@@ -45,24 +49,35 @@ fn instantiate(template: &str, values: &[(&str, u32)]) -> String {
 pub fn bench_shaders(max_storage_bytes: u32) -> Vec<ShaderSource> {
     let max_words = (max_storage_bytes.saturating_sub(1024) / 4).max(1);
     let mut shaders = Vec::new();
-    let mut push = |name: String, template: &str, values: &[(&str, u32)], wg: u32, bytes: u32| {
+    let mut push = |name: String,
+                    template: &str,
+                    values: &[(&str, u32)],
+                    wg: u32,
+                    bytes: u32,
+                    check: Check,
+                    zero_init: bool| {
         shaders.push(ShaderSource {
             group: "bench",
             name,
             source: instantiate(template, values),
             workgroup_size: wg,
             workgroup_bytes: bytes,
+            check: Some(check),
+            zero_init,
         });
     };
 
+    let sizes = [("1k", 256), ("16k", 4096), ("max", max_words)];
     for wg in [64, 256] {
-        for (label, words) in [("1k", 256), ("16k", 4096), ("max", max_words)] {
+        for (label, words) in sizes {
             push(
                 format!("zeroinit_{label}_wg{wg}"),
                 ZERO_INIT_ARRAY,
                 &[("WG", wg), ("WORDS", words)],
                 wg,
                 words * 4,
+                Check::Array { words },
+                true,
             );
         }
         push(
@@ -71,6 +86,8 @@ pub fn bench_shaders(max_storage_bytes: u32) -> Vec<ShaderSource> {
             &[("WG", wg)],
             wg,
             32 * 64 * 4,
+            Check::TwoD,
+            true,
         );
         push(
             format!("zeroinit_atomic_wg{wg}"),
@@ -78,10 +95,36 @@ pub fn bench_shaders(max_storage_bytes: u32) -> Vec<ShaderSource> {
             &[("WG", wg)],
             wg,
             1024 * 4 + 4,
+            Check::Atomic,
+            true,
         );
-        push(format!("loops_wg{wg}"), LOOPS, &[("WG", wg)], wg, 0);
-        push(format!("helpers_wg{wg}"), HELPERS, &[("WG", wg)], wg, 0);
-        push(format!("matcx2_wg{wg}"), MATCX2, &[("WG", wg)], wg, 0);
+        push(
+            format!("loops_wg{wg}"),
+            LOOPS,
+            &[("WG", wg)],
+            wg,
+            0,
+            Check::Loops,
+            true,
+        );
+        push(
+            format!("helpers_wg{wg}"),
+            HELPERS,
+            &[("WG", wg)],
+            wg,
+            0,
+            Check::Helpers,
+            true,
+        );
+        push(
+            format!("matcx2_wg{wg}"),
+            MATCX2,
+            &[("WG", wg)],
+            wg,
+            0,
+            Check::Matcx2,
+            true,
+        );
     }
     shaders
 }
@@ -123,6 +166,8 @@ fn read_dir_shaders(
                 source,
                 workgroup_size: 0,
                 workgroup_bytes: 0,
+                check: None,
+                zero_init: true,
             })
         })
         .collect()

@@ -41,25 +41,28 @@ const TASK_LIMITS: naga::back::TaskDispatchLimits = naga::back::TaskDispatchLimi
     max_mesh_workgroups_total: 4_194_304,
 };
 
-fn restrict_all() -> BoundsCheckPolicies {
+/// The GPU benchmark creates its shader modules with bounds checks and loop bounding off, so
+/// this one writes the same code.
+fn unchecked_all() -> BoundsCheckPolicies {
     BoundsCheckPolicies {
-        index: BoundsCheckPolicy::Restrict,
-        buffer: BoundsCheckPolicy::Restrict,
-        image_load: BoundsCheckPolicy::Restrict,
+        index: BoundsCheckPolicy::Unchecked,
+        buffer: BoundsCheckPolicy::Unchecked,
+        image_load: BoundsCheckPolicy::Unchecked,
         binding_array: BoundsCheckPolicy::Unchecked,
     }
 }
 
-/// Options like the ones wgpu-hal builds for a device without robust buffer access: workgroup
-/// zero initialization on, loop bounding on, and `Restrict` bounds checks.
-fn options() -> Options {
-    let spv = |zero_initialize_workgroup_memory| spv::Options {
+/// Options like the ones wgpu-hal builds for a shader module created with
+/// `ShaderRuntimeChecks { bounds_checks: false, force_loop_bounding: false, .. }`: no bounds
+/// checks and no loop bounding, and the other checks on.
+fn options(zero_init: bool) -> Options {
+    let spv = |mode| spv::Options {
         lang_version: (1, 6),
         flags: spv::WriterFlags::LABEL_VARYINGS | spv::WriterFlags::FORCE_POINT_SIZE,
         fake_missing_bindings: true,
-        bounds_check_policies: restrict_all(),
-        zero_initialize_workgroup_memory,
-        force_loop_bounding: true,
+        bounds_check_policies: unchecked_all(),
+        zero_initialize_workgroup_memory: mode,
+        force_loop_bounding: false,
         ray_query_initialization_tracking: true,
         task_dispatch_limits: Some(TASK_LIMITS),
         mesh_shader_primitive_indices_clamp: true,
@@ -67,24 +70,32 @@ fn options() -> Options {
         ..Default::default()
     };
 
+    let spv_mode = |mode| {
+        if zero_init {
+            mode
+        } else {
+            spv::ZeroInitializeWorkgroupMemoryMode::None
+        }
+    };
+
     Options {
-        spv_native: spv(spv::ZeroInitializeWorkgroupMemoryMode::Native),
-        spv_polyfill: spv(spv::ZeroInitializeWorkgroupMemoryMode::Polyfill),
+        spv_native: spv(spv_mode(spv::ZeroInitializeWorkgroupMemoryMode::Native)),
+        spv_polyfill: spv(spv_mode(spv::ZeroInitializeWorkgroupMemoryMode::Polyfill)),
         hlsl: hlsl::Options {
             shader_model: hlsl::ShaderModel::V6_6,
             fake_missing_bindings: true,
-            zero_initialize_workgroup_memory: true,
-            restrict_indexing: true,
-            force_loop_bounding: true,
+            zero_initialize_workgroup_memory: zero_init,
+            restrict_indexing: false,
+            force_loop_bounding: false,
             task_dispatch_limits: Some(TASK_LIMITS),
             ..Default::default()
         },
         msl: msl::Options {
             lang_version: (3, 1),
             fake_missing_bindings: true,
-            bounds_check_policies: restrict_all(),
-            zero_initialize_workgroup_memory: true,
-            force_loop_bounding: true,
+            bounds_check_policies: unchecked_all(),
+            zero_initialize_workgroup_memory: zero_init,
+            force_loop_bounding: false,
             task_dispatch_limits: Some(TASK_LIMITS),
             ..Default::default()
         },
@@ -93,10 +104,10 @@ fn options() -> Options {
             writer_flags: glsl::WriterFlags::ADJUST_COORDINATE_SPACE
                 | glsl::WriterFlags::TEXTURE_SHADOW_LOD
                 | glsl::WriterFlags::FORCE_POINT_SIZE,
-            zero_initialize_workgroup_memory: true,
+            zero_initialize_workgroup_memory: zero_init,
             ..Default::default()
         },
-        glsl_policies: BoundsCheckPolicies::default(),
+        glsl_policies: unchecked_all(),
     }
 }
 
@@ -250,8 +261,10 @@ pub fn cpu_compile(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>>
     store.set_meta("naga_api", naga_adapter::NAGA_API);
     store.set_meta("os", std::env::consts::OS);
     store.set_meta("arch", std::env::consts::ARCH);
+    store.set_meta("runtime_checks", "bounds checks off, loop bounding off");
 
-    let options = options();
+    let options_with_zero_init = options(true);
+    let options_without_zero_init = options(false);
     // The shaders that size themselves from the device limit use the wgpu default plus margin.
     let shaders = corpus::select(32768);
 
@@ -291,7 +304,11 @@ pub fn cpu_compile(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>>
                 stage: ep.stage,
                 name: &ep.name,
                 constants: constants.clone(),
-                options: &options,
+                options: if shader.zero_init {
+                    &options_with_zero_init
+                } else {
+                    &options_without_zero_init
+                },
             };
             let mut records = measure(
                 &case,

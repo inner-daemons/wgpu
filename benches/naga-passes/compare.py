@@ -592,7 +592,9 @@ class Report:
         self.add(
             "`error` is a wgpu validation or backend error, `panic` a Rust panic that was caught, "
             "`crash` means the process died while the case ran (usually a driver crash), and "
-            "`skipped` was not attempted. Cases that fail the same way in both checkouts are "
+            "`skipped` was not attempted. `mismatch` (the shader wrote wrong results), `hang` "
+            "(a dispatch did not finish) and `device_lost` are listed in full below, whether or "
+            "not both checkouts have them. Cases that fail the same way in both checkouts are "
             "expected for shaders that need features the device lacks.\n"
         )
         rows = []
@@ -631,6 +633,10 @@ class Report:
                 ],
             )
         )
+        severe = [r for r in rows if r[5].split(" ")[0] in ("mismatch", "hang", "device_lost")]
+        if severe:
+            self.add("Wrong results, hangs and lost devices:\n")
+            self.add(table(["bench", "backend", "checkout", "case", "metric", "status", "error"], severe))
         only = [r for r in rows if "only here" in r[5] or "(both)" not in r[5]]
         self.add("Cases whose status differs between the checkouts (or exist in only one):\n")
         self.add(table(["bench", "backend", "checkout", "case", "metric", "status", "error"], only[:80]))
