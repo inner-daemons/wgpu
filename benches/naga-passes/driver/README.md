@@ -268,8 +268,31 @@ All optional environment variables: `NAGA_PASSES_PIPELINE_ITERS` (default 8),
 (60000, a dispatch that takes longer is reported as a hang), `NAGA_PASSES_GPU_WALL`
 (set it to use wall time even when timestamps exist), `WGPU_BENCH_ONLY_FORCE_ZERO_INIT_POLYFILL` (see above), `NAGA_PASSES_FILTER` (comma separated
 substrings of shader names), `NAGA_PASSES_SKIP` (substrings of cases to skip, for example one that
-crashes the driver), `NAGA_PASSES_OUT` (where the JSON goes). `NAGA_PASSES_SALT_BASE` (any `u32`; by default a random value is mixed into the salt per process, so that repeated runs and `--rounds` do not hit an on-disk shader cache), `NAGA_PASSES_DUMP_VARIED` (a directory to write the compiled WGSL of every iteration to). To run one benchmark by hand:
+crashes the driver; both benchmarks honor it, and a skipped shader is a `skipped` result),
+`NAGA_PASSES_WORKGROUP_MEMORY` (`small`, `large` or `all`, the default, see below), `NAGA_PASSES_OUT` (where the JSON goes). `NAGA_PASSES_SALT_BASE` (any `u32`; by default a random value is mixed into the salt per process, so that repeated runs and `--rounds` do not hit an on-disk shader cache), `NAGA_PASSES_DUMP_VARIED` (a directory to write the compiled WGSL of every iteration to). To run one benchmark by hand:
 
 ```sh
 WGPU_BACKEND=vulkan cargo bench -p wgpu-benchmark --bench naga-passes-driver -- naga_passes::gpu_runtime
 ```
+
+### Running the large workgroup memory shaders last
+
+On some GPUs (an Apple A10X, for one) a dispatch with 16 KB of workgroup memory can hang for
+seconds and leave the GPU slower for the rest of the process and the next launch. To keep that
+out of the other measurements, `NAGA_PASSES_WORKGROUP_MEMORY=small` runs everything except the
+`bench` shaders with 8 KB or more of workgroup memory, and `=large` runs only those. The large
+group is `zeroinit_{8k,16k,max}_*`, `zeroinit_{noloop,manual,manual_nozi}_{8k,16k,max}_*` and
+`zeroinit_2d_*` (8 KB). The setting applies to both benchmarks, and to the CPU benchmark. Run
+`small` first, into its own output directory, and `large` last:
+
+```sh
+python3 benches/naga-passes/driver/run.py --out results-small          # with NAGA_PASSES_WORKGROUP_MEMORY=small set
+python3 benches/naga-passes/driver/run.py --out results-large          # with NAGA_PASSES_WORKGROUP_MEMORY=large set, after a reboot if the GPU looks slow
+```
+
+On macOS and Linux: `NAGA_PASSES_WORKGROUP_MEMORY=small python3 benches/naga-passes/driver/run.py --out results-small`,
+then the same with `large` and `--out results-large`. In PowerShell:
+`$env:NAGA_PASSES_WORKGROUP_MEMORY="small"; py benches\naga-passes\driver\run.py --out results-small`.
+By hand, per benchmark: `NAGA_PASSES_WORKGROUP_MEMORY=small NAGA_PASSES_OUT=out-small cargo bench -p
+wgpu-benchmark --bench naga-passes-driver -- naga_passes::gpu_runtime`. To run all but a few shaders,
+use `NAGA_PASSES_SKIP=zeroinit_16k,zeroinit_max` (substrings of the shader name).
