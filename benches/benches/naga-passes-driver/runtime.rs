@@ -23,7 +23,7 @@ use wgpu_benchmark::{BenchmarkContext, SubBenchResult};
 use crate::{
     common::{
         corpus::{self, ShaderSource},
-        env_u32,
+        env_list, env_u32,
         expected::{self, PARAMS_SIZE},
         results::{self, Record},
     },
@@ -365,12 +365,27 @@ pub fn gpu_runtime(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>>
         return Ok(Vec::new());
     }
 
+    let skip = env_list("NAGA_PASSES_SKIP", "");
     let res = resources(&state, &config);
 
     let mut failed = Vec::new();
     let mut fatal: Option<String> = None;
     for shader in &shaders {
         if store.is_done(&shader.name) {
+            continue;
+        }
+        if skip.iter().any(|s| shader.name.contains(s.as_str())) {
+            store.finish(
+                &shader.name,
+                vec![Record::failed(
+                    BENCH,
+                    shader.group,
+                    &shader.name,
+                    "gpu_time",
+                    "skipped",
+                    "listed in NAGA_PASSES_SKIP",
+                )],
+            );
             continue;
         }
         if let Some(reason) = &fatal {

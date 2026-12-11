@@ -209,11 +209,17 @@ pub fn snapshot_shaders() -> Vec<ShaderSource> {
         .collect()
 }
 
+/// Shaders with at least this much workgroup memory are the ones `NAGA_PASSES_WORKGROUP_MEMORY`
+/// calls large.
+const LARGE_WORKGROUP_BYTES: u32 = 8192;
+
 /// The shaders the benchmarks run.
 ///
 /// `NAGA_PASSES_CORPUS` is a comma separated list of `bench`, `examples` and `snapshots`
 /// (default `bench,examples`). `NAGA_PASSES_FILTER` is a comma separated list of substrings of
-/// shader names; if set, only matching shaders run.
+/// shader names; if set, only matching shaders run. `NAGA_PASSES_WORKGROUP_MEMORY` is `small`,
+/// `large` or `all` (default): `large` keeps only the `bench` shaders with 8 KB or more of
+/// workgroup memory, and `small` leaves those out.
 pub fn select(max_storage_bytes: u32) -> Vec<ShaderSource> {
     let wanted = env_list("NAGA_PASSES_CORPUS", "bench,examples");
     let mut shaders = Vec::new();
@@ -231,6 +237,21 @@ pub fn select(max_storage_bytes: u32) -> Vec<ShaderSource> {
 }
 
 pub fn apply_filter(shaders: &mut Vec<ShaderSource>) {
+    match env_list("NAGA_PASSES_WORKGROUP_MEMORY", "all")
+        .first()
+        .map(String::as_str)
+    {
+        None | Some("all") => {}
+        Some("large") => {
+            shaders.retain(|shader| shader.workgroup_bytes >= LARGE_WORKGROUP_BYTES);
+        }
+        Some("small") => {
+            shaders.retain(|shader| shader.workgroup_bytes < LARGE_WORKGROUP_BYTES);
+        }
+        Some(other) => {
+            panic!("NAGA_PASSES_WORKGROUP_MEMORY must be small, large or all, not {other}")
+        }
+    }
     let filter = env_list("NAGA_PASSES_FILTER", "");
     if !filter.is_empty() {
         shaders.retain(|shader| filter.iter().any(|f| shader.name.contains(f.as_str())));
