@@ -8,6 +8,8 @@ const ZERO_INIT_ATOMIC: &str = include_str!("shaders/zero_init_atomic.wgsl");
 const LOOPS: &str = include_str!("shaders/loops.wgsl");
 const HELPERS: &str = include_str!("shaders/helpers.wgsl");
 const MATCX2: &str = include_str!("shaders/matcx2.wgsl");
+const ZERO_INIT_SPARSE: &str = include_str!("shaders/zero_init_sparse.wgsl");
+const ZERO_INIT_MANUAL: &str = include_str!("shaders/zero_init_manual.wgsl");
 
 const EXAMPLES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/features/src");
 const SNAPSHOTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../naga/tests/in/wgsl");
@@ -67,7 +69,7 @@ pub fn bench_shaders(max_storage_bytes: u32) -> Vec<ShaderSource> {
         });
     };
 
-    let sizes = [("1k", 256), ("16k", 4096), ("max", max_words)];
+    let sizes = [("1k", 256), ("8k", 2048), ("16k", 4096), ("max", max_words)];
     for wg in [64, 256] {
         for (label, words) in sizes {
             push(
@@ -125,6 +127,27 @@ pub fn bench_shaders(max_storage_bytes: u32) -> Vec<ShaderSource> {
             Check::Matcx2,
             true,
         );
+
+        // These index with the invocation index, so the array must have a word for each.
+        for (label, words) in sizes.into_iter().filter(|&(_, words)| words >= wg) {
+            let values = [("WG", wg), ("WORDS", words)];
+            let check = Check::Sparse { words };
+            for (kind, template, zero_init) in [
+                ("noloop", ZERO_INIT_SPARSE, true),
+                ("manual", ZERO_INIT_MANUAL, true),
+                ("manual_nozi", ZERO_INIT_MANUAL, false),
+            ] {
+                push(
+                    format!("zeroinit_{kind}_{label}_wg{wg}"),
+                    template,
+                    &values,
+                    wg,
+                    words * 4,
+                    check,
+                    zero_init,
+                );
+            }
+        }
     }
     shaders
 }

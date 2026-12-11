@@ -41,8 +41,9 @@ capability set is not restricted, and MSL vertex pulling is off.
 The shaders (`NAGA_PASSES_CORPUS`, comma separated):
 
 - `bench`: the shaders in `benches/benches/naga-passes-common/shaders/`, instantiated with
-  workgroup sizes 64 and 256: `zero_init_array` (1 KB, 16 KB and about 31 KB of workgroup
-  memory), `zero_init_2d`, `zero_init_atomic`, `loops`, `helpers`, `matcx2`. `helpers` passes
+  workgroup sizes 64 and 256: `zero_init_array` (1 KB, 8 KB, 16 KB and about 31 KB of workgroup
+  memory), `zero_init_sparse` and `zero_init_manual` (the same sizes, see the driver README),
+  `zero_init_2d`, `zero_init_atomic`, `loops`, `helpers`, `matcx2`. `helpers` passes
   pointers to whole local variables only, because trunk's SPIR-V writer panics ("Expression is
   not cached") on a pointer to a member of a local passed to a function;
 - `examples`: `examples/features/src/**/*.wgsl`;

@@ -36,6 +36,8 @@ pub enum Check {
     TwoD,
     /// `zero_init_atomic.wgsl`
     Atomic,
+    /// `zero_init_sparse.wgsl` and `zero_init_manual.wgsl`
+    Sparse { words: u32 },
     /// `loops.wgsl`
     Loops,
     /// `helpers.wgsl`
@@ -47,7 +49,10 @@ pub enum Check {
 impl Check {
     /// Whether the results of a workgroup depend on its index.
     pub fn depends_on_group(self) -> bool {
-        matches!(self, Check::Array { .. } | Check::TwoD)
+        matches!(
+            self,
+            Check::Array { .. } | Check::TwoD | Check::Sparse { .. }
+        )
     }
 
     /// The results of workgroup `wid`, one per invocation.
@@ -105,6 +110,30 @@ impl Check {
                             i += wg;
                         }
                         acc
+                    })
+                    .collect()
+            }
+            Check::Sparse { words } => {
+                // Only the first `wg` words are ever written; the rest must read as zero.
+                let value = |i: u32| {
+                    if i < wg {
+                        i.wrapping_mul(HASH) ^ seed ^ wid
+                    } else {
+                        0
+                    }
+                };
+                (0..wg)
+                    .map(|lid| {
+                        let own = value(lid);
+                        let next = value((lid + 1) % wg);
+                        let far = value(words - 1 - lid);
+                        let mid = value((words / 2 + lid) % words);
+                        own.wrapping_mul(31)
+                            .wrapping_add(next)
+                            .wrapping_mul(31)
+                            .wrapping_add(far)
+                            .wrapping_mul(31)
+                            .wrapping_add(mid)
                     })
                     .collect()
             }
