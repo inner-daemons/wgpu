@@ -5,6 +5,7 @@
 use wgpu_benchmark::Benchmark;
 
 #[path = "../naga-passes-common/mod.rs"]
+#[allow(dead_code, reason = "only the driver benchmark checks results")]
 mod common;
 mod cpu;
 mod naga_adapter;

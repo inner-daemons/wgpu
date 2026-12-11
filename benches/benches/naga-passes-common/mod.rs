@@ -3,6 +3,7 @@
 //! Each writes `<NAGA_PASSES_OUT>/<name>.json`, which `benches/naga-passes/compare.py` reads.
 
 pub mod corpus;
+pub mod expected;
 pub mod inspect;
 pub mod results;
 

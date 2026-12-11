@@ -88,7 +88,7 @@ To pick a specific GPU when there are several, set `WGPU_ADAPTER_NAME=<part of i
 ## What it measures
 
 **Pipeline creation** (`pipeline_creation`): for each shader and each pipeline in it,
-`Device::create_shader_module` and then `create_compute_pipeline` or `create_render_pipeline`,
+`Device::create_shader_module_trusted` and then `create_compute_pipeline` or `create_render_pipeline`,
 timed separately, in milliseconds. This includes wgpu's parsing and validation, naga's backend
 and the driver's compiler. Pipelines use automatic layouts, and render pipelines get vertex
 buffers and color targets derived from the shader's inputs and outputs. The shaders are
@@ -141,8 +141,26 @@ section "Zero-init on Vulkan" with native and polyfilled times side by side for 
 If the device has no native support, the two runs are the same. On other backends this variant is
 reported as `skipped` with the reason "N/A".
 
-The output of the first dispatch is hashed (`checksum`), and the comparison reports `MISMATCH`
-if the two builds compute different results.
+**Runtime checks are off.** Every shader module of both benchmarks is created with
+`Device::create_shader_module_trusted` and `ShaderRuntimeChecks { bounds_checks: false,
+force_loop_bounding: false, .. }`, on both checkouts, and the CPU benchmark writes shaders with
+`BoundsCheckPolicy::Unchecked` and no loop bounding to match. The other checks keep their
+default. So the numbers compare the code the passes and the writers produce, without the cost of
+the checks. The shaders that run never index out of range and always terminate (their loops have
+fixed or uniform trip counts, their indices are masked or reduced modulo the array size). The
+example shaders are only compiled.
+
+**Results are checked.** The benchmark shaders are deterministic, and `expected.rs` computes
+what each one must write for the uniform buffer the benchmark binds (the values were checked
+against the checksums of earlier runs on a real GPU). The results of the first dispatch and of
+one dispatch after the timed ones are compared with it. The first dispatch is also hashed
+(`checksum`), and the comparison reports `MISMATCH` if the two builds compute different results.
+A dispatch that does not finish within `NAGA_PASSES_GPU_TIMEOUT_MS` (default 60000) is a hang.
+The device's lost and uncaptured-error callbacks are recorded as well. A failure is never turned
+into a time: it is a result with one of these statuses (see below), it is printed to the log
+as `FAILED <shader>: <status>: <message>`, and the benchmark ends with a line listing the failed
+shaders (or `All shaders ran and wrote the expected results.`). After a hang or a lost device the
+remaining shaders are `skipped`.
 
 ## Statistics and the load guard
 
@@ -202,6 +220,13 @@ Every measurement has a status in the JSON, in `comparison.md` (last section) an
   the device lacks a feature the shader needs (ray queries, mesh shaders, cooperative matrices),
   which is expected and shows up in both checkouts. If a case is `error` in only one checkout,
   that is a real difference and is the interesting one.
+- `mismatch`: the shader ran but wrote other results than it must. The message gives the first
+  difference. If every word is zero the dispatch probably did not run.
+- `hang`: a dispatch or readback did not finish within the timeout. The GPU is probably hung (the
+  watchdog of the OS may reset it). Later shaders are `skipped`.
+- `device_lost`: the device was lost, which is what a GPU reset or a driver watchdog kill looks
+  like through wgpu. Later cases are not attempted. For pipeline creation the case that was
+  running when the device was lost, and later ones, have this status.
 - `panic`: a Rust panic, caught. Please send the log.
 - `crash`: the process died while measuring that case, which is what a driver crash or a GPU reset
   looks like. The runner starts the benchmark again, marks that case as `crash` and carries on
@@ -230,7 +255,8 @@ Also look at:
 
 All optional environment variables: `NAGA_PASSES_PIPELINE_ITERS` (default 8),
 `NAGA_PASSES_GPU_GROUPS` (4096), `NAGA_PASSES_GPU_RUNS` (40), `NAGA_PASSES_GPU_WARMUP` (5),
-`NAGA_PASSES_GPU_CAP_MS` (8000, stop timing a shader after that long), `NAGA_PASSES_GPU_WALL`
+`NAGA_PASSES_GPU_CAP_MS` (8000, stop timing a shader after that long), `NAGA_PASSES_GPU_TIMEOUT_MS`
+(60000, a dispatch that takes longer is reported as a hang), `NAGA_PASSES_GPU_WALL`
 (set it to use wall time even when timestamps exist), `WGPU_BENCH_ONLY_FORCE_ZERO_INIT_POLYFILL` (see above), `NAGA_PASSES_FILTER` (comma separated
 substrings of shader names), `NAGA_PASSES_SKIP` (substrings of cases to skip, for example one that
 crashes the driver), `NAGA_PASSES_OUT` (where the JSON goes). `NAGA_PASSES_SALT_BASE` (any `u32`; by default a random value is mixed into the salt per process, so that repeated runs and `--rounds` do not hit an on-disk shader cache), `NAGA_PASSES_DUMP_VARIED` (a directory to write the compiled WGSL of every iteration to). To run one benchmark by hand:

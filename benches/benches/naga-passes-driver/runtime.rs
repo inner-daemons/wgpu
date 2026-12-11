@@ -4,9 +4,14 @@
 //! timestamp queries on the compute pass when the device supports them, and otherwise from the
 //! wall time around submit and poll. The first dispatch also reads back the results and hashes
 //! them, so a pass that changes what a shader computes shows up as a different checksum.
+//!
+//! Every shader writes values that are known in advance (`expected.rs`). The results of the first
+//! dispatch and of one more dispatch after the timed ones are compared with them, so a shader
+//! that hangs, does not run or computes something else is reported as `hang`, `device_lost` or
+//! `mismatch` in the results and on stderr, and is not reported as a time. A hang or a lost
+//! device ends the benchmark: the remaining shaders are `skipped`.
 
 use std::{
-    borrow::Cow,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::mpsc,
     time::{Duration, Instant},
@@ -19,6 +24,7 @@ use crate::{
     common::{
         corpus::{self, ShaderSource},
         env_u32,
+        expected::{self, PARAMS_SIZE},
         results::{self, Record},
     },
     pipeline, DeviceState,
@@ -28,7 +34,6 @@ const BENCH: &str = "gpu_runtime";
 /// Read by wgpu-hal's Vulkan backend on the bench branches only: use naga's zero-init polyfill
 /// even when the device can zero workgroup memory natively.
 const FORCE_POLYFILL_ENV: &str = "WGPU_BENCH_ONLY_FORCE_ZERO_INIT_POLYFILL";
-const PARAMS_SIZE: u64 = 4096;
 /// The largest workgroup size of the benchmark shaders.
 const MAX_WORKGROUP_SIZE: u64 = 256;
 
@@ -37,17 +42,77 @@ struct Config {
     runs: u32,
     warmup: u32,
     cap: Duration,
+    /// How long to wait for the GPU before calling the dispatch a hang.
+    timeout: Duration,
     timestamps: bool,
 }
 
-/// The uniform buffer: `ctl` first, then small integers as floats for the matrix shaders.
-fn params_bytes() -> Vec<u8> {
-    let mut words = vec![0u32; PARAMS_SIZE as usize / 4];
-    words[..4].copy_from_slice(&[12345, 32, 32, 128]);
-    for (i, word) in words.iter_mut().enumerate().skip(4) {
-        *word = (((i * 7 + 3) % 5) as f32).to_bits();
+/// Why a case has no timing.
+enum Failure {
+    /// A wgpu or driver error, or a failure of the benchmark itself.
+    Error(String),
+    /// The shader wrote other results than it must.
+    Mismatch(String),
+    /// The GPU did not finish within the timeout.
+    Hang(String),
+    /// The device was lost.
+    Lost(String),
+}
+
+impl Failure {
+    fn status(&self) -> &'static str {
+        match self {
+            Failure::Error(_) => "error",
+            Failure::Mismatch(_) => "mismatch",
+            Failure::Hang(_) => "hang",
+            Failure::Lost(_) => "device_lost",
+        }
     }
-    bytemuck::cast_slice(&words).to_vec()
+
+    fn message(&self) -> &str {
+        match self {
+            Failure::Error(m) | Failure::Mismatch(m) | Failure::Hang(m) | Failure::Lost(m) => m,
+        }
+    }
+
+    /// Whether the later cases cannot run either.
+    fn is_fatal(&self) -> bool {
+        matches!(self, Failure::Hang(_) | Failure::Lost(_))
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Error(message)
+    }
+}
+
+/// Fails if the device was lost or reported an error outside the error scopes of the case.
+fn check_health(state: &DeviceState) -> Result<(), Failure> {
+    if let Some(lost) = state.health.lost() {
+        return Err(Failure::Lost(lost));
+    }
+    if let Some(error) = state.health.take_uncaptured().into_iter().next() {
+        return Err(Failure::Error(format!("uncaptured error: {error}")));
+    }
+    Ok(())
+}
+
+/// Waits for the submitted work, for at most `timeout`.
+fn wait(state: &DeviceState, timeout: Duration, what: &str) -> Result<(), Failure> {
+    let result = state.device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(timeout),
+    });
+    check_health(state)?;
+    match result {
+        Ok(_) => Ok(()),
+        Err(wgpu::PollError::Timeout) => Err(Failure::Hang(format!(
+            "{what} did not finish within {} ms, the GPU is probably hung",
+            timeout.as_millis()
+        ))),
+        Err(e) => Err(Failure::Error(format!("{what}: poll: {e}"))),
+    }
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -56,22 +121,25 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u8>, String> {
+fn read_buffer(
+    state: &DeviceState,
+    timeout: Duration,
+    buffer: &wgpu::Buffer,
+    size: u64,
+) -> Result<Vec<u8>, Failure> {
     let slice = buffer.slice(..size);
     let (sender, receiver) = mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| format!("poll: {e}"))?;
+    wait(state, timeout, "reading back a buffer")?;
     receiver
-        .recv()
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("map: {e}"))?;
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|e| Failure::Error(format!("map callback: {e}")))?
+        .map_err(|e| Failure::Error(format!("map: {e}")))?;
     let data = slice
         .get_mapped_range()
-        .map_err(|e| format!("map range: {e}"))?
+        .map_err(|e| Failure::Error(format!("map range: {e}")))?
         .to_vec();
     buffer.unmap();
     Ok(data)
@@ -131,7 +199,9 @@ fn resources(state: &DeviceState, config: &Config) -> Resources {
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    state.queue.write_buffer(&params, 0, &params_bytes());
+    state
+        .queue
+        .write_buffer(&params, 0, &expected::params_bytes());
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -191,7 +261,8 @@ fn dispatch(
     groups: u32,
     use_timestamps: bool,
     readback: Option<u64>,
-) -> Result<Run, String> {
+    timeout: Duration,
+) -> Result<Run, Failure> {
     let device = &state.device;
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let timestamps = res.query_set.as_ref().filter(|_| use_timestamps);
@@ -218,13 +289,11 @@ fn dispatch(
 
     let start = Instant::now();
     state.queue.submit([encoder.finish()]);
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| format!("poll: {e}"))?;
+    wait(state, timeout, "a dispatch")?;
     let wall_ms = start.elapsed().as_secs_f64() * 1e3;
 
     let gpu_ms = if timestamps.is_some() {
-        let bytes = read_buffer(device, &res.timestamps_readback, 16)?;
+        let bytes = read_buffer(state, timeout, &res.timestamps_readback, 16)?;
         let begin = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
         let end = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
         let ms =
@@ -261,6 +330,7 @@ pub fn gpu_runtime(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>>
             env_u32("NAGA_PASSES_GPU_WARMUP", 5)
         },
         cap: Duration::from_millis(u64::from(env_u32("NAGA_PASSES_GPU_CAP_MS", 8000))),
+        timeout: Duration::from_millis(u64::from(env_u32("NAGA_PASSES_GPU_TIMEOUT_MS", 60_000))),
         timestamps,
     };
 
@@ -268,6 +338,8 @@ pub fn gpu_runtime(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>>
     pipeline::set_device_meta(&mut store, &state);
     store.set_meta("timestamp_queries", config.timestamps);
     store.set_meta("groups", config.groups);
+    store.set_meta("runtime_checks", "bounds checks off, loop bounding off");
+    store.set_meta("dispatch_timeout_ms", config.timeout.as_millis());
 
     let limit = state.device.limits().max_compute_workgroup_storage_size;
     store.set_meta("max_compute_workgroup_storage_size", limit);
@@ -295,28 +367,76 @@ pub fn gpu_runtime(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>>
 
     let res = resources(&state, &config);
 
+    let mut failed = Vec::new();
+    let mut fatal: Option<String> = None;
     for shader in &shaders {
         if store.is_done(&shader.name) {
             continue;
         }
+        if let Some(reason) = &fatal {
+            store.finish(
+                &shader.name,
+                vec![Record::failed(
+                    BENCH,
+                    shader.group,
+                    &shader.name,
+                    "gpu_time",
+                    "skipped",
+                    format!("not attempted: {reason}"),
+                )],
+            );
+            continue;
+        }
         store.begin(&shader.name);
         let outcome = catch_unwind(AssertUnwindSafe(|| measure(&state, &res, &config, shader)));
-        let records = outcome.unwrap_or_else(|payload| {
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_default();
-            vec![Record::failed(
-                BENCH,
-                shader.group,
-                &shader.name,
-                "gpu_time",
-                "panic",
-                message,
-            )]
-        });
+        let records = match outcome {
+            Ok(Ok(records)) => records,
+            Ok(Err(failure)) => {
+                let message = format!("{}: {}", failure.status(), failure.message());
+                eprintln!("  FAILED {}: {message}", shader.name);
+                if failure.is_fatal() {
+                    fatal = Some(format!("{} ended the run ({message})", shader.name));
+                }
+                failed.push(shader.name.clone());
+                vec![Record::failed(
+                    BENCH,
+                    shader.group,
+                    &shader.name,
+                    "gpu_time",
+                    failure.status(),
+                    failure.message(),
+                )]
+            }
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                eprintln!("  FAILED {}: panic: {message}", shader.name);
+                failed.push(shader.name.clone());
+                vec![Record::failed(
+                    BENCH,
+                    shader.group,
+                    &shader.name,
+                    "gpu_time",
+                    "panic",
+                    message,
+                )]
+            }
+        };
         store.finish(&shader.name, records);
+    }
+
+    if failed.is_empty() {
+        println!("  All shaders ran and wrote the expected results.");
+    } else {
+        eprintln!(
+            "  {} of {} shaders FAILED (see the status of each in the results): {}",
+            failed.len(),
+            shaders.len(),
+            failed.join(", ")
+        );
     }
 
     Ok(store
@@ -338,19 +458,8 @@ fn measure(
     res: &Resources,
     config: &Config,
     shader: &ShaderSource,
-) -> Vec<Record> {
+) -> Result<Vec<Record>, Failure> {
     let device = &state.device;
-    let case = shader.name.as_str();
-    let fail = |status: &str, error: String| {
-        vec![Record::failed(
-            BENCH,
-            shader.group,
-            case,
-            "gpu_time",
-            status,
-            error,
-        )]
-    };
 
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -363,10 +472,20 @@ fn measure(
         }
     }
     match (result, errors.into_iter().next()) {
-        (_, Some(error)) => fail("error", error),
-        (Err(error), None) => fail("error", error),
-        (Ok(records), None) => records,
+        (Err(failure), _) if failure.is_fatal() => Err(failure),
+        (_, Some(error)) => Err(Failure::Error(error)),
+        (Err(failure), None) => Err(failure),
+        (Ok(records), None) => Ok(records),
     }
+}
+
+/// Fails unless `bytes`, the results of the dispatch, are what the shader must write.
+fn verify(shader: &ShaderSource, config: &Config, bytes: &[u8], when: &str) -> Result<(), Failure> {
+    let check = shader
+        .check
+        .ok_or_else(|| Failure::Error("the shader has no expected results".to_string()))?;
+    expected::compare(check, shader.workgroup_size, config.groups, bytes)
+        .map_err(|e| Failure::Mismatch(format!("{when}: {e}")))
 }
 
 fn run_case(
@@ -374,24 +493,26 @@ fn run_case(
     res: &Resources,
     config: &Config,
     shader: &ShaderSource,
-) -> Result<Vec<Record>, String> {
+) -> Result<Vec<Record>, Failure> {
     let device = &state.device;
     let case = shader.name.as_str();
+    let timeout = config.timeout;
 
     let start = Instant::now();
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(case),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&shader.source)),
-    });
+    let module = crate::create_shader_module(device, case, &shader.source);
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(case),
         layout: Some(&res.pipeline_layout),
         module: &module,
         entry_point: Some("main"),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            zero_initialize_workgroup_memory: shader.zero_init,
+            ..Default::default()
+        },
         cache: None,
     });
     let create_ms = start.elapsed().as_secs_f64() * 1e3;
+    check_health(state)?;
 
     // The first dispatch includes any compilation the driver deferred.
     let size = u64::from(config.groups) * u64::from(shader.workgroup_size) * 4;
@@ -402,8 +523,11 @@ fn run_case(
         config.groups,
         config.timestamps,
         Some(size),
+        timeout,
     )?;
-    let checksum = fnv1a(&read_buffer(device, &res.results_readback, size)?);
+    let results = read_buffer(state, timeout, &res.results_readback, size)?;
+    verify(shader, config, &results, "first dispatch")?;
+    let checksum = fnv1a(&results);
 
     // The first timestamp pair can be unusable (seen on Metal), so decide from the last warm-up.
     let mut use_timestamps = false;
@@ -415,6 +539,7 @@ fn run_case(
             config.groups,
             config.timestamps,
             None,
+            timeout,
         )?;
         use_timestamps = config.timestamps && run.gpu_ms.is_some();
     }
@@ -423,10 +548,22 @@ fn run_case(
     let mut wall = Vec::new();
     let begin = Instant::now();
     for _ in 0..config.runs {
-        let run = dispatch(state, res, &pipeline, config.groups, use_timestamps, None)?;
+        let run = dispatch(
+            state,
+            res,
+            &pipeline,
+            config.groups,
+            use_timestamps,
+            None,
+            timeout,
+        )?;
         match (use_timestamps, run.gpu_ms) {
             (true, Some(ms)) => gpu.push(ms),
-            (true, None) => return Err("timestamp query returned no usable time".to_string()),
+            (true, None) => {
+                return Err(Failure::Error(
+                    "timestamp query returned no usable time".to_string(),
+                ))
+            }
             (false, _) => gpu.push(run.wall_ms),
         }
         wall.push(run.wall_ms);
@@ -435,14 +572,38 @@ fn run_case(
         }
     }
 
+    // One more dispatch, not timed, to see that the results are still right after all the others.
+    dispatch(
+        state,
+        res,
+        &pipeline,
+        config.groups,
+        false,
+        Some(size),
+        timeout,
+    )?;
+    let last = read_buffer(state, timeout, &res.results_readback, size)?;
+    verify(
+        shader,
+        config,
+        &last,
+        &format!(
+            "dispatch {}",
+            1 + config.warmup.max(2) + gpu.len() as u32 + 1
+        ),
+    )?;
+    check_health(state)?;
+
     let source = if use_timestamps { "timestamp" } else { "wall" };
     let annotate = |record: Record| {
         record
             .aux("timing_source", source)
             .aux("checksum", format!("{checksum:016x}"))
+            .aux("results", "verified")
             .aux("groups", config.groups)
             .aux("workgroup_size", shader.workgroup_size)
             .aux("workgroup_bytes", shader.workgroup_bytes)
+            .aux("zero_init", shader.zero_init)
             .aux("first_run_ms", format!("{:.3}", first.wall_ms))
             .aux("create_ms", format!("{create_ms:.3}"))
     };

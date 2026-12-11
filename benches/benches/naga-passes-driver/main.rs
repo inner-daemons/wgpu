@@ -3,6 +3,11 @@
 //! Pipeline creation and shader runtime on a real device, for comparing two checkouts across
 //! drivers. See `benches/naga-passes/driver/README.md`.
 
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
+
 use pollster::block_on;
 use wgpu_benchmark::Benchmark;
 
@@ -40,12 +45,53 @@ const SNAPSHOT_FEATURES: wgpu::Features = wgpu::Features::SHADER_F64
     .union(wgpu::Features::SHADER_FLOAT32_ATOMIC)
     .union(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN);
 
+/// The runtime checks of every shader module the benchmarks create: no bounds checks and no loop
+/// bounding, so that the code the drivers compile is what the passes produce and nothing else.
+/// The corpus shaders that run (`corpus::bench_shaders`) never index out of range and always
+/// terminate; the example and snapshot shaders are only compiled.
+const RUNTIME_CHECKS: wgpu::ShaderRuntimeChecks = wgpu::ShaderRuntimeChecks {
+    bounds_checks: false,
+    force_loop_bounding: false,
+    ..wgpu::ShaderRuntimeChecks::checked()
+};
+
+fn create_shader_module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    // SAFETY: see `RUNTIME_CHECKS`.
+    unsafe {
+        device.create_shader_module_trusted(
+            wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            },
+            RUNTIME_CHECKS,
+        )
+    }
+}
+
+/// What the device reported outside the error scopes of a case.
+#[derive(Default)]
+struct Health {
+    lost: Mutex<Option<String>>,
+    uncaptured: Mutex<Vec<String>>,
+}
+
+impl Health {
+    fn lost(&self) -> Option<String> {
+        self.lost.lock().unwrap().clone()
+    }
+
+    fn take_uncaptured(&self) -> Vec<String> {
+        std::mem::take(&mut *self.uncaptured.lock().unwrap())
+    }
+}
+
 struct DeviceState {
     adapter_info: wgpu::AdapterInfo,
     device: wgpu::Device,
     queue: wgpu::Queue,
     /// What naga may validate for this device, as wgpu computes it.
     capabilities: naga::valid::Capabilities,
+    health: Arc<Health>,
 }
 
 fn required_features(adapter: &wgpu::Adapter) -> wgpu::Features {
@@ -135,6 +181,23 @@ impl DeviceState {
         }))
         .unwrap();
 
+        let health = Arc::new(Health::default());
+        {
+            let health = health.clone();
+            device.set_device_lost_callback(move |reason, message| {
+                let message = format!("device lost ({reason:?}): {message}");
+                eprintln!("  DEVICE LOST: {message}");
+                health.lost.lock().unwrap().get_or_insert(message);
+            });
+        }
+        {
+            let health = health.clone();
+            device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                eprintln!("  UNCAPTURED ERROR: {error}");
+                health.uncaptured.lock().unwrap().push(error.to_string());
+            }));
+        }
+
         let capabilities = wgpu_naga_bridge::features_to_naga_capabilities(
             device.features(),
             adapter.get_downlevel_capabilities().flags,
@@ -144,6 +207,7 @@ impl DeviceState {
             device,
             queue,
             capabilities,
+            health,
         }
     }
 }

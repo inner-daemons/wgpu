@@ -6,12 +6,7 @@
 //! statistics, but is reported as `first_ms`.
 
 use std::{
-    borrow::Cow,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
     time::{Duration, Instant},
 };
 
@@ -61,16 +56,7 @@ pub fn pipeline_creation(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchRe
     let mut store = results::Store::open(BENCH);
     set_device_meta(&mut store, &state);
 
-    let lost = Arc::new(AtomicBool::new(false));
-    {
-        let lost = lost.clone();
-        state
-            .device
-            .set_device_lost_callback(move |reason, message| {
-                eprintln!("  Device lost ({reason:?}): {message}");
-                lost.store(true, Ordering::SeqCst);
-            });
-    }
+    store.set_meta("runtime_checks", "bounds checks off, loop bounding off");
 
     let limit = state.device.limits().max_compute_workgroup_storage_size;
     let shaders = corpus::select(limit);
@@ -142,7 +128,7 @@ pub fn pipeline_creation(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchRe
                 );
                 continue;
             }
-            if lost.load(Ordering::SeqCst) {
+            if let Some(lost) = state.health.lost() {
                 store.finish(
                     &case,
                     vec![Record::failed(
@@ -150,8 +136,8 @@ pub fn pipeline_creation(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchRe
                         shader.group,
                         &case,
                         "total",
-                        "error",
-                        "the device was lost earlier in this run",
+                        "device_lost",
+                        format!("not attempted, the device was lost earlier in this run: {lost}"),
                     )],
                 );
                 continue;
@@ -262,8 +248,14 @@ fn measure(
                 total_ms.push(total);
             }
             Err(error) => {
+                let status = if state.health.lost().is_some() {
+                    eprintln!("  FAILED {case}: {error}");
+                    "device_lost"
+                } else {
+                    "error"
+                };
                 return vec![
-                    Record::failed(BENCH, shader.group, case, "total", "error", error)
+                    Record::failed(BENCH, shader.group, case, "total", status, error)
                         .aux("variation", kind),
                 ];
             }
@@ -325,10 +317,7 @@ fn create(
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
 
     let start = Instant::now();
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&varied.source)),
-    });
+    let module = crate::create_shader_module(device, label, &varied.source);
     let module_ms = start.elapsed().as_secs_f64() * 1e3;
 
     let start = Instant::now();
@@ -391,6 +380,10 @@ fn create(
         }
     }
     let _ = device.poll(wgpu::PollType::Poll);
+    errors.extend(state.health.take_uncaptured());
+    if let Some(lost) = state.health.lost() {
+        errors.push(lost);
+    }
     if let Some(error) = errors.into_iter().next() {
         return Err(error);
     }
