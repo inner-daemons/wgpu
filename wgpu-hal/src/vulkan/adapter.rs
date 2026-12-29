@@ -1205,6 +1205,15 @@ impl PhysicalDeviceFeatures {
                 mesh_shader.multiview_mesh_shader != 0,
             );
         }
+        if let Some(ref subgroup) = caps.subgroup {
+            if !mesh_stages_support_subgroups(features, subgroup.supported_stages) {
+                features.remove(
+                    F::EXPERIMENTAL_MESH_SHADER
+                        | F::EXPERIMENTAL_MESH_SHADER_POINTS
+                        | F::EXPERIMENTAL_MESH_SHADER_MULTIVIEW,
+                );
+            }
+        }
 
         // Not supported by default by `VK_KHR_portability_subset`, which we use on apple platforms.
         features.set(
@@ -4004,9 +4013,41 @@ fn query_cooperative_matrix_properties(
     result
 }
 
+/// Subgroup features allow subgroup operations in task and mesh shaders, but Vulkan
+/// does not require drivers to support them there.
+fn mesh_stages_support_subgroups(
+    features: wgt::Features,
+    supported_stages: vk::ShaderStageFlags,
+) -> bool {
+    !features.intersects(wgt::Features::SUBGROUP | wgt::Features::SUBGROUP_VERTEX)
+        || supported_stages
+            .contains(vk::ShaderStageFlags::TASK_EXT | vk::ShaderStageFlags::MESH_EXT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::arm_driver_leaks_timeline_semaphores as leaks;
+    use super::mesh_stages_support_subgroups;
+    use ash::vk::ShaderStageFlags as Stages;
+
+    #[test]
+    fn mesh_shaders_need_subgroup_stages_with_subgroups() {
+        let base = Stages::COMPUTE | Stages::FRAGMENT;
+        let all = base | Stages::TASK_EXT | Stages::MESH_EXT;
+        for feature in [wgt::Features::SUBGROUP, wgt::Features::SUBGROUP_VERTEX] {
+            assert!(mesh_stages_support_subgroups(feature, all));
+            assert!(!mesh_stages_support_subgroups(feature, base));
+            assert!(!mesh_stages_support_subgroups(
+                feature,
+                base | Stages::TASK_EXT
+            ));
+            assert!(!mesh_stages_support_subgroups(
+                feature,
+                base | Stages::MESH_EXT
+            ));
+        }
+        assert!(mesh_stages_support_subgroups(wgt::Features::empty(), base));
+    }
 
     #[test]
     fn arm_timeline_semaphore_driver_versions() {
