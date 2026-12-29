@@ -28,7 +28,9 @@ pub fn ensure_block_returns(block: &mut crate::Block) {
                 }
             }
         }
-        Some(&mut (S::Break | S::Continue | S::Return { .. } | S::Kill)) => (),
+        Some(
+            &mut (S::Break | S::Continue | S::Return { .. } | S::Kill | S::EmitMeshTasks { .. }),
+        ) => (),
         Some(
             &mut (S::Emit(_)
             | S::Loop { .. }
@@ -48,7 +50,11 @@ pub fn ensure_block_returns(block: &mut crate::Block) {
             | S::CooperativeStore { .. }
             | S::RayPipelineFunction(_)
             | S::HitObject { .. }
-            | S::DebugPrintf { .. }),
+            | S::DebugPrintf { .. }
+            | S::SetMeshOutputs { .. }
+            | S::SetMeshVertex { .. }
+            | S::SetMeshPrimitive { .. }
+            | S::SetMeshPrimitiveIndices { .. }),
         )
         | None => block.push(S::Return { value: None }, Default::default()),
     }

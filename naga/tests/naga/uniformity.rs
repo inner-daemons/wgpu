@@ -502,9 +502,8 @@ fn writable_pointer_parameters() {
         var<task_payload> payload: u32;
         fn sync(v: ptr<task_payload, u32>) { if *v > 0u { workgroupBarrier(); } }
         @task @payload(payload) @workgroup_size(64)
-        fn main() -> @builtin(mesh_task_size) vec3u {
+        fn main() {
             sync(&payload);
-            return vec3u(1u);
         }",
         "a load through a pointer argument in the `task_payload` address space",
     );

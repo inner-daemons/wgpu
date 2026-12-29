@@ -445,25 +445,8 @@ pub enum BuiltIn {
     /// Read in compute, fragment, task, and mesh shaders
     SubgroupInvocationId,
 
-    /// Written in task shaders
-    MeshTaskSize,
     /// Written in mesh shaders
     CullPrimitive,
-    /// Written in mesh shaders
-    PointIndex,
-    /// Written in mesh shaders
-    LineIndices,
-    /// Written in mesh shaders
-    TriangleIndices,
-
-    /// Written to a workgroup variable in mesh shaders
-    VertexCount,
-    /// Written to a workgroup variable in mesh shaders
-    Vertices,
-    /// Written to a workgroup variable in mesh shaders
-    PrimitiveCount,
-    /// Written to a workgroup variable in mesh shaders
-    Primitives,
 
     /// Read in all ray tracing pipeline shaders, the id within the number of
     /// rays that this current ray is.
@@ -640,6 +623,10 @@ pub enum Interpolation {
     /// Indicates the fragment input binding holds an array of per-vertex values.
     /// This is typically used with barycentrics.
     PerVertex,
+    /// The value belongs to a primitive and is not interpolated.
+    /// Only for members of a mesh shader's primitive type, and fragment inputs.
+    /// Can't be combined with a [`Sampling`].
+    PerPrimitive,
 }
 
 /// The sampling qualifiers of a binding or struct field.
@@ -1141,7 +1128,10 @@ pub enum Binding {
     /// defaults to anything with a `Location` binding, just in case.
     ///
     /// For anything other than floating-point scalars and vectors, the
-    /// interpolation must be `Flat`.
+    /// interpolation must be `Flat` or `PerPrimitive`.
+    ///
+    /// A stage's outputs must all have unique `location` numbers. A mesh shader's
+    /// vertex and primitive outputs share the same location numbering space.
     ///
     /// [`Vertex`]: crate::ShaderStage::Vertex
     /// [`Mesh`]: crate::ShaderStage::Mesh
@@ -1154,20 +1144,6 @@ pub enum Binding {
         /// Optional `blend_src` index used for dual source blending.
         /// See <https://www.w3.org/TR/WGSL/#attribute-blend_src>
         blend_src: Option<u32>,
-
-        /// Whether the binding is a per-primitive binding for use with mesh shaders.
-        ///
-        /// This must be `true` if this binding is a mesh shader primitive output, or such
-        /// an output's corresponding fragment shader input. It must be `false` otherwise.
-        ///
-        /// A stage's outputs must all have unique `location` numbers, regardless of
-        /// whether they are per-primitive; a mesh shader's per-vertex and per-primitive
-        /// outputs share the same location numbering space.
-        ///
-        /// Per-primitive values are not interpolated at all and are not dependent on the
-        /// vertices or pixel location. For example, it may be used to store a
-        /// non-interpolated normal vector.
-        per_primitive: bool,
     },
 }
 
@@ -2506,6 +2482,41 @@ pub enum Statement {
         format: String,
         arguments: Vec<Handle<Expression>>,
     },
+    /// Dispatch a grid of mesh shader workgroups, and end the task shader.
+    ///
+    /// A terminator. Must be the last statement of a task entry point's body.
+    EmitMeshTasks {
+        /// Three uniform `u32` values.
+        group_count: [Handle<Expression>; 3],
+    },
+    /// Set how many vertices and primitives the workgroup outputs.
+    SetMeshOutputs {
+        /// A uniform `u32`.
+        vertex_count: Handle<Expression>,
+        /// A uniform `u32`.
+        primitive_count: Handle<Expression>,
+    },
+    /// Write an output vertex.
+    SetMeshVertex {
+        /// A `u32`.
+        index: Handle<Expression>,
+        /// A value of [`MeshStageInfo::vertex_output_type`].
+        value: Handle<Expression>,
+    },
+    /// Write the attributes of an output primitive.
+    SetMeshPrimitive {
+        /// A `u32`.
+        index: Handle<Expression>,
+        /// A value of [`MeshStageInfo::primitive_output_type`].
+        value: Handle<Expression>,
+    },
+    /// Write the vertex indices of an output primitive.
+    SetMeshPrimitiveIndices {
+        /// A `u32`.
+        index: Handle<Expression>,
+        /// `vec3<u32>`, `vec2<u32>` or `u32`, depending on the topology.
+        value: Handle<Expression>,
+    },
 }
 
 /// A function argument.
@@ -2863,19 +2874,22 @@ pub struct MeshStageInfo {
     /// The type of primitive outputted.
     pub topology: MeshOutputTopology,
     /// The maximum number of vertices a mesh shader may output.
+    ///
+    /// 0 while `max_vertices_override` is set.
     pub max_vertices: u32,
-    /// If pipeline constants are used, the expressions that override `max_vertices`
+    /// A global expression, or `None` once overrides are resolved.
     pub max_vertices_override: Option<Handle<Expression>>,
     /// The maximum number of primitives a mesh shader may output.
+    ///
+    /// 0 while `max_primitives_override` is set.
     pub max_primitives: u32,
-    /// If pipeline constants are used, the expressions that override `max_primitives`
+    /// A global expression, or `None` once overrides are resolved.
     pub max_primitives_override: Option<Handle<Expression>>,
-    /// The type used by vertex outputs, i.e. what is passed to `setVertex`.
+    /// The type of the output vertices, written by [`Statement::SetMeshVertex`].
     pub vertex_output_type: Handle<Type>,
-    /// The type used by primitive outputs, i.e. what is passed to `setPrimitive`.
-    pub primitive_output_type: Handle<Type>,
-    /// The global variable holding the outputted vertices, primitives, and counts
-    pub output_variable: Handle<GlobalVariable>,
+    /// The type of the output primitives' attributes, written by
+    /// [`Statement::SetMeshPrimitive`], if they have any.
+    pub primitive_output_type: Option<Handle<Type>>,
 }
 
 /// Ray tracing pipeline intrinsics

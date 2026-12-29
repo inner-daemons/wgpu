@@ -127,7 +127,6 @@ pub struct InterfaceVar {
     pub ty: NumericType,
     interpolation: Option<naga::Interpolation>,
     sampling: Option<naga::Sampling>,
-    per_primitive: bool,
 }
 
 impl InterfaceVar {
@@ -136,8 +135,11 @@ impl InterfaceVar {
             ty: NumericType::from_vertex_format(format),
             interpolation: None,
             sampling: None,
-            per_primitive: false,
         }
+    }
+
+    fn per_primitive(&self) -> bool {
+        self.interpolation == Some(naga::Interpolation::PerPrimitive)
     }
 }
 
@@ -204,15 +206,7 @@ enum BuiltIn {
     SubgroupId,
     SubgroupSize,
     SubgroupInvocationId,
-    MeshTaskSize,
     CullPrimitive,
-    PointIndex,
-    LineIndices,
-    TriangleIndices,
-    VertexCount,
-    Vertices,
-    PrimitiveCount,
-    Primitives,
     RayInvocationId,
     NumRayInvocations,
     InstanceCustomData,
@@ -261,15 +255,7 @@ impl BuiltIn {
             Self::SubgroupId => naga::BuiltIn::SubgroupId,
             Self::SubgroupSize => naga::BuiltIn::SubgroupSize,
             Self::SubgroupInvocationId => naga::BuiltIn::SubgroupInvocationId,
-            Self::MeshTaskSize => naga::BuiltIn::MeshTaskSize,
             Self::CullPrimitive => naga::BuiltIn::CullPrimitive,
-            Self::PointIndex => naga::BuiltIn::PointIndex,
-            Self::LineIndices => naga::BuiltIn::LineIndices,
-            Self::TriangleIndices => naga::BuiltIn::TriangleIndices,
-            Self::VertexCount => naga::BuiltIn::VertexCount,
-            Self::Vertices => naga::BuiltIn::Vertices,
-            Self::PrimitiveCount => naga::BuiltIn::PrimitiveCount,
-            Self::Primitives => naga::BuiltIn::Primitives,
             Self::RayInvocationId => naga::BuiltIn::RayInvocationId,
             Self::NumRayInvocations => naga::BuiltIn::NumRayInvocations,
             Self::InstanceCustomData => naga::BuiltIn::InstanceCustomData,
@@ -1392,7 +1378,6 @@ impl Interface {
                 location,
                 interpolation,
                 sampling,
-                per_primitive,
                 blend_src: _,
             }) => Varying::UserDefined {
                 location,
@@ -1400,7 +1385,6 @@ impl Interface {
                     ty: numeric_ty,
                     interpolation,
                     sampling,
-                    per_primitive,
                 },
             },
             Some(&naga::Binding::BuiltIn(built_in)) => Varying::BuiltIn(match built_in {
@@ -1431,15 +1415,7 @@ impl Interface {
                 naga::BuiltIn::SubgroupId => BuiltIn::SubgroupId,
                 naga::BuiltIn::SubgroupSize => BuiltIn::SubgroupSize,
                 naga::BuiltIn::SubgroupInvocationId => BuiltIn::SubgroupInvocationId,
-                naga::BuiltIn::MeshTaskSize => BuiltIn::MeshTaskSize,
                 naga::BuiltIn::CullPrimitive => BuiltIn::CullPrimitive,
-                naga::BuiltIn::PointIndex => BuiltIn::PointIndex,
-                naga::BuiltIn::LineIndices => BuiltIn::LineIndices,
-                naga::BuiltIn::TriangleIndices => BuiltIn::TriangleIndices,
-                naga::BuiltIn::VertexCount => BuiltIn::VertexCount,
-                naga::BuiltIn::Vertices => BuiltIn::Vertices,
-                naga::BuiltIn::PrimitiveCount => BuiltIn::PrimitiveCount,
-                naga::BuiltIn::Primitives => BuiltIn::Primitives,
                 naga::BuiltIn::RayInvocationId => BuiltIn::RayInvocationId,
                 naga::BuiltIn::NumRayInvocations => BuiltIn::NumRayInvocations,
                 naga::BuiltIn::InstanceCustomData => BuiltIn::InstanceCustomData,
@@ -1595,12 +1571,9 @@ impl Interface {
                     mesh_info.vertex_output_type,
                     &module.types,
                 );
-                Self::populate(
-                    &mut ep.outputs,
-                    None,
-                    mesh_info.primitive_output_type,
-                    &module.types,
-                );
+                if let Some(primitive_output_type) = mesh_info.primitive_output_type {
+                    Self::populate(&mut ep.outputs, None, primitive_output_type, &module.types);
+                }
             }
 
             // Set the payload if there is an incoming payload set and it is a shader that should have one.
@@ -1893,16 +1866,20 @@ impl Interface {
                         .get(&location)
                         .ok_or(InputError::Missing)
                         .and_then(|provided| {
-                            let (compatible, per_primitive_correct) = match shader_stage.to_naga() {
+                            let compatible = match shader_stage.to_naga() {
                                 // For vertex attributes, there are defaults filled out
                                 // by the driver if data is not provided.
                                 naga::ShaderStage::Vertex => {
-                                    let is_compatible =
-                                        iv.ty.scalar.kind == provided.ty.scalar.kind;
                                     // vertex inputs don't count towards inter-stage
-                                    (is_compatible, !iv.per_primitive)
+                                    iv.ty.scalar.kind == provided.ty.scalar.kind
                                 }
                                 naga::ShaderStage::Fragment => {
+                                    if iv.per_primitive() != provided.per_primitive() {
+                                        return Err(InputError::WrongPerPrimitive {
+                                            pipeline_input: provided.per_primitive(),
+                                            shader: iv.per_primitive(),
+                                        });
+                                    }
                                     if iv.interpolation != provided.interpolation {
                                         return Err(InputError::InterpolationMismatch(
                                             provided.interpolation,
@@ -1913,15 +1890,12 @@ impl Interface {
                                             provided.sampling,
                                         ));
                                     }
-                                    (
-                                        iv.ty == provided.ty,
-                                        iv.per_primitive == provided.per_primitive,
-                                    )
+                                    iv.ty == provided.ty
                                 }
                                 // These can't have varying inputs
                                 naga::ShaderStage::Compute
                                 | naga::ShaderStage::Task
-                                | naga::ShaderStage::Mesh => (false, false),
+                                | naga::ShaderStage::Mesh => false,
                                 naga::ShaderStage::RayGeneration
                                 | naga::ShaderStage::AnyHit
                                 | naga::ShaderStage::ClosestHit
@@ -1931,11 +1905,6 @@ impl Interface {
                             };
                             if !compatible {
                                 return Err(InputError::WrongType(provided.ty));
-                            } else if !per_primitive_correct {
-                                return Err(InputError::WrongPerPrimitive {
-                                    pipeline_input: provided.per_primitive,
-                                    shader: iv.per_primitive,
-                                });
                             }
                             Ok(())
                         });

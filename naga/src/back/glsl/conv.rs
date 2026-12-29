@@ -125,16 +125,7 @@ pub(in crate::back::glsl) const fn glsl_built_in(
         Bi::SubgroupSize => "gl_SubgroupSize",
         Bi::SubgroupInvocationId => "gl_SubgroupInvocationID",
         // mesh
-        // TODO: figure out how to map these to glsl things as glsl treats them as arrays
         Bi::CullPrimitive
-        | Bi::PointIndex
-        | Bi::LineIndices
-        | Bi::TriangleIndices
-        | Bi::MeshTaskSize
-        | Bi::VertexCount
-        | Bi::PrimitiveCount
-        | Bi::Vertices
-        | Bi::Primitives
         | Bi::RayInvocationId
         | Bi::NumRayInvocations
         | Bi::InstanceCustomData
@@ -175,15 +166,16 @@ pub(in crate::back::glsl) const fn glsl_storage_qualifier(
 /// Helper function that returns the string corresponding to the glsl interpolation qualifier
 pub(in crate::back::glsl) const fn glsl_interpolation(
     interpolation: crate::Interpolation,
-) -> &'static str {
+) -> BackendResult<&'static str> {
     use crate::Interpolation as I;
 
-    match interpolation {
+    Ok(match interpolation {
         I::Perspective => "smooth",
         I::Linear => "noperspective",
         I::Flat => "flat",
         I::PerVertex => unreachable!(),
-    }
+        I::PerPrimitive => return Err(Error::PerPrimitiveInterpolationNotSupported),
+    })
 }
 
 /// Return the GLSL auxiliary qualifier for the given sampling value.

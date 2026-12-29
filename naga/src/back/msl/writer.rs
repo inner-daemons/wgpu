@@ -22,7 +22,7 @@ use crate::{
     arena::{Handle, HandleSet},
     back::{
         self, get_entry_points,
-        msl::{mesh_shader::NestedFunctionInfo, BackendResult, EntryPointArgument},
+        msl::{BackendResult, EntryPointArgument},
         Baked,
     },
     common,
@@ -4844,6 +4844,15 @@ impl<W: Write> Writer<W> {
                 crate::Statement::RayPipelineFunction(_) | crate::Statement::HitObject { .. } => {
                     unreachable!()
                 }
+                crate::Statement::EmitMeshTasks { .. }
+                | crate::Statement::SetMeshOutputs { .. }
+                | crate::Statement::SetMeshVertex { .. }
+                | crate::Statement::SetMeshPrimitive { .. }
+                | crate::Statement::SetMeshPrimitiveIndices { .. } => {
+                    return Err(Error::FeatureNotImplemented(
+                        "mesh shader statements".to_string(),
+                    ));
+                }
                 crate::Statement::DebugPrintf {
                     ref format,
                     ref arguments,
@@ -7562,28 +7571,27 @@ template <typename A>
 
             let (em_str, in_mode, out_mode, can_vertex_pull) = match ep.stage {
                 crate::ShaderStage::Vertex => (
-                    Some("vertex"),
+                    "vertex",
                     LocationMode::VertexInput,
                     LocationMode::VertexOutput,
                     true,
                 ),
                 crate::ShaderStage::Fragment => (
-                    Some("fragment"),
+                    "fragment",
                     LocationMode::FragmentInput,
                     LocationMode::FragmentOutput,
                     false,
                 ),
                 crate::ShaderStage::Compute => (
-                    Some("kernel"),
+                    "kernel",
                     LocationMode::Uniform,
                     LocationMode::Uniform,
                     false,
                 ),
-                crate::ShaderStage::Task => {
-                    (None, LocationMode::Uniform, LocationMode::Uniform, false)
-                }
-                crate::ShaderStage::Mesh => {
-                    (None, LocationMode::Uniform, LocationMode::MeshOutput, false)
+                crate::ShaderStage::Task | crate::ShaderStage::Mesh => {
+                    return Err(Error::FeatureNotImplemented(
+                        "task and mesh shaders".to_string(),
+                    ));
                 }
                 crate::ShaderStage::RayGeneration
                 | crate::ShaderStage::AnyHit
@@ -7820,10 +7828,7 @@ template <typename A>
             let stage_out_name = self.namer.call(&format!("{fun_name}Output"));
             let result_member_name = self.namer.call("member");
             let result_type_name = match fun.result {
-                Some(ref result)
-                    if ep.stage != crate::ShaderStage::Task
-                        && !only_writes_discarded_depth(module, ep) =>
-                {
+                Some(ref result) if !only_writes_discarded_depth(module, ep) => {
                     let mut result_members = Vec::new();
                     if let crate::TypeInner::Struct { ref members, .. } =
                         module.types[result.ty].inner
@@ -7907,30 +7912,7 @@ template <typename A>
                     writeln!(self.out, "}};")?;
                     &stage_out_name
                 }
-                Some(ref result) if ep.stage == crate::ShaderStage::Task => {
-                    assert_eq!(
-                        module.types[result.ty].inner,
-                        crate::TypeInner::Vector {
-                            size: crate::VectorSize::Tri,
-                            scalar: crate::Scalar::U32
-                        }
-                    );
-
-                    "metal::uint3"
-                }
                 _ => "void",
-            };
-
-            let out_mesh_info = if let Some(ref mesh_info) = ep.mesh_info {
-                Some(self.write_mesh_output_types(
-                    mesh_info,
-                    &fun_name,
-                    module,
-                    pipeline_options.allow_and_force_point_size,
-                    options,
-                )?)
-            } else {
-                None
             };
 
             // If we're doing a vertex pulling transform, define the buffer
@@ -7949,17 +7931,6 @@ template <typename A>
                     )?;
                 }
             }
-
-            let is_wrapped = matches!(
-                ep.stage,
-                crate::ShaderStage::Task | crate::ShaderStage::Mesh
-            );
-            let fun_name = fun_name.clone();
-            let nested_fun_name = if is_wrapped {
-                self.namer.call(&format!("_{fun_name}"))
-            } else {
-                fun_name.clone()
-            };
 
             // https://web.archive.org/web/20181029003926/https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
             if ep.stage == crate::ShaderStage::Compute && options.lang_version >= (2, 1) {
@@ -7983,10 +7954,7 @@ template <typename A>
             }
 
             // Write the entry point function's name, and begin its argument list.
-            if let Some(em_str) = em_str {
-                write!(self.out, "{em_str} ")?;
-            }
-            writeln!(self.out, "{result_type_name} {nested_fun_name}(")?;
+            writeln!(self.out, "{em_str} {result_type_name} {fun_name}(")?;
 
             let mut args = Vec::new();
 
@@ -8065,11 +8033,7 @@ template <typename A>
             let need_workgroup_variables_initialization =
                 self.need_workgroup_variables_initialization(options, ep, module, fun_info);
 
-            if local_invocation_index.is_none()
-                && (need_workgroup_variables_initialization
-                    || ep.stage == crate::ShaderStage::Task
-                    || ep.stage == crate::ShaderStage::Mesh)
-            {
+            if local_invocation_index.is_none() && need_workgroup_variables_initialization {
                 args.push(EntryPointArgument {
                     ty_name: "uint".to_string(),
                     name: "__local_invocation_index".to_string(),
@@ -8365,43 +8329,12 @@ template <typename A>
                 }
                 is_first_arg = false;
                 write!(self.out, "{} {}", arg.ty_name, arg.name)?;
-                if !is_wrapped {
-                    write!(self.out, "{}", arg.binding)?;
-                    if let Some(init) = arg.init {
-                        write!(self.out, " = ")?;
-                        self.put_const_expression(
-                            init,
-                            module,
-                            mod_info,
-                            &module.global_expressions,
-                        )?;
-                    }
+                write!(self.out, "{}", arg.binding)?;
+                if let Some(init) = arg.init {
+                    write!(self.out, " = ")?;
+                    self.put_const_expression(init, module, mod_info, &module.global_expressions)?;
                 }
                 writeln!(self.out)?;
-            }
-            if is_wrapped {
-                for (handle, var) in module.global_variables.iter() {
-                    if var.space != crate::AddressSpace::WorkGroup || fun_info[handle].is_empty() {
-                        continue;
-                    }
-                    if is_first_arg {
-                        write!(self.out, "  ")?;
-                    } else {
-                        write!(self.out, ", ")?;
-                    }
-                    let ty_context = TypeContext {
-                        handle: module.global_variables[handle].ty,
-                        gctx: module.to_ctx(),
-                        names: &self.names,
-                        access: crate::StorageAccess::empty(),
-                        first_time: false,
-                    };
-                    writeln!(
-                        self.out,
-                        "threadgroup {ty_context}& {}",
-                        self.names[&NameKey::GlobalVariable(handle)]
-                    )?;
-                }
             }
 
             // end of the entry point argument list
@@ -8577,9 +8510,7 @@ template <typename A>
                 }
             }
 
-            if !is_wrapped {
-                self.write_workgroup_memory(module, &layouter, fun_info, options.lang_version)?;
-            }
+            self.write_workgroup_memory(module, &layouter, fun_info, options.lang_version)?;
 
             // Metal doesn't support private mutable variables outside of functions,
             // so we put them here, just like the locals.
@@ -8780,11 +8711,7 @@ template <typename A>
                     emit_int_div_checks: options.emit_int_div_checks,
                     ray_query_initialization_tracking: options.ray_query_initialization_tracking,
                 },
-                result_struct: if ep.stage == crate::ShaderStage::Task {
-                    None
-                } else {
-                    Some(&stage_out_name)
-                },
+                result_struct: Some(&stage_out_name),
             };
 
             // Finally, declare all the local variables that we need
@@ -8798,22 +8725,6 @@ template <typename A>
             }
             self.named_expressions.clear();
             self.hoisted_loop_expressions.clear();
-
-            if is_wrapped {
-                self.write_wrapper_function(NestedFunctionInfo {
-                    options,
-                    ep,
-                    module,
-                    mod_info,
-                    layouter: &layouter,
-                    fun_info,
-                    args,
-                    local_invocation_index: local_invocation_index.as_deref(),
-                    nested_name: &nested_fun_name,
-                    outer_name: &fun_name,
-                    out_mesh_info,
-                })?;
-            }
         }
 
         Ok(info)

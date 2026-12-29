@@ -553,6 +553,10 @@ impl<'a> Analyzer<'a> {
                 self.record_return_contents(state);
                 return (cf, Behavior::RETURN);
             }
+            Statement::EmitMeshTasks { .. } => {
+                self.record_return_contents(state);
+                return (cf, Behavior::RETURN);
+            }
             Statement::Store { pointer, value } => {
                 if let (Root::Slot(slot), full) = self.root(pointer) {
                     let mut targets = vec![self.value_at(value, cf)];
@@ -576,7 +580,11 @@ impl<'a> Analyzer<'a> {
             | Statement::ImageAtomic { .. }
             | Statement::RayPipelineFunction(_)
             | Statement::HitObject { .. }
-            | Statement::DebugPrintf { .. } => {}
+            | Statement::DebugPrintf { .. }
+            | Statement::SetMeshOutputs { .. }
+            | Statement::SetMeshVertex { .. }
+            | Statement::SetMeshPrimitive { .. }
+            | Statement::SetMeshPrimitiveIndices { .. } => {}
             Statement::ControlBarrier(_)
             | Statement::Atomic { .. }
             | Statement::WorkGroupUniformLoad { .. }

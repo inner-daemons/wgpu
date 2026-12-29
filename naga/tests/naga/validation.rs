@@ -769,6 +769,7 @@ fn incompatible_interpolation_and_sampling_types() {
         naga::Interpolation::Flat,
         naga::Interpolation::Linear,
         naga::Interpolation::Perspective,
+        naga::Interpolation::PerPrimitive,
     ]
     .into_iter()
     .cartesian_product(
@@ -903,6 +904,7 @@ mod dummy_interpolation_shader {
                 naga::Interpolation::Linear => "linear",
                 naga::Interpolation::Perspective => "perspective",
                 naga::Interpolation::PerVertex => "per_vertex",
+                naga::Interpolation::PerPrimitive => "per_primitive",
             };
             let sampling_str = match sampling {
                 None => String::new(),
@@ -918,15 +920,17 @@ mod dummy_interpolation_shader {
                 ),
             };
             let member_type = match interpolation {
-                naga::Interpolation::Perspective | naga::Interpolation::Linear => "f32",
+                naga::Interpolation::Perspective
+                | naga::Interpolation::Linear
+                | naga::Interpolation::PerPrimitive => "f32",
                 naga::Interpolation::Flat => "u32",
                 naga::Interpolation::PerVertex => "array<u32, 3>",
             };
 
-            let enable_extension = if interpolation == naga::Interpolation::PerVertex {
-                "enable wgpu_per_vertex;\n\n"
-            } else {
-                ""
+            let enable_extension = match interpolation {
+                naga::Interpolation::PerVertex => "enable wgpu_per_vertex;\n\n",
+                naga::Interpolation::PerPrimitive => "enable wgpu_mesh_shader;\n\n",
+                _ => "",
             };
             let interpolate_attr = format!("@interpolate({interpolation_str}{sampling_str})");
             let source = format!(

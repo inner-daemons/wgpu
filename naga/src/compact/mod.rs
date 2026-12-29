@@ -199,14 +199,11 @@ pub(crate) fn try_compact(
             }
             if let Some(ref mesh_info) = e.mesh_info {
                 module_tracer
-                    .global_variables_used
-                    .insert(mesh_info.output_variable);
-                module_tracer
                     .types_used
                     .insert(mesh_info.vertex_output_type);
-                module_tracer
-                    .types_used
-                    .insert(mesh_info.primitive_output_type);
+                if let Some(primitive_output_type) = mesh_info.primitive_output_type {
+                    module_tracer.types_used.insert(primitive_output_type);
+                }
                 if let Some(max_vertices_override) = mesh_info.max_vertices_override {
                     module_tracer
                         .global_expressions_used
@@ -220,13 +217,19 @@ pub(crate) fn try_compact(
             }
             if e.stage == crate::ShaderStage::Task || e.stage == crate::ShaderStage::Mesh {
                 // Mesh shaders always need a u32 type, as it is e.g. the type of some
-                // expressions. We tolerate its absence here because compaction is
-                // infallible, but the module will fail validation.
-                if let Some(u32_type) = module.types.iter().find_map(|tuple| {
-                    (tuple.1.inner == crate::TypeInner::Scalar(crate::Scalar::U32))
-                        .then_some(tuple.0)
-                }) {
-                    module_tracer.types_used.insert(u32_type);
+                // expressions, and `vec2<u32>` and `vec3<u32>` for primitive indices.
+                // We tolerate their absence here because compaction is infallible.
+                for (handle, ty) in module.types.iter() {
+                    if matches!(
+                        ty.inner,
+                        crate::TypeInner::Scalar(crate::Scalar::U32)
+                            | crate::TypeInner::Vector {
+                                size: crate::VectorSize::Bi | crate::VectorSize::Tri,
+                                scalar: crate::Scalar::U32,
+                            }
+                    ) {
+                        module_tracer.types_used.insert(handle);
+                    }
                 }
             }
 
@@ -481,11 +484,10 @@ pub(crate) fn try_compact(
             module_map.globals.adjust(incoming_ray_payload);
         }
         if let Some(ref mut mesh_info) = entry.mesh_info {
-            module_map.globals.adjust(&mut mesh_info.output_variable);
             module_map.types.adjust(&mut mesh_info.vertex_output_type);
-            module_map
-                .types
-                .adjust(&mut mesh_info.primitive_output_type);
+            if let Some(ref mut primitive_output_type) = mesh_info.primitive_output_type {
+                module_map.types.adjust(primitive_output_type);
+            }
             if let Some(ref mut max_vertices_override) = mesh_info.max_vertices_override {
                 module_map.global_expressions.adjust(max_vertices_override);
             }

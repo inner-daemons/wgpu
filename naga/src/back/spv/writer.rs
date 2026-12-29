@@ -28,8 +28,6 @@ pub struct FunctionInterface<'a> {
     pub varying_ids: &'a mut Vec<Word>,
     pub stage: crate::ShaderStage,
     pub task_payload: Option<Handle<crate::GlobalVariable>>,
-    pub mesh_info: Option<crate::MeshStageInfo>,
-    pub workgroup_size: [u32; 3],
 }
 
 impl Function {
@@ -102,7 +100,6 @@ impl Writer {
             emit_int_div_checks: options.emit_int_div_checks,
             passes: options.passes,
             void_type,
-            tuple_of_u32s_ty_id: None,
             lookup_type: crate::FastHashMap::default(),
             lookup_function: crate::FastHashMap::default(),
             lookup_function_type: crate::FastHashMap::default(),
@@ -195,7 +192,6 @@ impl Writer {
             // Initialized afresh:
             id_gen,
             void_type,
-            tuple_of_u32s_ty_id: None,
             gl450_ext_inst_id,
 
             // Reclaimed:
@@ -469,13 +465,6 @@ impl Writer {
         })
     }
 
-    pub(super) fn get_vec3u_type_id(&mut self) -> Word {
-        self.get_numeric_type_id(NumericType::Vector {
-            size: crate::VectorSize::Tri,
-            scalar: crate::Scalar::U32,
-        })
-    }
-
     pub(super) fn get_f32_pointer_type_id(&mut self, class: spirv::StorageClass) -> Word {
         let f32_id = self.get_f32_type_id();
         self.get_pointer_type_id(f32_id, class)
@@ -505,23 +494,6 @@ impl Writer {
             size: crate::VectorSize::Tri,
             scalar: crate::Scalar::BOOL,
         })
-    }
-
-    /// Used for "mulhi" to get the upper bits of multiplication.
-    ///
-    /// More specifically, `OpUMulExtended` multiplies 2 numbers and returns the lower and upper bits of the result
-    /// as a user-defined struct type with 2 u32s. This defines that struct.
-    pub(super) fn get_tuple_of_u32s_ty_id(&mut self) -> Word {
-        if let Some(val) = self.tuple_of_u32s_ty_id {
-            val
-        } else {
-            let id = self.id_gen.next();
-            let u32_id = self.get_u32_type_id();
-            let ins = Instruction::type_struct(id, &[u32_id, u32_id]);
-            ins.to_words(&mut self.logical_layout.declarations);
-            self.tuple_of_u32s_ty_id = Some(id);
-            id
-        }
     }
 
     pub(super) fn decorate(&mut self, id: Word, decoration: spirv::Decoration, operands: &[Word]) {
@@ -1475,17 +1447,10 @@ impl Writer {
         let mut ep_context = EntryPointContext {
             argument_ids: Vec::new(),
             results: Vec::new(),
-            task_payload_variable_id: if let Some(ref i) = interface {
-                i.task_payload.map(|a| self.global_variables[a].var_id)
-            } else {
-                None
-            },
-            mesh_state: None,
         };
 
         let mut parameter_type_ids = Vec::with_capacity(ir_function.arguments.len());
 
-        let mut local_invocation_index_var_id = None;
         let mut local_invocation_index_id = None;
 
         let forwarded_arguments = if interface.is_none()
@@ -1535,7 +1500,6 @@ impl Writer {
                     );
                     if binding == &crate::Binding::BuiltIn(crate::BuiltIn::LocalInvocationIndex) {
                         local_invocation_index_id = Some(id);
-                        local_invocation_index_var_id = Some(varying_id);
                     }
 
                     id
@@ -1563,7 +1527,6 @@ impl Writer {
                         if binding == &crate::Binding::BuiltIn(crate::BuiltIn::LocalInvocationIndex)
                         {
                             local_invocation_index_id = Some(id);
-                            local_invocation_index_var_id = Some(varying_id);
                         }
                     }
                     prelude.body.push(Instruction::composite_construct(
@@ -1661,21 +1624,15 @@ impl Writer {
                         has_point_size |=
                             *binding == crate::Binding::BuiltIn(crate::BuiltIn::PointSize);
                         let type_id = self.get_handle_type_id(result.ty);
-                        let varying_id =
-                            if *binding == crate::Binding::BuiltIn(crate::BuiltIn::MeshTaskSize) {
-                                0
-                            } else {
-                                let varying_id = self.write_varying(
-                                    ir_module,
-                                    iface.stage,
-                                    class,
-                                    None,
-                                    result.ty,
-                                    binding,
-                                )?;
-                                iface.varying_ids.push(varying_id);
-                                varying_id
-                            };
+                        let varying_id = self.write_varying(
+                            ir_module,
+                            iface.stage,
+                            class,
+                            None,
+                            result.ty,
+                            binding,
+                        )?;
+                        iface.varying_ids.push(varying_id);
                         ep_context.results.push(ResultMember {
                             id: varying_id,
                             type_id,
@@ -1690,25 +1647,15 @@ impl Writer {
                             let binding = member.binding.as_ref().unwrap();
                             has_point_size |=
                                 *binding == crate::Binding::BuiltIn(crate::BuiltIn::PointSize);
-                            // This isn't an actual builtin in SPIR-V. It can only appear as the
-                            // output of a task shader and the output is used when writing the
-                            // entry point return, in which case the id is ignored anyway.
-                            let varying_id = if *binding
-                                == crate::Binding::BuiltIn(crate::BuiltIn::MeshTaskSize)
-                            {
-                                0
-                            } else {
-                                let varying_id = self.write_varying(
-                                    ir_module,
-                                    iface.stage,
-                                    class,
-                                    name,
-                                    member.ty,
-                                    binding,
-                                )?;
-                                iface.varying_ids.push(varying_id);
-                                varying_id
-                            };
+                            let varying_id = self.write_varying(
+                                ir_module,
+                                iface.stage,
+                                class,
+                                name,
+                                member.ty,
+                                binding,
+                            )?;
+                            iface.varying_ids.push(varying_id);
                             ep_context.results.push(ResultMember {
                                 id: varying_id,
                                 type_id,
@@ -1740,11 +1687,7 @@ impl Writer {
                             .body
                             .push(Instruction::store(varying_id, default_value_id, None));
                     }
-                    if iface.stage == crate::ShaderStage::Task {
-                        self.get_vec3u_type_id()
-                    } else {
-                        self.void_type
-                    }
+                    self.void_type
                 } else {
                     self.get_handle_type_id(result.ty)
                 }
@@ -1758,35 +1701,6 @@ impl Writer {
                     .varying_ids
                     .push(self.global_variables[task_payload].var_id);
             }
-            // The mesh output copy and the workgroup memory polyfill both read
-            // `LocalInvocationIndex`, which an entry point may only declare once.
-            if iface.mesh_info.is_some() && local_invocation_index_var_id.is_none() {
-                let u32_type_id = self.get_u32_type_id();
-                let pointer_type_id =
-                    self.get_pointer_type_id(u32_type_id, spirv::StorageClass::Input);
-                let var_id = self.id_gen.next();
-                Instruction::variable(pointer_type_id, var_id, spirv::StorageClass::Input, None)
-                    .to_words(&mut self.logical_layout.declarations);
-                self.decorate(
-                    var_id,
-                    spirv::Decoration::BuiltIn,
-                    &[spirv::BuiltIn::LocalInvocationIndex as u32],
-                );
-                iface.varying_ids.push(var_id);
-
-                let id = self.id_gen.next();
-                prelude
-                    .body
-                    .push(Instruction::load(u32_type_id, id, var_id, None));
-                local_invocation_index_var_id = Some(var_id);
-                local_invocation_index_id = Some(id);
-            }
-            self.write_entry_point_mesh_shader_info(
-                iface,
-                local_invocation_index_var_id,
-                ir_module,
-                &mut ep_context,
-            )?;
         }
 
         let lookup_function_type = LookupFunctionType {
@@ -2066,21 +1980,7 @@ impl Writer {
 
         function.to_words(&mut self.logical_layout.function_definitions);
 
-        if let Some(EntryPointContext {
-            mesh_state: Some(ref mesh_state),
-            ..
-        }) = function.entry_point_context
-        {
-            self.write_mesh_shader_wrapper(mesh_state, function_id)
-        } else if let Some(EntryPointContext {
-            task_payload_variable_id: Some(tp),
-            ..
-        }) = function.entry_point_context
-        {
-            self.write_task_shader_wrapper(tp, function_id)
-        } else {
-            Ok(function_id)
-        }
+        Ok(function_id)
     }
 
     fn write_execution_mode(
@@ -2102,6 +2002,13 @@ impl Writer {
         ir_module: &crate::Module,
         debug_info: &Option<DebugInfoInner>,
     ) -> Result<Instruction, Error> {
+        if matches!(
+            entry_point.stage,
+            crate::ShaderStage::Task | crate::ShaderStage::Mesh
+        ) {
+            return Err(Error::FeatureNotImplemented("task and mesh shaders"));
+        }
+
         let mut interface_ids = Vec::new();
 
         let function_id = self.write_function(
@@ -2112,8 +2019,6 @@ impl Writer {
                 varying_ids: &mut interface_ids,
                 stage: entry_point.stage,
                 task_payload: entry_point.task_payload,
-                mesh_info: entry_point.mesh_info.clone(),
-                workgroup_size: entry_point.workgroup_size,
             }),
             debug_info,
         )?;
@@ -3464,7 +3369,6 @@ impl Writer {
                 interpolation,
                 sampling,
                 blend_src,
-                per_primitive,
             } => {
                 let mut others = ArrayVec::new();
 
@@ -3496,6 +3400,19 @@ impl Writer {
                             )?;
                             self.use_extension("SPV_KHR_fragment_shader_barycentric");
                         }
+                        Some(crate::Interpolation::PerPrimitive) => {
+                            others.push(Decoration::PerPrimitiveEXT);
+                            // VUID-StandaloneSpirv-Flat-04744
+                            if !matches!(
+                                ir_module.types[ty].inner.scalar(),
+                                Some(crate::Scalar {
+                                    kind: crate::ScalarKind::Float,
+                                    width: 2 | 4,
+                                })
+                            ) {
+                                others.push(Decoration::Flat);
+                            }
+                        }
                     }
                     match sampling {
                         // Center sampling is the default in SPIR-V.
@@ -3516,9 +3433,6 @@ impl Writer {
                             others.push(Decoration::Sample);
                         }
                     }
-                }
-                if per_primitive && stage == crate::ShaderStage::Fragment {
-                    others.push(Decoration::PerPrimitiveEXT);
                 }
                 Ok(BindingDecorations::Location {
                     location,
@@ -3680,15 +3594,6 @@ impl Writer {
                     Bi::CullPrimitive => {
                         others.push(Decoration::PerPrimitiveEXT);
                         BuiltIn::CullPrimitiveEXT
-                    }
-                    Bi::PointIndex => BuiltIn::PrimitivePointIndicesEXT,
-                    Bi::LineIndices => BuiltIn::PrimitiveLineIndicesEXT,
-                    Bi::TriangleIndices => BuiltIn::PrimitiveTriangleIndicesEXT,
-                    // No decoration, this EmitMeshTasksEXT is called at function return
-                    Bi::MeshTaskSize => return Ok(BindingDecorations::None),
-                    // These aren't normal builtins and don't occur in function output
-                    Bi::VertexCount | Bi::Vertices | Bi::PrimitiveCount | Bi::Primitives => {
-                        unreachable!()
                     }
                     // ray tracing pipeline
                     Bi::RayInvocationId => BuiltIn::LaunchIdKHR,

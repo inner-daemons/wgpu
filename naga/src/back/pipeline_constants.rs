@@ -44,7 +44,7 @@ pub enum PipelineConstantError {
     ValidationError(#[from] Box<WithSpan<ValidationError>>),
     #[error("workgroup_size override isn't strictly positive")]
     NegativeWorkgroupSize,
-    #[error("max vertices or max primitives is negative")]
+    #[error("max vertices or max primitives override isn't strictly positive")]
     NegativeMeshOutputMax,
 }
 
@@ -342,17 +342,18 @@ fn process_mesh_shader_overrides(
     ep: &mut crate::EntryPoint,
 ) -> Result<(), PipelineConstantError> {
     if let Some(ref mut mesh_info) = ep.mesh_info {
-        if let Some(r#override) = mesh_info.max_vertices_override {
-            mesh_info.max_vertices = module
-                .to_ctx()
-                .get_const_val(adjusted_global_expressions[r#override])
-                .map_err(|_| PipelineConstantError::NegativeMeshOutputMax)?;
+        let resolve = |h: Handle<Expression>| match module
+            .to_ctx()
+            .get_const_val(adjusted_global_expressions[h])
+        {
+            Ok(0) | Err(_) => Err(PipelineConstantError::NegativeMeshOutputMax),
+            Ok(max) => Ok(max),
+        };
+        if let Some(h) = mesh_info.max_vertices_override.take() {
+            mesh_info.max_vertices = resolve(h)?;
         }
-        if let Some(r#override) = mesh_info.max_primitives_override {
-            mesh_info.max_primitives = module
-                .to_ctx()
-                .get_const_val(adjusted_global_expressions[r#override])
-                .map_err(|_| PipelineConstantError::NegativeMeshOutputMax)?;
+        if let Some(h) = mesh_info.max_primitives_override.take() {
+            mesh_info.max_primitives = resolve(h)?;
         }
     }
     Ok(())
@@ -1006,6 +1007,35 @@ fn adjust_stmt(new_pos: &HandleVec<Expression, Handle<Expression>>, stmt: &mut S
             for argument in arguments.iter_mut() {
                 adjust(argument);
             }
+        }
+        Statement::EmitMeshTasks {
+            ref mut group_count,
+        } => {
+            for count in group_count {
+                adjust(count);
+            }
+        }
+        Statement::SetMeshOutputs {
+            ref mut vertex_count,
+            ref mut primitive_count,
+        } => {
+            adjust(vertex_count);
+            adjust(primitive_count);
+        }
+        Statement::SetMeshVertex {
+            ref mut index,
+            ref mut value,
+        }
+        | Statement::SetMeshPrimitive {
+            ref mut index,
+            ref mut value,
+        }
+        | Statement::SetMeshPrimitiveIndices {
+            ref mut index,
+            ref mut value,
+        } => {
+            adjust(index);
+            adjust(value);
         }
         Statement::Break
         | Statement::Continue

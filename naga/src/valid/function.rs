@@ -223,14 +223,12 @@ pub enum FunctionError {
     EmitResult(Handle<crate::Expression>),
     #[error("Expression not visited by the appropriate statement")]
     UnvisitedExpression(Handle<crate::Expression>),
-    #[error("Expression {0:?} in mesh shader intrinsic call should be `u32` (is the expression a signed integer?)")]
-    InvalidMeshFunctionCall(Handle<crate::Expression>),
-    #[error("Mesh output types differ from {0:?} to {1:?}")]
-    ConflictingMeshOutputTypes(Handle<crate::Expression>, Handle<crate::Expression>),
-    #[error("Task payload variables differ from {0:?} to {1:?}")]
-    ConflictingTaskPayloadVariables(Handle<crate::Expression>, Handle<crate::Expression>),
-    #[error("Mesh shader output at {0:?} is not a user-defined struct")]
-    InvalidMeshShaderOutputType(Handle<crate::Expression>),
+    #[error("Mesh shader count or index {0:?} must be a `u32`")]
+    InvalidMeshCountOrIndex(Handle<crate::Expression>),
+    #[error("Mesh shader vertex or primitive {0:?} must be a structure")]
+    InvalidMeshOutputValue(Handle<crate::Expression>),
+    #[error("Primitive indices {0:?} must be a `vec3<u32>`, `vec2<u32>` or `u32`")]
+    InvalidMeshPrimitiveIndices(Handle<crate::Expression>),
     #[error("The payload type passed to `traceRay` must be a pointer")]
     InvalidPayloadType,
     #[error("The payload type passed to `traceRay` must be a pointer with an address space of `ray_payload` or `incoming_ray_payload`, instead got {0:?}")]
@@ -1987,9 +1985,75 @@ impl super::Validator {
                         }
                     }
                 }
+                S::EmitMeshTasks { group_count } => {
+                    self.validate_mesh_capability(span)?;
+                    stages &= super::ShaderStages::TASK;
+                    for count in group_count {
+                        self.validate_mesh_count_or_index(count, context)?;
+                    }
+                }
+                S::SetMeshOutputs {
+                    vertex_count,
+                    primitive_count,
+                } => {
+                    self.validate_mesh_capability(span)?;
+                    stages &= super::ShaderStages::MESH;
+                    self.validate_mesh_count_or_index(vertex_count, context)?;
+                    self.validate_mesh_count_or_index(primitive_count, context)?;
+                }
+                S::SetMeshVertex { index, value } | S::SetMeshPrimitive { index, value } => {
+                    self.validate_mesh_capability(span)?;
+                    stages &= super::ShaderStages::MESH;
+                    self.validate_mesh_count_or_index(index, context)?;
+                    match *context.resolve_type_inner(value, &self.valid_expression_set)? {
+                        Ti::Struct { .. } => {}
+                        _ => {
+                            return Err(FunctionError::InvalidMeshOutputValue(value)
+                                .with_span_handle(value, context.expressions));
+                        }
+                    }
+                }
+                S::SetMeshPrimitiveIndices { index, value } => {
+                    self.validate_mesh_capability(span)?;
+                    stages &= super::ShaderStages::MESH;
+                    self.validate_mesh_count_or_index(index, context)?;
+                    match *context.resolve_type_inner(value, &self.valid_expression_set)? {
+                        Ti::Scalar(crate::Scalar::U32)
+                        | Ti::Vector {
+                            size: crate::VectorSize::Bi | crate::VectorSize::Tri,
+                            scalar: crate::Scalar::U32,
+                        } => {}
+                        _ => {
+                            return Err(FunctionError::InvalidMeshPrimitiveIndices(value)
+                                .with_span_handle(value, context.expressions));
+                        }
+                    }
+                }
             }
         }
         Ok(BlockInfo { stages })
+    }
+
+    fn validate_mesh_capability(&self, span: crate::Span) -> Result<(), WithSpan<FunctionError>> {
+        let required = super::Capabilities::MESH_SHADER;
+        if self.capabilities.contains(required) {
+            Ok(())
+        } else {
+            Err(FunctionError::MissingCapability(required)
+                .with_span_static(span, "missing capability for this operation"))
+        }
+    }
+
+    fn validate_mesh_count_or_index(
+        &self,
+        expr: Handle<crate::Expression>,
+        context: &BlockContext,
+    ) -> Result<(), WithSpan<FunctionError>> {
+        match *context.resolve_type_inner(expr, &self.valid_expression_set)? {
+            crate::TypeInner::Scalar(crate::Scalar::U32) => Ok(()),
+            _ => Err(FunctionError::InvalidMeshCountOrIndex(expr)
+                .with_span_handle(expr, context.expressions)),
+        }
     }
 
     /// Check that `query` is a local variable of a `ray_query` type, and return

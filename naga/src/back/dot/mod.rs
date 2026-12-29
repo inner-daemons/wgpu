@@ -496,6 +496,38 @@ impl StatementGraph {
                     }
                     "DebugPrintf"
                 }
+                S::EmitMeshTasks {
+                    group_count: [x, y, z],
+                } => {
+                    self.dependencies.push((id, x, "group_count_x"));
+                    self.dependencies.push((id, y, "group_count_y"));
+                    self.dependencies.push((id, z, "group_count_z"));
+                    "EmitMeshTasks"
+                }
+                S::SetMeshOutputs {
+                    vertex_count,
+                    primitive_count,
+                } => {
+                    self.dependencies.push((id, vertex_count, "vertex_count"));
+                    self.dependencies
+                        .push((id, primitive_count, "primitive_count"));
+                    "SetMeshOutputs"
+                }
+                S::SetMeshVertex { index, value } => {
+                    self.dependencies.push((id, index, "index"));
+                    self.dependencies.push((id, value, "value"));
+                    "SetMeshVertex"
+                }
+                S::SetMeshPrimitive { index, value } => {
+                    self.dependencies.push((id, index, "index"));
+                    self.dependencies.push((id, value, "value"));
+                    "SetMeshPrimitive"
+                }
+                S::SetMeshPrimitiveIndices { index, value } => {
+                    self.dependencies.push((id, index, "index"));
+                    self.dependencies.push((id, value, "value"));
+                    "SetMeshPrimitiveIndices"
+                }
             };
             // Set the last node to the merge node
             last_node = merge_id;

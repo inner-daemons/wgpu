@@ -281,7 +281,6 @@ impl Decoration {
                 interpolation: None,
                 sampling: None,
                 blend_src: Some(index),
-                per_primitive: false,
             }),
             Decoration {
                 built_in: None,
@@ -294,7 +293,6 @@ impl Decoration {
                 interpolation,
                 sampling,
                 blend_src: None,
-                per_primitive: false,
             }),
             _ => Err(Error::MissingDecoration(spirv::Decoration::Location)),
         }
@@ -813,8 +811,14 @@ impl<I: Iterator<Item = u32>> Frontend<I> {
             spirv::Decoration::NoPerspective => {
                 dec.interpolation = Some(crate::Interpolation::Linear);
             }
+            // Integers may have both decorations, in any order.
             spirv::Decoration::Flat => {
-                dec.interpolation = Some(crate::Interpolation::Flat);
+                if dec.interpolation != Some(crate::Interpolation::PerPrimitive) {
+                    dec.interpolation = Some(crate::Interpolation::Flat);
+                }
+            }
+            spirv::Decoration::PerPrimitiveEXT => {
+                dec.interpolation = Some(crate::Interpolation::PerPrimitive);
             }
             spirv::Decoration::PerVertexKHR => {
                 dec.interpolation = Some(crate::Interpolation::PerVertex);
@@ -1629,6 +1633,11 @@ impl<I: Iterator<Item = u32>> Frontend<I> {
                 | S::SubgroupGather { .. }
                 | S::SubgroupBallotFindBit { .. }
                 | S::DebugPrintf { .. }
+                | S::EmitMeshTasks { .. }
+                | S::SetMeshOutputs { .. }
+                | S::SetMeshVertex { .. }
+                | S::SetMeshPrimitive { .. }
+                | S::SetMeshPrimitiveIndices { .. }
                 | S::RayPipelineFunction(..) => {}
                 S::Call {
                     function: ref mut callee,

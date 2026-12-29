@@ -103,7 +103,6 @@ mod image;
 mod index;
 mod instructions;
 mod layout;
-mod mesh_shader;
 mod ray;
 mod reclaimable;
 mod selection;
@@ -112,7 +111,6 @@ mod writer;
 
 pub use nt::spv::*;
 
-pub use mesh_shader::{MeshReturnInfo, MeshReturnMember};
 pub use spirv::{Capability, SourceLanguage};
 
 use alloc::{string::String, vec::Vec};
@@ -249,8 +247,6 @@ struct ResultMember {
 struct EntryPointContext {
     argument_ids: Vec<Word>,
     results: Vec<ResultMember>,
-    task_payload_variable_id: Option<Word>,
-    mesh_state: Option<MeshReturnInfo>,
 }
 
 #[derive(Default)]
@@ -1081,7 +1077,6 @@ pub struct Writer {
     emit_int_div_checks: bool,
     passes: crate::back::PassOptions,
     void_type: Word,
-    tuple_of_u32s_ty_id: Option<Word>,
     //TODO: convert most of these into vectors, addressable by handle indices
     lookup_type: crate::FastHashMap<LookupType, Word>,
     lookup_function: crate::FastHashMap<Handle<crate::Function>, Word>,

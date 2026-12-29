@@ -93,9 +93,8 @@ const TASK_PAYLOAD_POINTER: &str = "
     @task
     @payload(payload)
     @workgroup_size(1)
-    fn main() -> @builtin(mesh_task_size) vec3<u32> {
+    fn main() {
         store(&payload.a);
-        return vec3(1u, 1u, 1u);
     }
 ";
 

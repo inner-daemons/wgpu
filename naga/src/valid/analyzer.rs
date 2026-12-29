@@ -1354,6 +1354,34 @@ impl FunctionInfo {
                         exit: ExitFlags::empty(),
                     }
                 }
+                S::EmitMeshTasks { group_count } => {
+                    for count in group_count {
+                        let _ = self.add_ref(count);
+                    }
+                    FunctionUniformity {
+                        result: Uniformity::new(),
+                        exit: if disruptor.is_some() {
+                            ExitFlags::MAY_RETURN
+                        } else {
+                            ExitFlags::empty()
+                        },
+                    }
+                }
+                S::SetMeshOutputs {
+                    vertex_count,
+                    primitive_count,
+                } => {
+                    let _ = self.add_ref(vertex_count);
+                    let _ = self.add_ref(primitive_count);
+                    FunctionUniformity::new()
+                }
+                S::SetMeshVertex { index, value }
+                | S::SetMeshPrimitive { index, value }
+                | S::SetMeshPrimitiveIndices { index, value } => {
+                    let _ = self.add_ref(index);
+                    let _ = self.add_ref(value);
+                    FunctionUniformity::new()
+                }
             };
 
             disruptor = disruptor.or(uniformity.exit_disruptor());

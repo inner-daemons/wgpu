@@ -169,7 +169,12 @@ fn definitions(
             | St::RayPipelineFunction(_)
             | St::HitObject { .. }
             | St::CooperativeStore { .. }
-            | St::DebugPrintf { .. } => {}
+            | St::DebugPrintf { .. }
+            | St::EmitMeshTasks { .. }
+            | St::SetMeshOutputs { .. }
+            | St::SetMeshVertex { .. }
+            | St::SetMeshPrimitive { .. }
+            | St::SetMeshPrimitiveIndices { .. } => {}
         }
     }
     defined

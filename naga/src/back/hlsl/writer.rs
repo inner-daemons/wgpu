@@ -4,10 +4,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{
-    fmt::{self, Write as _},
-    mem,
-};
+use core::{fmt, mem};
 
 use super::{
     help,
@@ -91,9 +88,6 @@ pub(super) struct EntryPointInterface {
     /// The `EntryPointBinding::members` array is sorted by binding,
     /// So that we can walk it in `Statement::Return` handler.
     pub(crate) output: Option<EntryPointBinding>,
-    pub(crate) mesh_vertices: Option<EntryPointBinding>,
-    pub(crate) mesh_primitives: Option<EntryPointBinding>,
-    pub(crate) mesh_indices: Option<EntryPointBinding>,
 }
 
 #[derive(Clone, Eq, PartialEq, PartialOrd, Ord)]
@@ -117,20 +111,6 @@ impl InterfaceKey {
 pub(super) enum Io {
     Input,
     Output,
-    MeshVertices,
-    MeshPrimitives,
-}
-
-/// Argument list for nested entry points
-pub(super) struct NestedEntryPointArgs {
-    /// Arguments literally declared by the user
-    pub user_args: Vec<String>,
-    pub task_payload: Option<String>,
-    /// An expression for the local invocation index.
-    pub local_invocation_index: String,
-    /// Whether `local_invocation_index` is an argument of its own, rather than
-    /// one of `user_args` or a member of one.
-    pub extra_local_invocation_index: bool,
 }
 
 const fn is_subgroup_builtin_binding(binding: &Option<crate::Binding>) -> bool {
@@ -183,7 +163,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             continue_ctx: back::continue_forward::ContinueCtx::default(),
             temp_access_chain: Vec::new(),
             need_bake_expressions: Default::default(),
-            function_task_payload_var: Default::default(),
             immediate_raw_names: crate::FastHashMap::default(),
         }
     }
@@ -206,7 +185,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         self.written_current_t_max = false;
         self.continue_ctx.clear();
         self.need_bake_expressions.clear();
-        self.function_task_payload_var.clear();
         self.immediate_raw_names.clear();
     }
 
@@ -536,7 +514,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
             self.write_wrapped_functions(module, &ctx)?;
 
-            self.write_function(module, name.as_str(), function, &ctx, info, String::new())?;
+            self.write_function(module, name.as_str(), function, &ctx, info)?;
 
             writeln!(self.out)?;
         }
@@ -582,14 +560,11 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
             self.write_wrapped_functions(module, &ctx)?;
 
-            // Mesh/task shaders have a wrapper entry point which is declared after the "main"
-            // user-written function. We therefore cannot always just document the next function.
-            let mut attribute_string = String::new();
             if ep.stage.compute_like() {
                 // HLSL is calling workgroup size "num threads"
                 let num_threads = ep.workgroup_size;
                 writeln!(
-                    attribute_string,
+                    self.out,
                     "[numthreads({}, {}, {})]",
                     num_threads[0], num_threads[1], num_threads[2]
                 )?;
@@ -597,19 +572,11 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             if ep.stage == ShaderStage::Fragment
                 && ep.early_depth_test == Some(crate::EarlyDepthTest::Force)
             {
-                writeln!(attribute_string, "[earlydepthstencil]")?;
-            }
-            if let Some(ref info) = ep.mesh_info {
-                let topology_str = match info.topology {
-                    crate::MeshOutputTopology::Points => unreachable!(),
-                    crate::MeshOutputTopology::Lines => "line",
-                    crate::MeshOutputTopology::Triangles => "triangle",
-                };
-                writeln!(attribute_string, "[outputtopology(\"{topology_str}\")]")?;
+                writeln!(self.out, "[earlydepthstencil]")?;
             }
 
             let name = self.names[&NameKey::EntryPoint(index as u16)].clone();
-            self.write_function(module, &name, &ep.function, &ctx, info, attribute_string)?;
+            self.write_function(module, &name, &ep.function, &ctx, info)?;
 
             if index < module.entry_points.len() - 1 {
                 writeln!(self.out)?;
@@ -699,7 +666,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         binding: &Option<crate::Binding>,
         stage: Option<(ShaderStage, Io)>,
     ) -> BackendResult {
-        let is_per_primitive = match *binding {
+        match *binding {
             Some(crate::Binding::BuiltIn(builtin)) if !is_subgroup_builtin_binding(binding) => {
                 if builtin == crate::BuiltIn::ViewIndex
                     && self.options.shader_model < ShaderModel::V6_1
@@ -709,45 +676,30 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         ShaderModel::V6_1,
                     ));
                 }
-                if let Some(builtin_str) = builtin.to_hlsl_str()? {
-                    let builtin_str = match (builtin, self.conservative_depth()) {
-                        (
-                            crate::BuiltIn::FragDepth,
-                            Some(crate::ConservativeDepth::GreaterEqual),
-                        ) => "SV_DepthGreaterEqual",
-                        (crate::BuiltIn::FragDepth, Some(crate::ConservativeDepth::LessEqual)) => {
-                            "SV_DepthLessEqual"
-                        }
-                        _ => builtin_str,
-                    };
-                    write!(self.out, " : {builtin_str}")?;
-                }
-                false
+                let builtin_str = match (builtin, self.conservative_depth()) {
+                    (crate::BuiltIn::FragDepth, Some(crate::ConservativeDepth::GreaterEqual)) => {
+                        "SV_DepthGreaterEqual"
+                    }
+                    (crate::BuiltIn::FragDepth, Some(crate::ConservativeDepth::LessEqual)) => {
+                        "SV_DepthLessEqual"
+                    }
+                    _ => builtin.to_hlsl_str()?,
+                };
+                write!(self.out, " : {builtin_str}")?;
             }
             Some(crate::Binding::Location {
-                blend_src: Some(1),
-                per_primitive,
-                ..
+                blend_src: Some(1), ..
             }) => {
                 write!(self.out, " : SV_Target1")?;
-                per_primitive
             }
-            Some(crate::Binding::Location {
-                location,
-                per_primitive,
-                ..
-            }) => {
+            Some(crate::Binding::Location { location, .. }) => {
                 if stage == Some((ShaderStage::Fragment, Io::Output)) {
                     write!(self.out, " : SV_Target{location}")?;
                 } else {
                     write!(self.out, " : {LOCATION_SEMANTIC}{location}")?;
                 }
-                per_primitive
             }
-            _ => false,
-        };
-        if is_per_primitive {
-            write!(self.out, " : primitive")?;
+            _ => {}
         }
 
         Ok(())
@@ -812,7 +764,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 // bring back the original order
                 members.sort_by_key(|m| m.index);
             }
-            Io::Output | Io::MeshVertices | Io::MeshPrimitives => {
+            Io::Output => {
                 // keep it sorted by binding
             }
         }
@@ -994,6 +946,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         ep_name: &str,
         frag_ep: Option<&FragmentEntryPoint<'_>>,
     ) -> Result<EntryPointInterface, Error> {
+        if matches!(ep.stage, ShaderStage::Task | ShaderStage::Mesh) {
+            return Err(Error::Unimplemented("task and mesh shaders".to_string()));
+        }
         let func = &ep.function;
         let stage = ep.stage;
         Ok(EntryPointInterface {
@@ -1021,21 +976,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     Some(self.write_ep_output_struct(module, ep, fr, ep_name, frag_ep)?)
                 }
                 _ => None,
-            },
-            mesh_vertices: if let Some(ref info) = ep.mesh_info {
-                Some(self.write_ep_mesh_output_struct(module, ep_name, false, info)?)
-            } else {
-                None
-            },
-            mesh_primitives: if let Some(ref info) = ep.mesh_info {
-                Some(self.write_ep_mesh_output_struct(module, ep_name, true, info)?)
-            } else {
-                None
-            },
-            mesh_indices: if let Some(ref info) = ep.mesh_info {
-                Some(self.write_ep_mesh_output_indices(info.topology)?)
-            } else {
-                None
             },
         })
     }
@@ -1182,12 +1122,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             }
         }
         assert!(fake_iter.next().is_none());
-        // The wrapper of a nested entry point is written after its body, and
-        // needs the input struct too.
-        self.entry_point_io
-            .get_mut(&(ep_index as usize))
-            .unwrap()
-            .input = Some(ep_input);
         Ok(())
     }
 
@@ -1767,7 +1701,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         func: &crate::Function,
         func_ctx: &back::FunctionCtx<'_>,
         info: &valid::FunctionInfo,
-        header: String,
     ) -> BackendResult {
         // Function Declaration Syntax - https://docs.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-function-syntax
 
@@ -1776,17 +1709,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             back::FunctionType::EntryPoint(idx) => Some(&module.entry_points[idx as usize]),
             back::FunctionType::Function(_) => None,
         };
-
-        let nested = matches!(
-            ep,
-            Some(crate::EntryPoint {
-                stage: ShaderStage::Task | ShaderStage::Mesh,
-                ..
-            })
-        );
-        if !nested {
-            write!(self.out, "{header}")?;
-        }
 
         let result = func
             .result
@@ -1839,14 +1761,8 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             write!(self.out, "void")?;
         }
 
-        let nested_name = if nested {
-            self.namer.call(&format!("_{name}"))
-        } else {
-            name.to_string()
-        };
-
         // Write function name
-        write!(self.out, " {nested_name}(")?;
+        write!(self.out, " {name}(")?;
 
         let need_workgroup_variables_initialization =
             self.need_workgroup_variables_initialization(func_ctx, module);
@@ -1861,35 +1777,13 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             }
         };
 
-        let needs_local_invocation_index_name = need_workgroup_variables_initialization || nested;
         let mut local_invocation_index_name = None;
-        let mut extra_local_invocation_index = false;
-        // For nested entry points, collect arg names as we write them so that
-        // write_nested_function_outer can pass the exact same names to the call site.
-        let mut nested_wgsl_args: Vec<String> = Vec::new();
-        let mut nested_task_payload_name: Option<String> = None;
         // Write function arguments for non entry point functions
         match func_ctx.ty {
             back::FunctionType::Function(handle) => {
                 for (index, arg) in func.arguments.iter().enumerate() {
                     write!(self.out, "{}", separator())?;
                     self.write_function_argument(module, handle, arg, index)?;
-                }
-                // If this reads a task payload variable the variable needs to be passed as an `in` argument
-                for (var_handle, var) in module.global_variables.iter() {
-                    let uses = info[var_handle];
-                    if uses.contains(valid::GlobalUse::READ)
-                        && !uses.contains(valid::GlobalUse::WRITE)
-                        && var.space == crate::AddressSpace::TaskPayload
-                    {
-                        self.function_task_payload_var.insert(handle, var_handle);
-                        write!(self.out, "{}in ", separator())?;
-
-                        self.write_type(module, var.ty)?;
-                        let name = &self.names[&NameKey::GlobalVariable(var_handle)];
-                        write!(self.out, " {name}")?;
-                        break;
-                    }
                 }
             }
             back::FunctionType::EntryPoint(ep_index) => {
@@ -1899,7 +1793,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 {
                     write!(self.out, "{} {}", ep_input.ty_name, ep_input.arg_name)?;
                     separator();
-                    nested_wgsl_args.push(ep_input.arg_name.clone());
                     local_invocation_index_name = ep_input
                         .local_invocation_index_name
                         .as_ref()
@@ -1921,7 +1814,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                             local_invocation_index_name = Some(argument_name.clone());
                         }
 
-                        nested_wgsl_args.push(argument_name.clone());
                         write!(self.out, " {argument_name}")?;
                         if let TypeInner::Array { base, size, .. } = module.types[arg.ty].inner {
                             self.write_array_size(module, base, size)?;
@@ -1930,25 +1822,12 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         self.write_semantic(&arg.binding, Some((stage, Io::Input)))?;
                     }
                 }
-                if ep.stage == ShaderStage::Mesh {
-                    if let Some(var_handle) = ep.task_payload {
-                        let var = &module.global_variables[var_handle];
-                        write!(self.out, "{}in ", separator())?;
-                        self.write_type(module, var.ty)?;
-                        let arg_name = &self.names[&NameKey::GlobalVariable(var_handle)];
-                        write!(self.out, " {arg_name}")?;
-                        nested_task_payload_name = Some(arg_name.clone());
-                        if let TypeInner::Array { base, size, .. } = module.types[var.ty].inner {
-                            self.write_array_size(module, base, size)?;
-                        }
-                    }
-                }
-                if needs_local_invocation_index_name && local_invocation_index_name.is_none() {
+                if need_workgroup_variables_initialization && local_invocation_index_name.is_none()
+                {
                     let name = self.namer.call("local_invocation_index");
                     write!(self.out, "{}uint {name}", separator())?;
                     write!(self.out, " : SV_GroupIndex")?;
                     local_invocation_index_name = Some(name);
-                    extra_local_invocation_index = true;
                 }
             }
         }
@@ -1969,7 +1848,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         writeln!(self.out)?;
         writeln!(self.out, "{{")?;
 
-        if need_workgroup_variables_initialization && !nested {
+        if need_workgroup_variables_initialization {
             // need_workgroup_variables_initialization forces this to be written
             // if the user doesn't specify it (so this must be Some())
             self.write_workgroup_variables_initialization(
@@ -2041,25 +1920,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         }
 
         writeln!(self.out, "}}")?;
-
-        if nested {
-            self.write_nested_function_outer(
-                module,
-                func_ctx,
-                &header,
-                name,
-                need_workgroup_variables_initialization,
-                &nested_name,
-                ep.unwrap(),
-                NestedEntryPointArgs {
-                    user_args: nested_wgsl_args,
-                    task_payload: nested_task_payload_name,
-                    // guaranteed to be set for nested functions (task/mesh shaders)
-                    local_invocation_index: local_invocation_index_name.unwrap(),
-                    extra_local_invocation_index,
-                },
-            )?;
-        }
 
         self.named_expressions.clear();
 
@@ -2998,11 +2858,6 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     write!(self.out, "{}", separator())?;
                     self.write_expr(module, *argument, func_ctx)?;
                 }
-                if let Some(&var) = self.function_task_payload_var.get(&function) {
-                    let name = &self.names[&NameKey::GlobalVariable(var)];
-                    // Pass it through directly, whether its an in variable to this function or the global variable
-                    write!(self.out, "{}{name}", separator())?;
-                }
                 writeln!(self.out, ");")?;
             }
             Statement::Atomic {
@@ -3383,6 +3238,13 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             Statement::CooperativeStore { .. } => unimplemented!(),
             Statement::RayPipelineFunction(_) | Statement::HitObject { .. } => unreachable!(),
             Statement::DebugPrintf { .. } => unimplemented!(),
+            Statement::EmitMeshTasks { .. }
+            | Statement::SetMeshOutputs { .. }
+            | Statement::SetMeshVertex { .. }
+            | Statement::SetMeshPrimitive { .. }
+            | Statement::SetMeshPrimitiveIndices { .. } => {
+                return Err(Error::Unimplemented("mesh shader statements".to_string()));
+            }
         }
 
         Ok(())

@@ -241,9 +241,10 @@ impl super::Validator {
                 Self::validate_global_variable_handle(task_payload, global_variables)?;
             }
             if let Some(ref mesh_info) = entry_point.mesh_info {
-                Self::validate_global_variable_handle(mesh_info.output_variable, global_variables)?;
                 validate_type(mesh_info.vertex_output_type)?;
-                validate_type(mesh_info.primitive_output_type)?;
+                if let Some(primitive_output_type) = mesh_info.primitive_output_type {
+                    validate_type(primitive_output_type)?;
+                }
                 for ov in mesh_info
                     .max_vertices_override
                     .iter()
@@ -952,6 +953,27 @@ impl super::Validator {
                 for &arg in arguments {
                     validate_expr(arg)?;
                 }
+                Ok(())
+            }
+            crate::Statement::EmitMeshTasks { group_count } => {
+                for count in group_count {
+                    validate_expr(count)?;
+                }
+                Ok(())
+            }
+            crate::Statement::SetMeshOutputs {
+                vertex_count,
+                primitive_count,
+            } => {
+                validate_expr(vertex_count)?;
+                validate_expr(primitive_count)?;
+                Ok(())
+            }
+            crate::Statement::SetMeshVertex { index, value }
+            | crate::Statement::SetMeshPrimitive { index, value }
+            | crate::Statement::SetMeshPrimitiveIndices { index, value } => {
+                validate_expr(index)?;
+                validate_expr(value)?;
                 Ok(())
             }
             crate::Statement::Break

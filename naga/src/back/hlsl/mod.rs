@@ -159,7 +159,6 @@ mod conv;
 mod help;
 mod immediates;
 mod keywords;
-mod mesh_shader;
 mod ray;
 mod storage;
 mod writer;
@@ -805,9 +804,6 @@ pub struct Writer<'a, W> {
     /// [`AccessIndex`]: crate::Expression::AccessIndex
     temp_access_chain: Vec<storage::SubAccess>,
     need_bake_expressions: back::NeedBakeExpressions,
-
-    function_task_payload_var:
-        crate::FastHashMap<Handle<crate::Function>, Handle<crate::GlobalVariable>>,
 
     /// The name of the raw `uint4` array that backs each [`Immediate`] global.
     ///

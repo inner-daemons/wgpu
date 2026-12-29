@@ -99,15 +99,7 @@ impl MaxFragmentShaderInputDeduction {
             | BuiltIn::NumWorkGroups
             | BuiltIn::NumSubgroups
             | BuiltIn::SubgroupId
-            | BuiltIn::MeshTaskSize
             | BuiltIn::CullPrimitive
-            | BuiltIn::PointIndex
-            | BuiltIn::LineIndices
-            | BuiltIn::TriangleIndices
-            | BuiltIn::VertexCount
-            | BuiltIn::Vertices
-            | BuiltIn::PrimitiveCount
-            | BuiltIn::Primitives
             | BuiltIn::RayInvocationId
             | BuiltIn::NumRayInvocations
             | BuiltIn::InstanceCustomData

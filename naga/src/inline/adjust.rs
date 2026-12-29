@@ -466,6 +466,35 @@ pub fn adjust_block(block: &mut Block, adjust: &mut dyn FnMut(&mut Handle<Expres
                         adjust(expr);
                     }
                 }
+                St::EmitMeshTasks {
+                    ref mut group_count,
+                } => {
+                    for count in group_count {
+                        adjust(count);
+                    }
+                }
+                St::SetMeshOutputs {
+                    ref mut vertex_count,
+                    ref mut primitive_count,
+                } => {
+                    adjust(vertex_count);
+                    adjust(primitive_count);
+                }
+                St::SetMeshVertex {
+                    ref mut index,
+                    ref mut value,
+                }
+                | St::SetMeshPrimitive {
+                    ref mut index,
+                    ref mut value,
+                }
+                | St::SetMeshPrimitiveIndices {
+                    ref mut index,
+                    ref mut value,
+                } => {
+                    adjust(index);
+                    adjust(value);
+                }
                 St::Break
                 | St::Continue
                 | St::Kill

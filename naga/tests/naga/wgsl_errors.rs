@@ -6359,9 +6359,7 @@ fn mesh_shader_enable_extension() {
     check_extension_validation!(
         Capabilities::MESH_SHADER,
         r#"@task @workgroup_size(1)
-        fn main() -> @builtin(mesh_task_size) vec3<u32> {
-            return vec3(1u, 1u, 1u);
-        }
+        fn main() {}
         "#,
         r#"error: the `wgpu_mesh_shader` enable extension is not enabled
   ┌─ wgsl:1:2
@@ -6378,20 +6376,20 @@ fn mesh_shader_enable_extension() {
         })
     );
 
-    // @per_primitive attribute
+    // @interpolate(per_primitive)
     check_extension_validation!(
         Capabilities::MESH_SHADER,
         r#"struct FragInput {
-            @location(0) @per_primitive value: f32,
+            @location(0) @interpolate(per_primitive) value: f32,
         }
         @fragment
         fn main(input: FragInput) {}
         "#,
         r#"error: the `wgpu_mesh_shader` enable extension is not enabled
-  ┌─ wgsl:2:27
+  ┌─ wgsl:2:39
   │
-2 │             @location(0) @per_primitive value: f32,
-  │                           ^^^^^^^^^^^^^ the `wgpu_mesh_shader` "Enable Extension" is needed for this functionality, but it is not currently enabled.
+2 │             @location(0) @interpolate(per_primitive) value: f32,
+  │                                       ^^^^^^^^^^^^^ the `wgpu_mesh_shader` "Enable Extension" is needed for this functionality, but it is not currently enabled.
   │
   = note: You can enable this extension by adding `enable wgpu_mesh_shader;` at the top of the shader, before any other items.
 

@@ -185,14 +185,6 @@ impl TryToWgsl for crate::BuiltIn {
             Bi::SubgroupInvocationId => "subgroup_invocation_id",
 
             // Non-standard built-ins.
-            Bi::MeshTaskSize => "mesh_task_size",
-            Bi::TriangleIndices => "triangle_indices",
-            Bi::LineIndices => "line_indices",
-            Bi::PointIndex => "point_index",
-            Bi::Vertices => "vertices",
-            Bi::Primitives => "primitives",
-            Bi::VertexCount => "vertex_count",
-            Bi::PrimitiveCount => "primitive_count",
             Bi::CullPrimitive => "cull_primitive",
 
             Bi::RayInvocationId => "ray_invocation_id",
@@ -227,6 +219,7 @@ impl ToWgsl for crate::Interpolation {
             crate::Interpolation::Linear => "linear",
             crate::Interpolation::Flat => "flat",
             crate::Interpolation::PerVertex => "per_vertex",
+            crate::Interpolation::PerPrimitive => "per_primitive",
         }
     }
 }

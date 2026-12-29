@@ -239,10 +239,6 @@ impl Writer {
         body: &mut Vec<Instruction>,
     ) -> Result<Instruction, Error> {
         for (index, res_member) in result_members.iter().enumerate() {
-            // This isn't a real builtin, and is handled elsewhere
-            if res_member.built_in == Some(crate::BuiltIn::MeshTaskSize) {
-                return Ok(Instruction::return_value(value_id));
-            }
             let member_value_id = match ir_result.binding {
                 Some(_) => value_id,
                 None => {
@@ -4387,6 +4383,13 @@ impl BlockContext<'_> {
                     ref fun,
                 } => {
                     self.write_hit_object_function(hit_object, fun, &mut block)?;
+                }
+                Statement::EmitMeshTasks { .. }
+                | Statement::SetMeshOutputs { .. }
+                | Statement::SetMeshVertex { .. }
+                | Statement::SetMeshPrimitive { .. }
+                | Statement::SetMeshPrimitiveIndices { .. } => {
+                    return Err(Error::FeatureNotImplemented("mesh shader statements"));
                 }
                 Statement::DebugPrintf {
                     ref format,

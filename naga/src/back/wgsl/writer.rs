@@ -33,9 +33,7 @@ enum Attribute {
     BlendSrc(u32),
     Stage(ShaderStage),
     WorkGroupSize([u32; 3]),
-    MeshStage(String),
     TaskPayload(String),
-    PerPrimitive,
     IncomingRayPayload(String),
 }
 
@@ -218,19 +216,7 @@ impl<W: Write> Writer<W> {
                     Attribute::WorkGroupSize(ep.workgroup_size),
                 ],
                 ShaderStage::Mesh => {
-                    let output_variable = ep.mesh_info.as_ref().unwrap().output_variable;
-                    let mesh_output_name =
-                        self.names[&NameKey::GlobalVariable(output_variable)].clone();
-                    let mut mesh_attrs = vec![
-                        Attribute::MeshStage(mesh_output_name),
-                        Attribute::WorkGroupSize(ep.workgroup_size),
-                    ];
-                    if let Some(task_payload) = ep.task_payload {
-                        let payload_name =
-                            self.names[&NameKey::GlobalVariable(task_payload)].clone();
-                        mesh_attrs.push(Attribute::TaskPayload(payload_name));
-                    }
-                    mesh_attrs
+                    return Err(Error::Unimplemented("mesh shader entry points".into()));
                 }
                 ShaderStage::Task => {
                     let task_payload = ep.task_payload.unwrap();
@@ -316,7 +302,7 @@ impl<W: Write> Writer<W> {
                 needed.primitive_index = true;
             }
             crate::Binding::Location {
-                per_primitive: true,
+                interpolation: Some(crate::Interpolation::PerPrimitive),
                 ..
             } => {
                 needed.mesh_shaders = true;
@@ -619,8 +605,7 @@ impl<W: Write> Writer<W> {
                         ShaderStage::Fragment => "fragment",
                         ShaderStage::Compute => "compute",
                         ShaderStage::Task => "task",
-                        //Handled by another variant in the Attribute enum, so this code should never be hit.
-                        ShaderStage::Mesh => unreachable!(),
+                        ShaderStage::Mesh => "mesh",
                         ShaderStage::RayGeneration => "ray_generation",
                         ShaderStage::AnyHit => "any_hit",
                         ShaderStage::ClosestHit => "closest_hit",
@@ -655,13 +640,9 @@ impl<W: Write> Writer<W> {
                         write!(out, "@interpolate({interpolation}) ")?;
                     }
                 }
-                Attribute::MeshStage(ref name) => {
-                    write!(out, "@mesh({name}) ")?;
-                }
                 Attribute::TaskPayload(ref payload_name) => {
                     write!(out, "@payload({payload_name}) ")?;
                 }
-                Attribute::PerPrimitive => write!(out, "@per_primitive ")?,
                 Attribute::IncomingRayPayload(ref payload_name) => {
                     write!(out, "@incoming_payload({payload_name}) ")?;
                 }
@@ -1339,6 +1320,13 @@ impl<W: Write> Writer<W> {
                     self.write_expr(module, bits, func_ctx)?;
                 }
                 writeln!(self.out, ");")?
+            }
+            Statement::EmitMeshTasks { .. }
+            | Statement::SetMeshOutputs { .. }
+            | Statement::SetMeshVertex { .. }
+            | Statement::SetMeshPrimitive { .. }
+            | Statement::SetMeshPrimitiveIndices { .. } => {
+                return Err(Error::Unimplemented("mesh shader statements".into()));
             }
             Statement::DebugPrintf {
                 ref format,
@@ -2332,34 +2320,20 @@ fn map_binding_to_attribute(binding: &crate::Binding) -> Vec<Attribute> {
             interpolation,
             sampling,
             blend_src: None,
-            per_primitive,
-        } => {
-            let mut attrs = vec![
-                Attribute::Location(location),
-                Attribute::Interpolate(interpolation, sampling),
-            ];
-            if per_primitive {
-                attrs.push(Attribute::PerPrimitive);
-            }
-            attrs
-        }
+        } => vec![
+            Attribute::Location(location),
+            Attribute::Interpolate(interpolation, sampling),
+        ],
         crate::Binding::Location {
             location,
             interpolation,
             sampling,
             blend_src: Some(blend_src),
-            per_primitive,
-        } => {
-            let mut attrs = vec![
-                Attribute::Location(location),
-                Attribute::BlendSrc(blend_src),
-                Attribute::Interpolate(interpolation, sampling),
-            ];
-            if per_primitive {
-                attrs.push(Attribute::PerPrimitive);
-            }
-            attrs
-        }
+        } => vec![
+            Attribute::Location(location),
+            Attribute::BlendSrc(blend_src),
+            Attribute::Interpolate(interpolation, sampling),
+        ],
     }
 }
 
@@ -2379,32 +2353,11 @@ mod tests {
 enable wgpu_mesh_shader;
 enable wgpu_ray_tracing_pipeline;
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-}
-
-struct PrimitiveOutput {
-    @builtin(triangle_indices) indices: vec3<u32>,
-}
-
-struct MeshOutput {
-    @builtin(vertices) vertices: array<VertexOutput, 3>,
-    @builtin(primitives) primitives: array<PrimitiveOutput, 1>,
-    @builtin(vertex_count) vertex_count: u32,
-    @builtin(primitive_count) primitive_count: u32,
-}
-
-var<workgroup> mesh_output0: MeshOutput;
 var<task_payload> task_payload0: u32;
 var<incoming_ray_payload> incoming_payload0: u32;
 
 @task @payload(task_payload0) @workgroup_size(1)
-fn task_main() -> @builtin(mesh_task_size) vec3<u32> {
-    return vec3(1u, 1u, 1u);
-}
-
-@mesh(mesh_output0) @payload(task_payload0) @workgroup_size(1)
-fn mesh_main() {}
+fn task_main() {}
 
 @miss @incoming_payload(incoming_payload0)
 fn miss_main() {}
@@ -2427,10 +2380,14 @@ fn miss_main() {}
             let reparsed = parse_str(&output).unwrap();
             validator.validate(&reparsed).unwrap();
 
-            let &[ref task, ref mesh, ref miss] = reparsed.entry_points.as_slice() else {
-                panic!("expected task, mesh, and miss entry points");
+            let &[ref task, ref miss] = reparsed.entry_points.as_slice() else {
+                panic!("expected task and miss entry points");
             };
-            assert_eq!(mesh.task_payload, task.task_payload);
+            let task_payload = task.task_payload.unwrap();
+            assert_eq!(
+                reparsed.global_variables[task_payload].space,
+                AddressSpace::TaskPayload,
+            );
             let incoming_payload = miss.incoming_ray_payload.unwrap();
             assert_eq!(
                 reparsed.global_variables[incoming_payload].space,

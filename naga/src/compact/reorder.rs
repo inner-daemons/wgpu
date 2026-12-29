@@ -217,7 +217,12 @@ impl Builder<'_> {
                 | Statement::CooperativeStore { .. }
                 | Statement::RayPipelineFunction(_)
                 | Statement::HitObject { .. }
-                | Statement::DebugPrintf { .. } => {}
+                | Statement::DebugPrintf { .. }
+                | Statement::EmitMeshTasks { .. }
+                | Statement::SetMeshOutputs { .. }
+                | Statement::SetMeshVertex { .. }
+                | Statement::SetMeshPrimitive { .. }
+                | Statement::SetMeshPrimitiveIndices { .. } => {}
             }
         }
         Ok(())

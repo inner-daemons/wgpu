@@ -122,15 +122,6 @@ pub fn map_built_in(
         "subgroup_invocation_id" => crate::BuiltIn::SubgroupInvocationId,
         // mesh
         "cull_primitive" => crate::BuiltIn::CullPrimitive,
-        "point_index" => crate::BuiltIn::PointIndex,
-        "line_indices" => crate::BuiltIn::LineIndices,
-        "triangle_indices" => crate::BuiltIn::TriangleIndices,
-        "mesh_task_size" => crate::BuiltIn::MeshTaskSize,
-        // mesh global variable
-        "vertex_count" => crate::BuiltIn::VertexCount,
-        "vertices" => crate::BuiltIn::Vertices,
-        "primitive_count" => crate::BuiltIn::PrimitiveCount,
-        "primitives" => crate::BuiltIn::Primitives,
         // ray tracing pipeline
         "ray_invocation_id" => crate::BuiltIn::RayInvocationId,
         "num_ray_invocations" => crate::BuiltIn::NumRayInvocations,
@@ -158,14 +149,7 @@ pub fn map_built_in(
         crate::BuiltIn::DrawIndex => {
             enable_extensions.require(ImplementedEnableExtension::DrawIndex, span)?
         }
-        crate::BuiltIn::CullPrimitive
-        | crate::BuiltIn::PointIndex
-        | crate::BuiltIn::LineIndices
-        | crate::BuiltIn::TriangleIndices
-        | crate::BuiltIn::VertexCount
-        | crate::BuiltIn::Vertices
-        | crate::BuiltIn::PrimitiveCount
-        | crate::BuiltIn::Primitives => {
+        crate::BuiltIn::CullPrimitive => {
             enable_extensions.require(ImplementedEnableExtension::WgpuMeshShader, span)?
         }
         _ => {}
@@ -185,6 +169,10 @@ pub fn map_interpolation(
         "per_vertex" => {
             enable_extensions.require(ImplementedEnableExtension::WgpuPerVertex, span)?;
             Ok(crate::Interpolation::PerVertex)
+        }
+        "per_primitive" => {
+            enable_extensions.require(ImplementedEnableExtension::WgpuMeshShader, span)?;
+            Ok(crate::Interpolation::PerPrimitive)
         }
         _ => Err(Box::new(Error::UnknownAttribute(span))),
     }

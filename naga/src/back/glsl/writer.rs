@@ -143,6 +143,12 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
                 pipeline_options.shader_stage == ep.stage && pipeline_options.entry_point == ep.name
             })
             .ok_or(Error::EntryPointNotFound)?;
+        if matches!(
+            pipeline_options.shader_stage,
+            ShaderStage::Task | ShaderStage::Mesh
+        ) {
+            return Err(Error::MeshShadersNotSupported);
+        }
 
         // Generate a map with names required to write the module
         let mut names = crate::FastHashMap::default();
@@ -1150,7 +1156,6 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
                 interpolation,
                 sampling,
                 blend_src,
-                per_primitive: _,
             } => (location, interpolation, sampling, blend_src),
             crate::Binding::BuiltIn(built_in) => {
                 match built_in {
@@ -1238,7 +1243,7 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
         // Write the interpolation qualifier.
         if let Some(interp) = interpolation {
             if emit_interpolation_and_auxiliary {
-                write!(self.out, "{} ", glsl_interpolation(interp))?;
+                write!(self.out, "{} ", glsl_interpolation(interp)?)?;
             }
         }
 
@@ -1270,7 +1275,6 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
                 interpolation: None,
                 sampling: None,
                 blend_src,
-                per_primitive: false,
             },
             stage: self.entry_point.stage,
             options: VaryingOptions::from_writer_options(self.options, output),
@@ -2379,6 +2383,13 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
             Statement::CooperativeStore { .. } => unimplemented!(),
             Statement::RayPipelineFunction(_) | Statement::HitObject { .. } => unimplemented!(),
             Statement::DebugPrintf { .. } => unimplemented!(),
+            Statement::EmitMeshTasks { .. }
+            | Statement::SetMeshOutputs { .. }
+            | Statement::SetMeshVertex { .. }
+            | Statement::SetMeshPrimitive { .. }
+            | Statement::SetMeshPrimitiveIndices { .. } => {
+                return Err(Error::MeshShadersNotSupported);
+            }
         }
 
         Ok(())

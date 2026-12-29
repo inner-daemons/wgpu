@@ -1695,38 +1695,6 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                     ([0; 3], None)
                 };
 
-            let mesh_info = if let Some((var_name, var_span)) = entry.mesh_output_variable {
-                let var = match ctx.globals.get(var_name) {
-                    Some(&LoweredGlobalDecl::Var(handle)) => handle,
-                    Some(_) => {
-                        return Err(Box::new(Error::ExpectedGlobalVariable {
-                            name_span: var_span,
-                        }))
-                    }
-                    None => return Err(Box::new(Error::UnknownIdent(var_span, var_name))),
-                };
-
-                let mut info = ctx.module.analyze_mesh_shader_info(var);
-                if let Some(h) = info.1[0] {
-                    info.0.max_vertices_override = Some(
-                        ctx.module
-                            .global_expressions
-                            .append(crate::Expression::Override(h), Span::UNDEFINED),
-                    );
-                }
-                if let Some(h) = info.1[1] {
-                    info.0.max_primitives_override = Some(
-                        ctx.module
-                            .global_expressions
-                            .append(crate::Expression::Override(h), Span::UNDEFINED),
-                    );
-                }
-
-                Some(info.0)
-            } else {
-                None
-            };
-
             let task_payload = if let Some((var_name, var_span)) = entry.task_payload {
                 Some(match ctx.globals.get(var_name) {
                     Some(&LoweredGlobalDecl::Var(handle)) => handle,
@@ -1763,7 +1731,7 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                 workgroup_size,
                 workgroup_size_overrides,
                 function,
-                mesh_info,
+                mesh_info: None,
                 task_payload,
                 incoming_ray_payload,
             });
@@ -5170,7 +5138,6 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                 interpolation,
                 sampling,
                 blend_src,
-                per_primitive,
             }) => {
                 let blend_src = if let Some(blend_src) = blend_src {
                     Some(self.const_u32(blend_src, &mut ctx.as_const())?.0)
@@ -5183,7 +5150,6 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                     interpolation,
                     sampling,
                     blend_src,
-                    per_primitive,
                 };
                 binding.apply_default_interpolation(&ctx.module.types[ty].inner);
                 Some(binding)

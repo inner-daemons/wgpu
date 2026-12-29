@@ -79,7 +79,6 @@ use crate::{arena::Handle, back::TaskDispatchLimits, ir, proc::index, valid::Mod
 
 mod hoist;
 mod keywords;
-mod mesh_shader;
 mod ray;
 pub mod sampler;
 mod writer;
@@ -294,9 +293,6 @@ enum LocationMode {
 
     /// Output from the fragment shader.
     FragmentOutput,
-
-    /// Output from the mesh shader.
-    MeshOutput,
 
     /// Compute shader input or output.
     Uniform,
@@ -534,7 +530,6 @@ impl Options {
                 interpolation,
                 sampling,
                 blend_src,
-                per_primitive,
             } => match mode {
                 LocationMode::VertexInput => Ok(ResolvedBinding::Attribute(location)),
                 LocationMode::FragmentOutput => {
@@ -546,9 +541,7 @@ impl Options {
                         blend_src,
                     })
                 }
-                LocationMode::VertexOutput
-                | LocationMode::FragmentInput
-                | LocationMode::MeshOutput => {
+                LocationMode::VertexOutput | LocationMode::FragmentInput => {
                     Ok(ResolvedBinding::User {
                         prefix: if self.spirv_cross_compatibility {
                             "locn"
@@ -562,11 +555,7 @@ impl Options {
                             // sampling is `None` only for Flat interpolation.
                             let interpolation = interpolation.unwrap();
                             let sampling = sampling.unwrap_or(crate::Sampling::Center);
-                            Some(ResolvedInterpolation::from_binding(
-                                interpolation,
-                                sampling,
-                                per_primitive,
-                            ))
+                            Some(ResolvedInterpolation::from_binding(interpolation, sampling))
                         },
                     })
                 }
@@ -704,16 +693,7 @@ impl ResolvedBinding {
                         return Err(Error::UnsupportedBuiltIn(built_in))
                     }
                     Bi::CullPrimitive => "primitive_culled",
-                    // TODO: figure out how to make this written as a function call
-                    Bi::PointIndex | Bi::LineIndices | Bi::TriangleIndices => unimplemented!(),
-                    // These aren't real builtins passed into MSL. They are extracted by the
-                    // wrapper function which actually sets the outputs.
-                    Bi::MeshTaskSize
-                    | Bi::VertexCount
-                    | Bi::PrimitiveCount
-                    | Bi::Vertices
-                    | Bi::Primitives
-                    | Bi::RayInvocationId
+                    Bi::RayInvocationId
                     | Bi::NumRayInvocations
                     | Bi::InstanceCustomData
                     | Bi::GeometryIndex
@@ -780,17 +760,9 @@ impl ResolvedBinding {
 }
 
 impl ResolvedInterpolation {
-    const fn from_binding(
-        interpolation: crate::Interpolation,
-        sampling: crate::Sampling,
-        per_primitive: bool,
-    ) -> Self {
+    const fn from_binding(interpolation: crate::Interpolation, sampling: crate::Sampling) -> Self {
         use crate::Interpolation as I;
         use crate::Sampling as S;
-
-        if per_primitive {
-            return Self::Flat;
-        }
 
         match (interpolation, sampling) {
             (I::Perspective, S::Center) => Self::CenterPerspective,
@@ -799,9 +771,10 @@ impl ResolvedInterpolation {
             (I::Linear, S::Center) => Self::CenterNoPerspective,
             (I::Linear, S::Centroid) => Self::CentroidNoPerspective,
             (I::Linear, S::Sample) => Self::SampleNoPerspective,
-            (I::Flat, _) => Self::Flat,
+            (I::Flat | I::PerPrimitive, _) => Self::Flat,
             (I::PerVertex, S::Center) => Self::PerVertex,
-            _ => unreachable!(),
+            (I::Perspective | I::Linear, S::First | S::Either)
+            | (I::PerVertex, S::Centroid | S::Sample | S::First | S::Either) => unreachable!(),
         }
     }
 

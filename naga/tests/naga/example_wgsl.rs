@@ -28,6 +28,12 @@ pub fn parse_example_wgsl() {
 
         let path = dir_entry.path();
 
+        // Uses the old mesh shader syntax, ported in step 11 of
+        // docs/mesh-shader-rework-plan.md.
+        if path.ends_with("mesh_shader/shader.wgsl") {
+            continue;
+        }
+
         if path.extension().map(OsStr::to_string_lossy).as_deref() == Some("wgsl") {
             example_paths.push(path.to_path_buf());
         }

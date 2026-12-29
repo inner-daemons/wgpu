@@ -115,9 +115,9 @@ pub enum VaryingError {
     BlendSrcNotOnStructMember,
     #[error("Workgroup size is multi dimensional, `@builtin(subgroup_id)` and `@builtin(subgroup_invocation_id)` are not supported.")]
     InvalidMultiDimensionalSubgroupBuiltIn,
-    #[error("The `@per_primitive` attribute can only be used in fragment shader inputs or mesh shader primitive outputs")]
+    #[error("`@interpolate(per_primitive)` can only be used in fragment shader inputs or mesh shader primitive outputs")]
     InvalidPerPrimitive,
-    #[error("Non-builtin members of a mesh primitive output struct must be decorated with `@per_primitive`")]
+    #[error("Non-builtin members of a mesh primitive output struct must be decorated with `@interpolate(per_primitive)`")]
     MissingPerPrimitive,
     #[error("Per vertex fragment inputs must be an array of length 3.")]
     PerVertexNotArrayOfThree,
@@ -165,28 +165,16 @@ pub enum EntryPointError {
     TaskPayloadWrongAddressSpace,
     #[error("For a task payload to be used, it must be declared with @payload")]
     WrongTaskPayloadUsed,
-    #[error("Task shader entry point must return @builtin(mesh_task_size) vec3<u32>")]
-    WrongTaskShaderEntryResult,
+    #[error("Task shader entry point cannot have a return type")]
+    UnexpectedTaskShaderEntryResult,
     #[error("Task shaders must declare a task payload output")]
     ExpectedTaskPayload,
-    #[error(
-        "Mesh shader output variable must be a struct with fields that are all allowed builtins"
-    )]
-    BadMeshOutputVariableType,
-    #[error("Mesh shader output variable fields must have types that are in accordance with the mesh shader spec")]
-    BadMeshOutputVariableField,
     #[error("Mesh shader entry point cannot have a return type")]
     UnexpectedMeshShaderEntryResult,
     #[error(
         "Mesh output type must be a user-defined struct with fields in alignment with the mesh shader spec"
     )]
     InvalidMeshOutputType,
-    #[error("Mesh primitive outputs must have exactly one of `@builtin(triangle_indices)`, `@builtin(line_indices)`, or `@builtin(point_index)`")]
-    InvalidMeshPrimitiveOutputType,
-    #[error("Mesh output global variable must live in the workgroup address space")]
-    WrongMeshOutputAddressSpace,
-    #[error("Task payload must be at least 4 bytes, but is {0} bytes")]
-    TaskPayloadTooSmall(u32),
     #[error("Only the `ray_generation`, `closest_hit`, and `any_hit` shader stages can access a global variable in the `ray_payload` address space")]
     RayPayloadInInvalidStage(crate::ShaderStage),
     #[error("Only the `closest_hit`, `any_hit`, and `miss` shader stages can access a global variable in the `incoming_ray_payload` address space")]
@@ -425,34 +413,6 @@ impl VaryingContext<'_> {
                         self.mesh_output_type == MeshOutputType::PrimitiveOutput,
                         *ty_inner == Ti::Scalar(crate::Scalar::BOOL),
                     ),
-                    Bi::PointIndex => (
-                        self.mesh_output_type == MeshOutputType::PrimitiveOutput,
-                        *ty_inner == Ti::Scalar(crate::Scalar::U32),
-                    ),
-                    Bi::LineIndices => (
-                        self.mesh_output_type == MeshOutputType::PrimitiveOutput,
-                        *ty_inner
-                            == Ti::Vector {
-                                size: Vs::Bi,
-                                scalar: crate::Scalar::U32,
-                            },
-                    ),
-                    Bi::TriangleIndices => (
-                        self.mesh_output_type == MeshOutputType::PrimitiveOutput,
-                        *ty_inner
-                            == Ti::Vector {
-                                size: Vs::Tri,
-                                scalar: crate::Scalar::U32,
-                            },
-                    ),
-                    Bi::MeshTaskSize => (
-                        self.stage == St::Task && self.output,
-                        *ty_inner
-                            == Ti::Vector {
-                                size: Vs::Tri,
-                                scalar: crate::Scalar::U32,
-                            },
-                    ),
                     Bi::RayInvocationId => (
                         match self.stage {
                             St::Vertex | St::Fragment | St::Compute | St::Mesh | St::Task => false,
@@ -657,28 +617,13 @@ impl VaryingContext<'_> {
                                 scalar: crate::Scalar::F32,
                             },
                     ),
-                    // Validated elsewhere, shouldn't be here
-                    Bi::VertexCount | Bi::PrimitiveCount | Bi::Vertices | Bi::Primitives => {
-                        (false, true)
-                    }
                 };
-                match built_in {
-                    Bi::CullPrimitive
-                    | Bi::PointIndex
-                    | Bi::LineIndices
-                    | Bi::TriangleIndices
-                    | Bi::MeshTaskSize
-                    | Bi::VertexCount
-                    | Bi::PrimitiveCount
-                    | Bi::Vertices
-                    | Bi::Primitives
-                        if !self.capabilities.contains(Capabilities::MESH_SHADER) =>
-                    {
-                        return Err(VaryingError::UnsupportedCapability(
-                            Capabilities::MESH_SHADER,
-                        ));
-                    }
-                    _ => (),
+                if built_in == Bi::CullPrimitive
+                    && !self.capabilities.contains(Capabilities::MESH_SHADER)
+                {
+                    return Err(VaryingError::UnsupportedCapability(
+                        Capabilities::MESH_SHADER,
+                    ));
                 }
 
                 if !visible {
@@ -693,8 +638,8 @@ impl VaryingContext<'_> {
                 interpolation,
                 sampling,
                 blend_src,
-                per_primitive,
             } => {
+                let per_primitive = interpolation == Some(crate::Interpolation::PerPrimitive);
                 if per_primitive && !self.capabilities.contains(Capabilities::MESH_SHADER) {
                     return Err(VaryingError::UnsupportedCapability(
                         Capabilities::MESH_SHADER,
@@ -789,7 +734,7 @@ impl VaryingContext<'_> {
 
                 let needs_interpolation = match self.stage {
                     crate::ShaderStage::Vertex => self.output,
-                    crate::ShaderStage::Fragment => !self.output && !per_primitive,
+                    crate::ShaderStage::Fragment => !self.output,
                     crate::ShaderStage::Compute
                     | crate::ShaderStage::Task
                     | crate::ShaderStage::RayGeneration
@@ -829,6 +774,7 @@ impl VaryingContext<'_> {
                             // Integers do not have a default interpolation; `flat` must be
                             // specified explicitly.
                             if needs_interpolation
+                                && !per_primitive
                                 && interpolation != Some(crate::Interpolation::Flat)
                             {
                                 return Err(VaryingError::InvalidInterpolationForInteger);
@@ -1238,22 +1184,7 @@ impl super::Validator {
         };
         ctx.validate(ep, ty, None)
             .map_err_inner(|e| EntryPointError::Result(e).with_span())?;
-        if mesh_output_type == MeshOutputType::PrimitiveOutput {
-            let mut num_indices_builtins = 0;
-            if result_built_ins.contains(&crate::BuiltIn::PointIndex) {
-                num_indices_builtins += 1;
-            }
-            if result_built_ins.contains(&crate::BuiltIn::LineIndices) {
-                num_indices_builtins += 1;
-            }
-            if result_built_ins.contains(&crate::BuiltIn::TriangleIndices) {
-                num_indices_builtins += 1;
-            }
-            if num_indices_builtins != 1 {
-                return Err(EntryPointError::InvalidMeshPrimitiveOutputType
-                    .with_span_handle(ty, &module.types));
-            }
-        } else if mesh_output_type == MeshOutputType::VertexOutput
+        if mesh_output_type == MeshOutputType::VertexOutput
             && !result_built_ins.contains(&crate::BuiltIn::Position { invariant: false })
         {
             return Err(
@@ -1356,9 +1287,6 @@ impl super::Validator {
                             .with_span_handle(handle, &module.global_variables));
                     }
                     info.insert_global_use(GlobalUse::READ, handle);
-                }
-                if let Some(ref mesh_info) = ep.mesh_info {
-                    info.insert_global_use(GlobalUse::READ, mesh_info.output_variable);
                 }
             }
 
@@ -1470,14 +1398,7 @@ impl super::Validator {
                     return Err(EntryPointError::UnexpectedMeshShaderEntryResult.with_span())
                 }
                 nt::ShaderStage::Task => {
-                    let ok = module.types[fr.ty].inner
-                        == crate::TypeInner::Vector {
-                            size: crate::VectorSize::Tri,
-                            scalar: crate::Scalar::U32,
-                        };
-                    if !ok {
-                        return Err(EntryPointError::WrongTaskShaderEntryResult.with_span());
-                    }
+                    return Err(EntryPointError::UnexpectedTaskShaderEntryResult.with_span())
                 }
                 nt::ShaderStage::Compute => {
                     return Err(EntryPointError::UnexpectedComputeShaderEntryResult.with_span())
@@ -1493,10 +1414,8 @@ impl super::Validator {
                 nt::ShaderStage::Vertex => {
                     return Err(EntryPointError::MissingVertexOutputPosition.with_span())
                 }
-                nt::ShaderStage::Task => {
-                    return Err(EntryPointError::WrongTaskShaderEntryResult.with_span())
-                }
-                nt::ShaderStage::Mesh
+                nt::ShaderStage::Task
+                | nt::ShaderStage::Mesh
                 | nt::ShaderStage::Fragment
                 | nt::ShaderStage::Compute
                 | nt::ShaderStage::RayGeneration
@@ -1531,11 +1450,6 @@ impl super::Validator {
             if var.space == crate::AddressSpace::TaskPayload {
                 if ep.task_payload != Some(var_handle) {
                     return Err(EntryPointError::WrongTaskPayloadUsed
-                        .with_span_handle(var_handle, &module.global_variables));
-                }
-                let size = module.types[var.ty].inner.size(module.to_ctx());
-                if size < 4 {
-                    return Err(EntryPointError::TaskPayloadTooSmall(size)
                         .with_span_handle(var_handle, &module.global_variables));
                 }
             }
@@ -1616,37 +1530,6 @@ impl super::Validator {
         // If this is a `Mesh` entry point, check its vertex and primitive output types.
         // We verified previously that only mesh shaders can have `mesh_info`.
         if let &Some(ref mesh_info) = &ep.mesh_info {
-            if module.global_variables[mesh_info.output_variable].space
-                != crate::AddressSpace::WorkGroup
-            {
-                return Err(EntryPointError::WrongMeshOutputAddressSpace.with_span());
-            }
-
-            let mut implied = module.analyze_mesh_shader_info(mesh_info.output_variable);
-            if let Some(e) = implied.2 {
-                return Err(e);
-            }
-
-            if let Some(e) = mesh_info.max_vertices_override {
-                if let crate::Expression::Override(o) = module.global_expressions[e] {
-                    if implied.1[0] != Some(o) {
-                        return Err(EntryPointError::BadMeshOutputVariableType.with_span());
-                    }
-                }
-            }
-            if let Some(e) = mesh_info.max_primitives_override {
-                if let crate::Expression::Override(o) = module.global_expressions[e] {
-                    if implied.1[1] != Some(o) {
-                        return Err(EntryPointError::BadMeshOutputVariableType.with_span());
-                    }
-                }
-            }
-
-            implied.0.max_vertices_override = mesh_info.max_vertices_override;
-            implied.0.max_primitives_override = mesh_info.max_primitives_override;
-            if implied.0 != *mesh_info {
-                return Err(EntryPointError::BadMeshOutputVariableType.with_span());
-            }
             if mesh_info.topology == crate::MeshOutputTopology::Points
                 && !self
                     .capabilities
@@ -1664,12 +1547,14 @@ impl super::Validator {
                 mesh_info.vertex_output_type,
                 MeshOutputType::VertexOutput,
             )?;
-            self.validate_mesh_output_type(
-                ep,
-                module,
-                mesh_info.primitive_output_type,
-                MeshOutputType::PrimitiveOutput,
-            )?;
+            if let Some(primitive_output_type) = mesh_info.primitive_output_type {
+                self.validate_mesh_output_type(
+                    ep,
+                    module,
+                    primitive_output_type,
+                    MeshOutputType::PrimitiveOutput,
+                )?;
+            }
         }
 
         Ok(info)

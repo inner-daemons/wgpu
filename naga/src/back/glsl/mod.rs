@@ -491,6 +491,10 @@ pub enum Error {
     /// [`crate::Sampling::First`] is unsupported.
     #[error("`{:?}` sampling is unsupported", crate::Sampling::First)]
     FirstSamplingNotSupported,
+    #[error("per-primitive interpolation is unsupported")]
+    PerPrimitiveInterpolationNotSupported,
+    #[error("task and mesh shaders are unsupported")]
+    MeshShadersNotSupported,
     #[error(transparent)]
     ResolveArraySizeError(#[from] proc::ResolveArraySizeError),
 }

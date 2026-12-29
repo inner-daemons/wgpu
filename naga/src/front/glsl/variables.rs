@@ -472,7 +472,6 @@ impl Frontend {
                     interpolation,
                     sampling,
                     blend_src,
-                    per_primitive: false,
                 };
 
                 let idx = self.entry_args.len();

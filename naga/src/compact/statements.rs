@@ -217,6 +217,24 @@ impl FunctionTracer<'_> {
                             self.expressions_used.insert(expr);
                         }
                     }
+                    St::EmitMeshTasks { group_count } => {
+                        for count in group_count {
+                            self.expressions_used.insert(count);
+                        }
+                    }
+                    St::SetMeshOutputs {
+                        vertex_count,
+                        primitive_count,
+                    } => {
+                        self.expressions_used.insert(vertex_count);
+                        self.expressions_used.insert(primitive_count);
+                    }
+                    St::SetMeshVertex { index, value }
+                    | St::SetMeshPrimitive { index, value }
+                    | St::SetMeshPrimitiveIndices { index, value } => {
+                        self.expressions_used.insert(index);
+                        self.expressions_used.insert(value);
+                    }
 
                     // Trivial statements.
                     St::Break
@@ -521,6 +539,35 @@ impl FunctionMap {
                         for expr in arguments {
                             adjust(expr);
                         }
+                    }
+                    St::EmitMeshTasks {
+                        ref mut group_count,
+                    } => {
+                        for count in group_count {
+                            adjust(count);
+                        }
+                    }
+                    St::SetMeshOutputs {
+                        ref mut vertex_count,
+                        ref mut primitive_count,
+                    } => {
+                        adjust(vertex_count);
+                        adjust(primitive_count);
+                    }
+                    St::SetMeshVertex {
+                        ref mut index,
+                        ref mut value,
+                    }
+                    | St::SetMeshPrimitive {
+                        ref mut index,
+                        ref mut value,
+                    }
+                    | St::SetMeshPrimitiveIndices {
+                        ref mut index,
+                        ref mut value,
+                    } => {
+                        adjust(index);
+                        adjust(value);
                     }
 
                     // Trivial statements.
