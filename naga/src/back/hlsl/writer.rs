@@ -331,6 +331,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 inline: crate::inline::InlineStrategy::OnlyNeeded(
                     crate::inline::InlineTarget::Hlsl,
                 ),
+                mesh_output: Some(self.options.mesh_output),
                 ..self.options.passes.into()
             },
         )?;

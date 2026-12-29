@@ -31,7 +31,7 @@ the step.
 | 4: validator                     | Done        | a6d32eb40 | The rules of sections 6.1, 6.2 and 6.4 in `valid/mesh.rs` and `valid/interface.rs`, with a span on the statement at fault. Maximums from expressions are always checked. Quad operations only in fragment and compute shaders, so vertex and ray tracing shaders lose them too, as the WGSL spec says | Clippy, 565 naga tests (with the rest of W, I01, I02, I03, I19 and V01) and 69 wgpu-core tests pass. Six analysis snapshots changed, only by the new `mesh_setters` field. No GPU tests ran, because nothing outside naga changed                  |
 | 4b: check of `view_index`        | Done        | e2ff99f0c | The check of section 6.5 in `valid/view_dependence.rs`, for mesh shaders with a `view_index` input. It takes linear time. The errors show the operand, the write or condition that it depends on, and `view_index`                                                                                    | Clippy, 595 naga tests (with V02 to V10) and 234 tests of wgpu-core and wgpu-validation pass. No snapshot changed. No GPU tests ran, because no backend writes the new statements yet                                                              |
 | 5: uniformity                    | Done        | e2ff99f0c | Uniform arguments for `emitMeshTasks` and `setMeshOutputs`, also through helpers and pointers. The payload is uniform in mesh shaders and non-uniform in task shaders. Modules with these stages are analyzed more strictly in four cases (section 6.3)                                               | The same run as step 4b, with all of U. No snapshot changed                                                                                                                                                                                        |
-| 6: shared pass and SPIR-V        | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
+| 6: shared pass and SPIR-V        | In progress |           | The shared pass of section 7, without SPIR-V. Every backend inlines functions with setters, and SPIR-V, HLSL and MSL run the checks and zeroing with their `mesh_output` options. The backends still return an error for the new statements | Clippy, 778 tests of naga, wgpu-types, wgpu-hal, wgpu-naga-bridge and wgpu-core, and 167 of wgpu-validation pass. I04, I05, I07 and I09 pass on the IR, partly by running it in a small interpreter, and I06 for the two mesh flags. S01 to S24 stay valid with all flags. I10 passes. No snapshot changed. Left for the backends: I13, `task_shader_dispatch_tracking` in I06, and the workgroup variables in I09 |
 | 7: HLSL                          | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 8: MSL                           | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 8b: early benchmark              | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
@@ -1095,6 +1095,10 @@ pub struct MeshOutputOptions {
 The options of the SPIR-V, HLSL and MSL backends get `mesh_output: MeshOutputOptions`, with both on by default. wgpu-hal
 sets them from `ShaderRuntimeChecks`. With both off, the pass only inlines.
 
+`PassError` gets a `MeshOutputError`, for a maximum or workgroup size that still comes from an override, sizes that overflow (section 7.4), and an entry point without
+`SetMeshOutputs`, which is only possible if the module was validated without `ValidationFlags::BLOCKS`. An unresolved maximum is an error with both flags off too, because the
+backends need the number.
+
 ### 7.2 Order
 
 1. **Inlining**, once for both reasons: what the backend can't express, and every function with a non-empty `MeshSetterUse`. The
@@ -1126,14 +1130,13 @@ them. Never use a `private` variable: the uniformity analysis treats those as no
 
 ```text
 for ep in mesh entry points:
-    i_wg = local invocation index        // only if zero_init; see below
     split ep.body at SetMeshOutputs { v, p } into before and after
 
     emit before
     if checks:
         v1 = Math(Min, v, max_vertices)
         p1 = Math(Min, p, max_primitives)
-        none = (v1 == 0) | (p1 == 0)
+        none = (v1 == 0) || (p1 == 0)      // BinaryOperator::LogicalOr
         nv = Select(none, 0, v1)
         np = Select(none, 0, p1)
     else:
@@ -1141,6 +1144,7 @@ for ep in mesh entry points:
     push SetMeshOutputs { nv, np }
 
     if zero_init:
+        i_wg = local invocation index        // see below
         write_loop(i_wg, nv, |i| SetMeshVertex { i, ZeroValue(V) })
         write_loop(i_wg, np, |i| {
             SetMeshPrimitiveIndices { i, ZeroValue(index type) }
@@ -1175,7 +1179,8 @@ Details:
 - `last` wraps if `nv` is 0, but then `np` is 0 too and no index is written. Compute it once, after `SetMeshOutputs`. With
   `checks` off it isn't needed.
 - `i + workgroup_size` can't wrap: the maximums are limited to 256 by wgpu-core. Users of naga alone could pass larger
-  ones, so return an error if `max + workgroup_size` doesn't fit in a `u32`.
+  ones, so with zero-initialization on, return an error if `max + workgroup_size` doesn't fit in a `u32`. The product of the workgroup size's dimensions can overflow too:
+  naga allows 16384 for each. An unresolved override in the workgroup size is an error as well, because the loops would take wrong steps.
 - With zero-initialization on and `checks` off, the counts may be above the maximum. Use `Min(count, max)` in `write_loop` in
   that case, for the `Loop` and also for the `If (start < count)`: a workgroup can be larger than the maximum. The two flags must be safe
   one at a time.
@@ -1199,12 +1204,12 @@ Details:
 - **Multiview**: nothing changes (section 6.5).
 - **Flags off**: `nv` and `np` are the shader's own values.
 
-| `checks` | `zero_init` | What the pass does                                |
-| -------- | ----------- | ------------------------------------------------- |
-| on       | on          | Everything above                                  |
-| on       | off         | Clamps and branches. No loops, no barrier         |
-| off      | on          | Loops up to `min(count, max)`, barrier. No clamps |
-| off      | off         | Only inlining                                     |
+| `checks` | `zero_init` | What the pass does                                                  |
+| -------- | ----------- | ------------------------------------------------------------------- |
+| on       | on          | Everything above                                                    |
+| on       | off         | Clamps and branches. No loops, no barrier                           |
+| off      | on          | Loops up to `min(count, max)`, barrier. The counts stay as they are |
+| off      | off         | Only inlining                                                       |
 
 ### 7.6 Removing checks and zeroing, later
 
@@ -1305,7 +1310,7 @@ After the shared pass, `ms_main` is this, written as WGSL. The names are only fo
 fn ms_main(@builtin(local_invocation_index) li: u32) {
     let v = min(payload.visible * 64, 64u);
     let p = min(payload.visible * 126, 126u);
-    let none = (v == 0) | (p == 0);
+    let none = (v == 0) || (p == 0);
     let nv = select(v, 0u, none);
     let np = select(p, 0u, none);
     setMeshOutputs(nv, np);

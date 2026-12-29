@@ -4317,6 +4317,7 @@ impl Writer {
                 inline: crate::inline::InlineStrategy::OnlyNeeded(
                     crate::inline::InlineTarget::Spirv,
                 ),
+                mesh_output: Some(self.mesh_output),
                 ..self.passes.into()
             },
         )?;

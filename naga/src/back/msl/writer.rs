@@ -4945,6 +4945,7 @@ impl<W: Write> Writer<W> {
             info,
             &back::passes::Passes {
                 inline: crate::inline::InlineStrategy::OnlyNeeded(crate::inline::InlineTarget::Msl),
+                mesh_output: Some(options.mesh_output),
                 ..options.passes.into()
             },
         )?;

@@ -28,7 +28,7 @@ and removes everything the entry points don't use.
 mod emit;
 mod mesh_output;
 
-pub use mesh_output::MeshOutputOptions;
+pub use mesh_output::{MeshOutputError, MeshOutputOptions};
 
 use alloc::{borrow::Cow, boxed::Box, string::String};
 
@@ -50,6 +50,8 @@ pub enum PassError {
         "function `{0}` sets mesh shader outputs, but the module's validation didn't record it"
     )]
     SetterOutsideEntryPoint(String),
+    #[error(transparent)]
+    MeshOutput(#[from] MeshOutputError),
 }
 
 /// Options for the IR passes a backend runs before writing a module.
@@ -76,6 +78,8 @@ pub(crate) struct Passes {
     /// Which calls to inline, next to those of functions that set mesh shader
     /// outputs. This runs before the other passes.
     pub inline: InlineStrategy,
+    /// Prepare the outputs of mesh shaders. `None` for backends without them.
+    pub mesh_output: Option<MeshOutputOptions>,
 }
 
 /// The passes for `options`, with every other pass off. Backends turn on the
@@ -86,6 +90,7 @@ impl From<PassOptions> for Passes {
         Self {
             compact,
             inline: InlineStrategy::Never,
+            mesh_output: None,
         }
     }
 }
@@ -99,7 +104,11 @@ pub(crate) fn run<'a>(
     info: &'a ModuleInfo,
     passes: &Passes,
 ) -> Result<(Cow<'a, Module>, Cow<'a, ModuleInfo>), PassError> {
-    let Passes { compact, inline } = *passes;
+    let Passes {
+        compact,
+        inline,
+        mesh_output,
+    } = *passes;
     // Each pass calls `Cow::to_mut` only if it will change the module, which
     // copies a borrowed module and is free for an owned one, reports whether
     // it changed it, and adds what it left for compaction to remove to
@@ -107,8 +116,11 @@ pub(crate) fn run<'a>(
     // Inlining runs before the other passes.
     let mut module = module;
     let mut dropped = Dropped::default();
-    let (changed, inlined) = crate::inline::inline_in_place(&mut module, info, inline);
+    let (mut changed, inlined) = crate::inline::inline_in_place(&mut module, info, inline);
     dropped.functions = inlined;
+    if let Some(options) = mesh_output {
+        changed |= mesh_output::run(&mut module, options)?;
+    }
     let (module, info) = finish(module, info, changed, compact, &dropped)?;
 
     // Possible if `info` comes from a validation without `ValidationFlags::BLOCKS`.

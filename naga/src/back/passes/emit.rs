@@ -12,10 +12,6 @@ pub(super) struct Emitting<'a> {
     pub(super) span: Span,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no pass on this branch uses it yet")
-)]
 impl<'a> Emitting<'a> {
     pub(super) const fn new(
         expressions: &'a mut Arena<Expression>,
@@ -48,6 +44,17 @@ impl<'a> Emitting<'a> {
     pub(super) fn push(&mut self, statement: Statement) {
         self.flush();
         self.block.push(statement, self.span);
+    }
+
+    /// Return the block that `build` writes, to nest it in a later statement.
+    pub(super) fn nested(&mut self, build: impl FnOnce(&mut Emitting)) -> Block {
+        self.flush();
+        let mut block = Block::new();
+        let mut inner = Emitting::new(self.expressions, &mut block, self.span);
+        build(&mut inner);
+        inner.flush();
+        self.start = self.expressions.len();
+        block
     }
 
     /// Emit the expressions appended since the last `Emit`.
