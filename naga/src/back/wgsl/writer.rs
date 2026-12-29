@@ -32,7 +32,6 @@ enum Attribute {
     Location(u32),
     BlendSrc(u32),
     Stage(ShaderStage),
-    WorkGroupSize([u32; 3]),
     TaskPayload(String),
     IncomingRayPayload(String),
 }
@@ -211,21 +210,21 @@ impl<W: Write> Writer<W> {
         for (index, ep) in module.entry_points.iter().enumerate() {
             let attributes = match ep.stage {
                 ShaderStage::Vertex | ShaderStage::Fragment => vec![Attribute::Stage(ep.stage)],
-                ShaderStage::Compute => vec![
-                    Attribute::Stage(ShaderStage::Compute),
-                    Attribute::WorkGroupSize(ep.workgroup_size),
-                ],
-                ShaderStage::Mesh => {
-                    return Err(Error::Unimplemented("mesh shader entry points".into()));
-                }
-                ShaderStage::Task => {
-                    let task_payload = ep.task_payload.unwrap();
-                    let payload_name = self.names[&NameKey::GlobalVariable(task_payload)].clone();
-                    vec![
-                        Attribute::Stage(ShaderStage::Task),
-                        Attribute::TaskPayload(payload_name),
-                        Attribute::WorkGroupSize(ep.workgroup_size),
-                    ]
+                ShaderStage::Compute => vec![Attribute::Stage(ep.stage)],
+                ShaderStage::Task | ShaderStage::Mesh => {
+                    let mut attributes = match ep.mesh_info {
+                        Some(ref mesh_info) => {
+                            self.write_mesh_attributes(module, mesh_info)?;
+                            vec![]
+                        }
+                        None => vec![Attribute::Stage(ep.stage)],
+                    };
+                    if let Some(task_payload) = ep.task_payload {
+                        let payload_name =
+                            self.names[&NameKey::GlobalVariable(task_payload)].clone();
+                        attributes.push(Attribute::TaskPayload(payload_name));
+                    }
+                    attributes
                 }
                 ShaderStage::RayGeneration => vec![Attribute::Stage(ShaderStage::RayGeneration)],
                 ShaderStage::AnyHit | ShaderStage::ClosestHit | ShaderStage::Miss => {
@@ -238,7 +237,13 @@ impl<W: Write> Writer<W> {
                     ]
                 }
             };
-            self.write_attributes_line(&attributes)?;
+            if ep.stage.compute_like() {
+                self.write_attributes(&attributes)?;
+                self.write_workgroup_size(module, ep)?;
+                writeln!(self.out)?;
+            } else {
+                self.write_attributes_line(&attributes)?;
+            }
 
             let func_ctx = back::FunctionCtx {
                 ty: back::FunctionType::EntryPoint(index as u16),
@@ -614,13 +619,6 @@ impl<W: Write> Writer<W> {
 
                     write!(out, "@{stage_str} ")?;
                 }
-                Attribute::WorkGroupSize(size) => {
-                    write!(
-                        out,
-                        "@workgroup_size({}, {}, {}) ",
-                        size[0], size[1], size[2]
-                    )?;
-                }
                 Attribute::Binding(id) => write!(out, "@binding({id}) ")?,
                 Attribute::Group(id) => write!(out, "@group({id}) ")?,
                 Attribute::Invariant => write!(out, "@invariant ")?,
@@ -665,6 +663,66 @@ impl<W: Write> Writer<W> {
         Self::write_attributes_to(&mut buf, attributes)?;
         writeln!(self.out, "{}", buf.trim_end())?;
         Ok(())
+    }
+
+    /// Write the `@workgroup_size` attribute of `ep`.
+    fn write_workgroup_size(&mut self, module: &Module, ep: &crate::EntryPoint) -> BackendResult {
+        let overrides = ep.workgroup_size_overrides.unwrap_or_default();
+        write!(self.out, "@workgroup_size(")?;
+        for (index, (size, size_override)) in ep.workgroup_size.iter().zip(overrides).enumerate() {
+            if index != 0 {
+                write!(self.out, ", ")?;
+            }
+            self.write_size_or_override(module, *size, size_override)?;
+        }
+        write!(self.out, ")")?;
+        Ok(())
+    }
+
+    /// Write the attributes that only mesh shaders have, each one followed by a
+    /// space.
+    fn write_mesh_attributes(
+        &mut self,
+        module: &Module,
+        mesh_info: &crate::MeshStageInfo,
+    ) -> BackendResult {
+        let topology = match mesh_info.topology {
+            crate::MeshOutputTopology::Points => "points",
+            crate::MeshOutputTopology::Lines => "lines",
+            crate::MeshOutputTopology::Triangles => "triangles",
+        };
+        write!(self.out, "@mesh({topology}) @vertices(")?;
+        self.write_size_or_override(
+            module,
+            mesh_info.max_vertices,
+            mesh_info.max_vertices_override,
+        )?;
+        write!(self.out, ", ")?;
+        self.write_type(module, mesh_info.vertex_output_type)?;
+        write!(self.out, ") @primitives(")?;
+        self.write_size_or_override(
+            module,
+            mesh_info.max_primitives,
+            mesh_info.max_primitives_override,
+        )?;
+        if let Some(primitive_output_type) = mesh_info.primitive_output_type {
+            write!(self.out, ", ")?;
+            self.write_type(module, primitive_output_type)?;
+        }
+        write!(self.out, ") ")?;
+        Ok(())
+    }
+
+    fn write_size_or_override(
+        &mut self,
+        module: &Module,
+        size: u32,
+        size_override: Option<Handle<crate::Expression>>,
+    ) -> BackendResult {
+        match size_override {
+            Some(expr) => self.write_const_expression(module, expr, &module.global_expressions),
+            None => Ok(write!(self.out, "{size}")?),
+        }
     }
 
     /// Helper method used to write structs
@@ -1321,12 +1379,44 @@ impl<W: Write> Writer<W> {
                 }
                 writeln!(self.out, ");")?
             }
-            Statement::EmitMeshTasks { .. }
-            | Statement::SetMeshOutputs { .. }
-            | Statement::SetMeshVertex { .. }
-            | Statement::SetMeshPrimitive { .. }
-            | Statement::SetMeshPrimitiveIndices { .. } => {
-                return Err(Error::Unimplemented("mesh shader statements".into()));
+            Statement::EmitMeshTasks {
+                group_count: [x, y, z],
+            } => {
+                write!(self.out, "{level}emitMeshTasks(")?;
+                self.write_expr(module, x, func_ctx)?;
+                write!(self.out, ", ")?;
+                self.write_expr(module, y, func_ctx)?;
+                write!(self.out, ", ")?;
+                self.write_expr(module, z, func_ctx)?;
+                writeln!(self.out, ");")?;
+            }
+            Statement::SetMeshOutputs {
+                vertex_count: first,
+                primitive_count: second,
+            }
+            | Statement::SetMeshVertex {
+                index: first,
+                value: second,
+            }
+            | Statement::SetMeshPrimitive {
+                index: first,
+                value: second,
+            }
+            | Statement::SetMeshPrimitiveIndices {
+                index: first,
+                value: second,
+            } => {
+                let name = match *stmt {
+                    Statement::SetMeshOutputs { .. } => "setMeshOutputs",
+                    Statement::SetMeshVertex { .. } => "setVertex",
+                    Statement::SetMeshPrimitive { .. } => "setPrimitive",
+                    _ => "setPrimitiveIndices",
+                };
+                write!(self.out, "{level}{name}(")?;
+                self.write_expr(module, first, func_ctx)?;
+                write!(self.out, ", ")?;
+                self.write_expr(module, second, func_ctx)?;
+                writeln!(self.out, ");")?;
             }
             Statement::DebugPrintf {
                 ref format,
@@ -1631,7 +1721,42 @@ impl<W: Write> Writer<W> {
             Expression::Override(handle) => {
                 write!(self.out, "{}", self.names[&NameKey::Override(handle)])?;
             }
-            _ => unreachable!(),
+            Expression::Binary { op, left, right } => {
+                write!(self.out, "(")?;
+                write_expression(self, left)?;
+                write!(self.out, " {} ", back::binary_operation_str(op))?;
+                write_expression(self, right)?;
+                write!(self.out, ")")?;
+            }
+            Expression::Unary { op, expr } => {
+                let unary = match op {
+                    crate::UnaryOperator::Negate => "-",
+                    crate::UnaryOperator::LogicalNot => "!",
+                    crate::UnaryOperator::BitwiseNot => "~",
+                };
+                write!(self.out, "{unary}(")?;
+                write_expression(self, expr)?;
+                write!(self.out, ")")?
+            }
+            Expression::Select {
+                condition,
+                accept,
+                reject,
+            } => {
+                write!(self.out, "select(")?;
+                write_expression(self, reject)?;
+                write!(self.out, ", ")?;
+                write_expression(self, accept)?;
+                write!(self.out, ", ")?;
+                write_expression(self, condition)?;
+                write!(self.out, ")")?
+            }
+            // The others need the types of their operands.
+            ref other => {
+                return Err(Error::Unimplemented(format!(
+                    "constant or override expression {other:?}"
+                )));
+            }
         }
 
         Ok(())
@@ -1673,7 +1798,11 @@ impl<W: Write> Writer<W> {
             | Expression::Constant(_)
             | Expression::ZeroValue(_)
             | Expression::Compose { .. }
-            | Expression::Splat { .. } => {
+            | Expression::Splat { .. }
+            | Expression::Override(_)
+            | Expression::Unary { .. }
+            | Expression::Binary { .. }
+            | Expression::Select { .. } => {
                 self.write_possibly_const_expression(
                     module,
                     expr,
@@ -1681,20 +1810,10 @@ impl<W: Write> Writer<W> {
                     |writer, expr| writer.write_expr(module, expr, func_ctx),
                 )?;
             }
-            Expression::Override(handle) => {
-                write!(self.out, "{}", self.names[&NameKey::Override(handle)])?;
-            }
             Expression::FunctionArgument(pos) => {
                 let name_key = func_ctx.argument_key(pos);
                 let name = &self.names[&name_key];
                 write!(self.out, "{name}")?;
-            }
-            Expression::Binary { op, left, right } => {
-                write!(self.out, "(")?;
-                self.write_expr(module, left, func_ctx)?;
-                write!(self.out, " {} ", back::binary_operation_str(op))?;
-                self.write_expr(module, right, func_ctx)?;
-                write!(self.out, ")")?;
             }
             Expression::Access { base, index } => {
                 self.write_expr_with_indirection(module, base, func_ctx, indirection)?;
@@ -2030,32 +2149,6 @@ impl<W: Write> Writer<W> {
                     self.out.write_char(back::COMPONENTS[sc as usize])?;
                 }
             }
-            Expression::Unary { op, expr } => {
-                let unary = match op {
-                    crate::UnaryOperator::Negate => "-",
-                    crate::UnaryOperator::LogicalNot => "!",
-                    crate::UnaryOperator::BitwiseNot => "~",
-                };
-
-                write!(self.out, "{unary}(")?;
-                self.write_expr(module, expr, func_ctx)?;
-
-                write!(self.out, ")")?
-            }
-
-            Expression::Select {
-                condition,
-                accept,
-                reject,
-            } => {
-                write!(self.out, "select(")?;
-                self.write_expr(module, reject, func_ctx)?;
-                write!(self.out, ", ")?;
-                self.write_expr(module, accept, func_ctx)?;
-                write!(self.out, ", ")?;
-                self.write_expr(module, condition, func_ctx)?;
-                write!(self.out, ")")?
-            }
             Expression::Derivative { axis, ctrl, expr } => {
                 use crate::{DerivativeAxis as Axis, DerivativeControl as Ctrl};
                 let op = match (axis, ctrl) {
@@ -2356,8 +2449,19 @@ enable wgpu_ray_tracing_pipeline;
 var<task_payload> task_payload0: u32;
 var<incoming_ray_payload> incoming_payload0: u32;
 
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+}
+
 @task @payload(task_payload0) @workgroup_size(1)
-fn task_main() {}
+fn task_main() {
+    emitMeshTasks(1, 1, 1);
+}
+
+@mesh(triangles) @vertices(3, VertexOutput) @primitives(1) @payload(task_payload0) @workgroup_size(1)
+fn mesh_main() {
+    setMeshOutputs(0, 0);
+}
 
 @miss @incoming_payload(incoming_payload0)
 fn miss_main() {}
@@ -2380,9 +2484,10 @@ fn miss_main() {}
             let reparsed = parse_str(&output).unwrap();
             validator.validate(&reparsed).unwrap();
 
-            let &[ref task, ref miss] = reparsed.entry_points.as_slice() else {
-                panic!("expected task and miss entry points");
+            let &[ref task, ref mesh, ref miss] = reparsed.entry_points.as_slice() else {
+                panic!("expected task, mesh and miss entry points");
             };
+            assert_eq!(mesh.task_payload, task.task_payload);
             let task_payload = task.task_payload.unwrap();
             assert_eq!(
                 reparsed.global_variables[task_payload].space,

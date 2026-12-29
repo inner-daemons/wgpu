@@ -1,0 +1,237 @@
+(
+    types: [
+        (
+            name: None,
+            inner: Scalar((
+                kind: Uint,
+                width: 4,
+            )),
+        ),
+        (
+            name: None,
+            inner: Scalar((
+                kind: Sint,
+                width: 4,
+            )),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Quad,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("VertexOutput"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("position"),
+                        ty: 2,
+                        binding: Some(BuiltIn(Position(
+                            invariant: false,
+                        ))),
+                        offset: 0,
+                    ),
+                ],
+                span: 16,
+            ),
+        ),
+    ],
+    special_types: (
+        ray_desc: None,
+        ray_intersection: None,
+        ray_vertex_return: None,
+        external_texture_params: None,
+        external_texture_transfer_function: None,
+        predeclared_types: {},
+    ),
+    constants: [],
+    overrides: [
+        (
+            name: Some("max_vertices"),
+            id: Some(1),
+            ty: 0,
+            init: Some(0),
+        ),
+        (
+            name: Some("max_triangles"),
+            id: None,
+            ty: 1,
+            init: Some(1),
+        ),
+        (
+            name: Some("group_size"),
+            id: None,
+            ty: 0,
+            init: Some(2),
+        ),
+    ],
+    global_variables: [],
+    global_expressions: [
+        Literal(U32(64)),
+        Literal(I32(124)),
+        Literal(U32(32)),
+        Override(2),
+        Override(0),
+        Override(1),
+        Literal(I32(2)),
+        Binary(
+            op: Add,
+            left: 5,
+            right: 6,
+        ),
+        Override(2),
+        Override(1),
+    ],
+    functions: [],
+    entry_points: [
+        (
+            name: "ms_main",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 2, 1),
+            workgroup_size_overrides: Some((Some(3), None, None)),
+            function: (
+                name: Some("ms_main"),
+                arguments: [
+                    (
+                        name: Some("i"),
+                        ty: 0,
+                        binding: Some(BuiltIn(LocalInvocationIndex)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    Override(0),
+                    Override(1),
+                    As(
+                        expr: 2,
+                        target: (
+                            kind: Uint,
+                            width: 4,
+                        ),
+                    ),
+                    Override(0),
+                    Binary(
+                        op: Less,
+                        left: 0,
+                        right: 4,
+                    ),
+                    Literal(F32(1.0)),
+                    Splat(
+                        size: Quad,
+                        value: 6,
+                    ),
+                    Compose(
+                        ty: 3,
+                        components: [
+                            7,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "i",
+                },
+                body: [
+                    Emit((
+                        start: 3,
+                        end: 4,
+                    )),
+                    SetMeshOutputs(
+                        vertex_count: 1,
+                        primitive_count: 3,
+                    ),
+                    Emit((
+                        start: 5,
+                        end: 6,
+                    )),
+                    If(
+                        condition: 5,
+                        accept: [
+                            Emit((
+                                start: 0,
+                                end: 0,
+                            )),
+                            Emit((
+                                start: 7,
+                                end: 9,
+                            )),
+                            SetMeshVertex(
+                                index: 0,
+                                value: 8,
+                            ),
+                            Return(
+                                value: None,
+                            ),
+                        ],
+                        reject: [
+                            Return(
+                                value: None,
+                            ),
+                        ],
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 0,
+                max_vertices_override: Some(4),
+                max_primitives: 0,
+                max_primitives_override: Some(7),
+                vertex_output_type: 3,
+                primitive_output_type: None,
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_constant_vertices",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: Some((Some(8), None, None)),
+            function: (
+                name: Some("ms_constant_vertices"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {},
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 0,
+                        primitive_count: 1,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 0,
+                max_primitives_override: Some(9),
+                vertex_output_type: 3,
+                primitive_output_type: None,
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+    ],
+    diagnostic_filters: [],
+    diagnostic_filter_leaf: None,
+    doc_comments: None,
+)

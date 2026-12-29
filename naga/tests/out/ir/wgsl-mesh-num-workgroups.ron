@@ -1,0 +1,696 @@
+(
+    types: [
+        (
+            name: None,
+            inner: Scalar((
+                kind: Uint,
+                width: 4,
+            )),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Tri,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("Data"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("a"),
+                        ty: 0,
+                        binding: None,
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("b"),
+                        ty: 1,
+                        binding: None,
+                        offset: 16,
+                    ),
+                ],
+                span: 32,
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Quad,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("VertexOutput"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("position"),
+                        ty: 3,
+                        binding: Some(BuiltIn(Position(
+                            invariant: false,
+                        ))),
+                        offset: 0,
+                    ),
+                ],
+                span: 16,
+            ),
+        ),
+        (
+            name: None,
+            inner: Scalar((
+                kind: Float,
+                width: 2,
+            )),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Tri,
+                scalar: (
+                    kind: Float,
+                    width: 2,
+                ),
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Tri,
+                scalar: (
+                    kind: Uint,
+                    width: 4,
+                ),
+            ),
+        ),
+    ],
+    special_types: (
+        ray_desc: None,
+        ray_intersection: None,
+        ray_vertex_return: None,
+        external_texture_params: None,
+        external_texture_transfer_function: None,
+        predeclared_types: {},
+    ),
+    constants: [],
+    overrides: [],
+    global_variables: [
+        (
+            name: Some("payload_f16"),
+            space: TaskPayload,
+            binding: None,
+            ty: 5,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("payload_u32"),
+            space: TaskPayload,
+            binding: None,
+            ty: 0,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("payload_vec3h"),
+            space: TaskPayload,
+            binding: None,
+            ty: 6,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("payload_structure"),
+            space: TaskPayload,
+            binding: None,
+            ty: 2,
+            init: None,
+            memory_decorations: (""),
+        ),
+    ],
+    global_expressions: [],
+    functions: [],
+    entry_points: [
+        (
+            name: "ts_f16",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_f16"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    GlobalVariable(0),
+                    Literal(F16((15360))),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {},
+                body: [
+                    Store(
+                        pointer: 0,
+                        value: 1,
+                    ),
+                    EmitMeshTasks(
+                        group_count: (2, 3, 4),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(0),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_f16",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_f16"),
+                arguments: [
+                    (
+                        name: Some("grid"),
+                        ty: 7,
+                        binding: Some(BuiltIn(NumWorkGroups)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    Literal(U32(0)),
+                    GlobalVariable(0),
+                    Load(
+                        pointer: 4,
+                    ),
+                    As(
+                        expr: 5,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    AccessIndex(
+                        base: 0,
+                        index: 0,
+                    ),
+                    As(
+                        expr: 7,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 6,
+                        right: 8,
+                    ),
+                    Splat(
+                        size: Quad,
+                        value: 9,
+                    ),
+                    Compose(
+                        ty: 4,
+                        components: [
+                            10,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "grid",
+                },
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 1,
+                        primitive_count: 2,
+                    ),
+                    Emit((
+                        start: 5,
+                        end: 12,
+                    )),
+                    SetMeshVertex(
+                        index: 3,
+                        value: 11,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 4,
+                primitive_output_type: None,
+            )),
+            task_payload: Some(0),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ts_u32",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_u32"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    GlobalVariable(1),
+                    Literal(U32(7)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {},
+                body: [
+                    Store(
+                        pointer: 0,
+                        value: 1,
+                    ),
+                    EmitMeshTasks(
+                        group_count: (2, 3, 4),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(1),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_u32",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_u32"),
+                arguments: [
+                    (
+                        name: Some("grid"),
+                        ty: 7,
+                        binding: Some(BuiltIn(NumWorkGroups)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    Literal(U32(0)),
+                    GlobalVariable(1),
+                    Load(
+                        pointer: 4,
+                    ),
+                    As(
+                        expr: 5,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    AccessIndex(
+                        base: 0,
+                        index: 0,
+                    ),
+                    As(
+                        expr: 7,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 6,
+                        right: 8,
+                    ),
+                    Splat(
+                        size: Quad,
+                        value: 9,
+                    ),
+                    Compose(
+                        ty: 4,
+                        components: [
+                            10,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "grid",
+                },
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 1,
+                        primitive_count: 2,
+                    ),
+                    Emit((
+                        start: 5,
+                        end: 12,
+                    )),
+                    SetMeshVertex(
+                        index: 3,
+                        value: 11,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 4,
+                primitive_output_type: None,
+            )),
+            task_payload: Some(1),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ts_vec3h",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_vec3h"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    GlobalVariable(2),
+                    Literal(F16((15360))),
+                    Literal(F16((16384))),
+                    Literal(F16((16896))),
+                    Compose(
+                        ty: 6,
+                        components: [
+                            1,
+                            2,
+                            3,
+                        ],
+                    ),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {},
+                body: [
+                    Emit((
+                        start: 4,
+                        end: 5,
+                    )),
+                    Store(
+                        pointer: 0,
+                        value: 4,
+                    ),
+                    EmitMeshTasks(
+                        group_count: (5, 6, 7),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(2),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_vec3h",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_vec3h"),
+                arguments: [
+                    (
+                        name: Some("grid"),
+                        ty: 7,
+                        binding: Some(BuiltIn(NumWorkGroups)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    Literal(U32(0)),
+                    GlobalVariable(2),
+                    AccessIndex(
+                        base: 4,
+                        index: 1,
+                    ),
+                    Load(
+                        pointer: 5,
+                    ),
+                    As(
+                        expr: 6,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    AccessIndex(
+                        base: 0,
+                        index: 0,
+                    ),
+                    As(
+                        expr: 8,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 7,
+                        right: 9,
+                    ),
+                    Splat(
+                        size: Quad,
+                        value: 10,
+                    ),
+                    Compose(
+                        ty: 4,
+                        components: [
+                            11,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "grid",
+                },
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 1,
+                        primitive_count: 2,
+                    ),
+                    Emit((
+                        start: 5,
+                        end: 13,
+                    )),
+                    SetMeshVertex(
+                        index: 3,
+                        value: 12,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 4,
+                primitive_output_type: None,
+            )),
+            task_payload: Some(2),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ts_structure",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_structure"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    GlobalVariable(3),
+                    Literal(U32(1)),
+                    Literal(F32(2.0)),
+                    Splat(
+                        size: Tri,
+                        value: 2,
+                    ),
+                    Compose(
+                        ty: 2,
+                        components: [
+                            1,
+                            3,
+                        ],
+                    ),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {},
+                body: [
+                    Emit((
+                        start: 0,
+                        end: 0,
+                    )),
+                    Emit((
+                        start: 3,
+                        end: 5,
+                    )),
+                    Store(
+                        pointer: 0,
+                        value: 4,
+                    ),
+                    EmitMeshTasks(
+                        group_count: (5, 6, 7),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(3),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_structure",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_structure"),
+                arguments: [
+                    (
+                        name: Some("grid"),
+                        ty: 7,
+                        binding: Some(BuiltIn(NumWorkGroups)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    Literal(U32(0)),
+                    GlobalVariable(3),
+                    AccessIndex(
+                        base: 4,
+                        index: 1,
+                    ),
+                    AccessIndex(
+                        base: 5,
+                        index: 0,
+                    ),
+                    Load(
+                        pointer: 6,
+                    ),
+                    AccessIndex(
+                        base: 0,
+                        index: 0,
+                    ),
+                    As(
+                        expr: 8,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 7,
+                        right: 9,
+                    ),
+                    Splat(
+                        size: Quad,
+                        value: 10,
+                    ),
+                    Compose(
+                        ty: 4,
+                        components: [
+                            11,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "grid",
+                },
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 1,
+                        primitive_count: 2,
+                    ),
+                    Emit((
+                        start: 5,
+                        end: 13,
+                    )),
+                    SetMeshVertex(
+                        index: 3,
+                        value: 12,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 4,
+                primitive_output_type: None,
+            )),
+            task_payload: Some(3),
+            incoming_ray_payload: None,
+        ),
+    ],
+    diagnostic_filters: [],
+    diagnostic_filter_leaf: None,
+    doc_comments: None,
+)

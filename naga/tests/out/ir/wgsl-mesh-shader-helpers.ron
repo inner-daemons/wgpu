@@ -1,0 +1,593 @@
+(
+    types: [
+        (
+            name: None,
+            inner: Vector(
+                size: Quad,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("VertexOutput"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("position"),
+                        ty: 0,
+                        binding: Some(BuiltIn(Position(
+                            invariant: false,
+                        ))),
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("color"),
+                        ty: 0,
+                        binding: Some(Location(
+                            location: 0,
+                            interpolation: Some(Perspective),
+                            sampling: Some(Center),
+                            blend_src: None,
+                        )),
+                        offset: 16,
+                    ),
+                ],
+                span: 32,
+            ),
+        ),
+        (
+            name: None,
+            inner: Scalar((
+                kind: Bool,
+                width: 1,
+            )),
+        ),
+        (
+            name: Some("PrimitiveOutput"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("cull"),
+                        ty: 2,
+                        binding: Some(BuiltIn(CullPrimitive)),
+                        offset: 0,
+                    ),
+                ],
+                span: 1,
+            ),
+        ),
+        (
+            name: None,
+            inner: Scalar((
+                kind: Uint,
+                width: 4,
+            )),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Bi,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Tri,
+                scalar: (
+                    kind: Uint,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Bi,
+                scalar: (
+                    kind: Uint,
+                    width: 4,
+                ),
+            ),
+        ),
+    ],
+    special_types: (
+        ray_desc: None,
+        ray_intersection: None,
+        ray_vertex_return: None,
+        external_texture_params: None,
+        external_texture_transfer_function: None,
+        predeclared_types: {},
+    ),
+    constants: [],
+    overrides: [],
+    global_variables: [],
+    global_expressions: [],
+    functions: [
+        (
+            name: Some("set_vertex"),
+            arguments: [
+                (
+                    name: Some("i"),
+                    ty: 4,
+                    binding: None,
+                ),
+                (
+                    name: Some("position"),
+                    ty: 5,
+                    binding: None,
+                ),
+            ],
+            result: None,
+            local_variables: [],
+            expressions: [
+                FunctionArgument(0),
+                FunctionArgument(1),
+                Literal(F32(0.0)),
+                Literal(F32(1.0)),
+                Compose(
+                    ty: 0,
+                    components: [
+                        1,
+                        2,
+                        3,
+                    ],
+                ),
+                Literal(F32(1.0)),
+                Splat(
+                    size: Quad,
+                    value: 5,
+                ),
+                Compose(
+                    ty: 1,
+                    components: [
+                        4,
+                        6,
+                    ],
+                ),
+            ],
+            named_expressions: {
+                0: "i",
+                1: "position",
+            },
+            body: [
+                Emit((
+                    start: 4,
+                    end: 5,
+                )),
+                Emit((
+                    start: 0,
+                    end: 0,
+                )),
+                Emit((
+                    start: 6,
+                    end: 8,
+                )),
+                SetMeshVertex(
+                    index: 0,
+                    value: 7,
+                ),
+                Return(
+                    value: None,
+                ),
+            ],
+            diagnostic_filter_leaf: None,
+        ),
+        (
+            name: Some("set_vertices"),
+            arguments: [
+                (
+                    name: Some("count"),
+                    ty: 4,
+                    binding: None,
+                ),
+            ],
+            result: None,
+            local_variables: [
+                (
+                    name: Some("i"),
+                    ty: 4,
+                    init: Some(1),
+                ),
+            ],
+            expressions: [
+                FunctionArgument(0),
+                Literal(U32(0)),
+                LocalVariable(0),
+                Load(
+                    pointer: 2,
+                ),
+                Binary(
+                    op: Less,
+                    left: 3,
+                    right: 0,
+                ),
+                Load(
+                    pointer: 2,
+                ),
+                Load(
+                    pointer: 2,
+                ),
+                As(
+                    expr: 6,
+                    target: (
+                        kind: Float,
+                        width: 4,
+                    ),
+                ),
+                Load(
+                    pointer: 2,
+                ),
+                Literal(U32(2)),
+                Binary(
+                    op: Modulo,
+                    left: 8,
+                    right: 9,
+                ),
+                As(
+                    expr: 10,
+                    target: (
+                        kind: Float,
+                        width: 4,
+                    ),
+                ),
+                Compose(
+                    ty: 5,
+                    components: [
+                        7,
+                        11,
+                    ],
+                ),
+                Literal(U32(1)),
+                Load(
+                    pointer: 2,
+                ),
+                Binary(
+                    op: Add,
+                    left: 14,
+                    right: 13,
+                ),
+            ],
+            named_expressions: {
+                0: "count",
+            },
+            body: [
+                Loop(
+                    body: [
+                        Emit((
+                            start: 3,
+                            end: 5,
+                        )),
+                        If(
+                            condition: 4,
+                            accept: [],
+                            reject: [
+                                Break,
+                            ],
+                        ),
+                        Block([
+                            Emit((
+                                start: 5,
+                                end: 9,
+                            )),
+                            Emit((
+                                start: 10,
+                                end: 13,
+                            )),
+                            Call(
+                                function: 0,
+                                arguments: [
+                                    5,
+                                    12,
+                                ],
+                                result: None,
+                            ),
+                        ]),
+                    ],
+                    continuing: [
+                        Emit((
+                            start: 14,
+                            end: 16,
+                        )),
+                        Store(
+                            pointer: 2,
+                            value: 15,
+                        ),
+                    ],
+                    break_if: None,
+                ),
+                Return(
+                    value: None,
+                ),
+            ],
+            diagnostic_filter_leaf: None,
+        ),
+        (
+            name: Some("set_vertices_and_cull"),
+            arguments: [
+                (
+                    name: Some("count"),
+                    ty: 4,
+                    binding: None,
+                ),
+            ],
+            result: None,
+            local_variables: [],
+            expressions: [
+                FunctionArgument(0),
+                Literal(U32(0)),
+                Literal(Bool(false)),
+                Compose(
+                    ty: 3,
+                    components: [
+                        2,
+                    ],
+                ),
+            ],
+            named_expressions: {
+                0: "count",
+            },
+            body: [
+                Call(
+                    function: 1,
+                    arguments: [
+                        0,
+                    ],
+                    result: None,
+                ),
+                Emit((
+                    start: 3,
+                    end: 4,
+                )),
+                SetMeshPrimitive(
+                    index: 1,
+                    value: 3,
+                ),
+                Return(
+                    value: None,
+                ),
+            ],
+            diagnostic_filter_leaf: None,
+        ),
+        (
+            name: Some("set_first_triangle"),
+            arguments: [],
+            result: None,
+            local_variables: [],
+            expressions: [
+                Literal(U32(0)),
+                Literal(U32(0)),
+                Literal(U32(1)),
+                Literal(U32(2)),
+                Compose(
+                    ty: 6,
+                    components: [
+                        1,
+                        2,
+                        3,
+                    ],
+                ),
+            ],
+            named_expressions: {},
+            body: [
+                Emit((
+                    start: 0,
+                    end: 0,
+                )),
+                Emit((
+                    start: 4,
+                    end: 5,
+                )),
+                SetMeshPrimitiveIndices(
+                    index: 0,
+                    value: 4,
+                ),
+                Return(
+                    value: None,
+                ),
+            ],
+            diagnostic_filter_leaf: None,
+        ),
+    ],
+    entry_points: [
+        (
+            name: "ms_triangles",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_triangles"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    Literal(U32(3)),
+                ],
+                named_expressions: {},
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 0,
+                        primitive_count: 1,
+                    ),
+                    Call(
+                        function: 2,
+                        arguments: [
+                            2,
+                        ],
+                        result: None,
+                    ),
+                    Call(
+                        function: 3,
+                        arguments: [],
+                        result: None,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 1,
+                primitive_output_type: Some(3),
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_lines",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_lines"),
+                arguments: [],
+                result: None,
+                local_variables: [
+                    (
+                        name: Some("i"),
+                        ty: 4,
+                        init: Some(3),
+                    ),
+                ],
+                expressions: [
+                    Literal(U32(64)),
+                    Literal(U32(63)),
+                    Literal(U32(64)),
+                    Literal(U32(0)),
+                    LocalVariable(0),
+                    Load(
+                        pointer: 4,
+                    ),
+                    Literal(U32(63)),
+                    Binary(
+                        op: Less,
+                        left: 5,
+                        right: 6,
+                    ),
+                    Load(
+                        pointer: 4,
+                    ),
+                    Load(
+                        pointer: 4,
+                    ),
+                    Load(
+                        pointer: 4,
+                    ),
+                    Literal(U32(1)),
+                    Binary(
+                        op: Add,
+                        left: 10,
+                        right: 11,
+                    ),
+                    Compose(
+                        ty: 7,
+                        components: [
+                            9,
+                            12,
+                        ],
+                    ),
+                    Literal(U32(1)),
+                    Load(
+                        pointer: 4,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 15,
+                        right: 14,
+                    ),
+                ],
+                named_expressions: {},
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 0,
+                        primitive_count: 1,
+                    ),
+                    Call(
+                        function: 1,
+                        arguments: [
+                            2,
+                        ],
+                        result: None,
+                    ),
+                    Loop(
+                        body: [
+                            Emit((
+                                start: 5,
+                                end: 6,
+                            )),
+                            Emit((
+                                start: 7,
+                                end: 8,
+                            )),
+                            If(
+                                condition: 7,
+                                accept: [],
+                                reject: [
+                                    Break,
+                                ],
+                            ),
+                            Block([
+                                Emit((
+                                    start: 8,
+                                    end: 11,
+                                )),
+                                Emit((
+                                    start: 12,
+                                    end: 14,
+                                )),
+                                SetMeshPrimitiveIndices(
+                                    index: 8,
+                                    value: 13,
+                                ),
+                            ]),
+                        ],
+                        continuing: [
+                            Emit((
+                                start: 15,
+                                end: 17,
+                            )),
+                            Store(
+                                pointer: 4,
+                                value: 16,
+                            ),
+                        ],
+                        break_if: None,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Lines,
+                max_vertices: 64,
+                max_vertices_override: None,
+                max_primitives: 63,
+                max_primitives_override: None,
+                vertex_output_type: 1,
+                primitive_output_type: None,
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+    ],
+    diagnostic_filters: [],
+    diagnostic_filter_leaf: None,
+    doc_comments: None,
+)

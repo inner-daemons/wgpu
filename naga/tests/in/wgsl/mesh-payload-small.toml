@@ -1,0 +1,2 @@
+capabilities = "MESH_SHADER | SHADER_FLOAT16"
+targets = "IR | WGSL"

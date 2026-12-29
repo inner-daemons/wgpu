@@ -1,0 +1,2 @@
+capabilities = "MESH_SHADER | SUBGROUP"
+targets = "IR | WGSL"

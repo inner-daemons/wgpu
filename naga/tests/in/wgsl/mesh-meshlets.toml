@@ -1,0 +1,2 @@
+capabilities = "MESH_SHADER | PRIMITIVE_INDEX | MULTIVIEW"
+targets = "IR | WGSL"

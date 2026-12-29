@@ -1,0 +1,129 @@
+(
+    types: [
+        (
+            name: None,
+            inner: Vector(
+                size: Quad,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("VertexOutput"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("position"),
+                        ty: 0,
+                        binding: Some(BuiltIn(Position(
+                            invariant: false,
+                        ))),
+                        offset: 0,
+                    ),
+                ],
+                span: 16,
+            ),
+        ),
+    ],
+    special_types: (
+        ray_desc: None,
+        ray_intersection: None,
+        ray_vertex_return: None,
+        external_texture_params: None,
+        external_texture_transfer_function: None,
+        predeclared_types: {},
+    ),
+    constants: [],
+    overrides: [],
+    global_variables: [],
+    global_expressions: [],
+    functions: [],
+    entry_points: [
+        (
+            name: "ms_main",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_main"),
+                arguments: [],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    Literal(U32(300)),
+                    Literal(U32(300)),
+                    Literal(U32(300)),
+                    ZeroValue(1),
+                    Literal(U32(300)),
+                    Literal(U32(0)),
+                    Splat(
+                        size: Tri,
+                        value: 5,
+                    ),
+                    Literal(U32(0)),
+                    Literal(U32(999)),
+                    Splat(
+                        size: Tri,
+                        value: 8,
+                    ),
+                ],
+                named_expressions: {},
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 0,
+                        primitive_count: 1,
+                    ),
+                    SetMeshVertex(
+                        index: 2,
+                        value: 3,
+                    ),
+                    Emit((
+                        start: 0,
+                        end: 0,
+                    )),
+                    Emit((
+                        start: 6,
+                        end: 7,
+                    )),
+                    SetMeshPrimitiveIndices(
+                        index: 4,
+                        value: 6,
+                    ),
+                    Emit((
+                        start: 0,
+                        end: 0,
+                    )),
+                    Emit((
+                        start: 9,
+                        end: 10,
+                    )),
+                    SetMeshPrimitiveIndices(
+                        index: 7,
+                        value: 9,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 1,
+                primitive_output_type: None,
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+    ],
+    diagnostic_filters: [],
+    diagnostic_filter_leaf: None,
+    doc_comments: None,
+)

@@ -704,7 +704,7 @@ fn spv_options() -> naga::back::spv::Options<'static> {
     }
 }
 
-/// Write `module` with every backend that can fail.
+/// Write `module` with every backend but WGSL, which supports the statements.
 fn write(module: &Module, stage: ShaderStage) -> BackendResults {
     let info = validate(module).unwrap();
     #[allow(unused_mut)]
@@ -780,13 +780,6 @@ fn write(module: &Module, stage: ShaderStage) -> BackendResults {
         ));
     }
 
-    #[cfg(wgsl_out)]
-    results.push((
-        "wgsl",
-        naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::empty())
-            .map_err(|error| error.to_string()),
-    ));
-
     results
 }
 
@@ -800,10 +793,7 @@ fn backends_reject_task_and_mesh_shaders() {
         let mut module = module(stage);
         module.entry_points[0].function = Function::default();
         for (backend, result) in write(&module, stage) {
-            // Without its statement, a task shader is something WGSL can express.
-            if (backend, stage) != ("wgsl", ShaderStage::Task) {
-                assert!(result.is_err(), "{backend}: {result:?}");
-            }
+            assert!(result.is_err(), "{backend}: {result:?}");
         }
     }
 }

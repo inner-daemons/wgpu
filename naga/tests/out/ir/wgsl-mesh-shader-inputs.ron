@@ -1,0 +1,1022 @@
+(
+    types: [
+        (
+            name: None,
+            inner: Scalar((
+                kind: Uint,
+                width: 4,
+            )),
+        ),
+        (
+            name: Some("Payload"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("sum"),
+                        ty: 0,
+                        binding: None,
+                        offset: 0,
+                    ),
+                ],
+                span: 4,
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Tri,
+                scalar: (
+                    kind: Uint,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("Inputs"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("global_invocation_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(GlobalInvocationId)),
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("local_invocation_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(LocalInvocationId)),
+                        offset: 16,
+                    ),
+                    (
+                        name: Some("local_invocation_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(LocalInvocationIndex)),
+                        offset: 28,
+                    ),
+                    (
+                        name: Some("workgroup_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(WorkGroupId)),
+                        offset: 32,
+                    ),
+                    (
+                        name: Some("num_workgroups"),
+                        ty: 2,
+                        binding: Some(BuiltIn(NumWorkGroups)),
+                        offset: 48,
+                    ),
+                    (
+                        name: Some("num_subgroups"),
+                        ty: 0,
+                        binding: Some(BuiltIn(NumSubgroups)),
+                        offset: 60,
+                    ),
+                    (
+                        name: Some("subgroup_id"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupId)),
+                        offset: 64,
+                    ),
+                    (
+                        name: Some("subgroup_size"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupSize)),
+                        offset: 68,
+                    ),
+                    (
+                        name: Some("subgroup_invocation_id"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupInvocationId)),
+                        offset: 72,
+                    ),
+                ],
+                span: 80,
+            ),
+        ),
+        (
+            name: Some("TaskInputs"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("draw_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(DrawIndex)),
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("workgroup_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(WorkGroupId)),
+                        offset: 16,
+                    ),
+                ],
+                span: 32,
+            ),
+        ),
+        (
+            name: Some("MeshInputs"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("draw_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(DrawIndex)),
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("view_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(ViewIndex)),
+                        offset: 4,
+                    ),
+                ],
+                span: 8,
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Quad,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("VertexOutput"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("position"),
+                        ty: 6,
+                        binding: Some(BuiltIn(Position(
+                            invariant: false,
+                        ))),
+                        offset: 0,
+                    ),
+                ],
+                span: 16,
+            ),
+        ),
+    ],
+    special_types: (
+        ray_desc: None,
+        ray_intersection: None,
+        ray_vertex_return: None,
+        external_texture_params: None,
+        external_texture_transfer_function: None,
+        predeclared_types: {},
+    ),
+    constants: [],
+    overrides: [],
+    global_variables: [
+        (
+            name: Some("payload"),
+            space: TaskPayload,
+            binding: None,
+            ty: 1,
+            init: None,
+            memory_decorations: (""),
+        ),
+    ],
+    global_expressions: [],
+    functions: [
+        (
+            name: Some("sum"),
+            arguments: [
+                (
+                    name: Some("inputs"),
+                    ty: 3,
+                    binding: None,
+                ),
+            ],
+            result: Some((
+                ty: 0,
+                binding: None,
+            )),
+            local_variables: [],
+            expressions: [
+                FunctionArgument(0),
+                AccessIndex(
+                    base: 0,
+                    index: 0,
+                ),
+                AccessIndex(
+                    base: 1,
+                    index: 0,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 1,
+                ),
+                AccessIndex(
+                    base: 3,
+                    index: 0,
+                ),
+                Binary(
+                    op: Add,
+                    left: 2,
+                    right: 4,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 2,
+                ),
+                Binary(
+                    op: Add,
+                    left: 5,
+                    right: 6,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 3,
+                ),
+                AccessIndex(
+                    base: 8,
+                    index: 0,
+                ),
+                Binary(
+                    op: Add,
+                    left: 7,
+                    right: 9,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 4,
+                ),
+                AccessIndex(
+                    base: 11,
+                    index: 0,
+                ),
+                Binary(
+                    op: Add,
+                    left: 10,
+                    right: 12,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 5,
+                ),
+                Binary(
+                    op: Add,
+                    left: 13,
+                    right: 14,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 6,
+                ),
+                Binary(
+                    op: Add,
+                    left: 15,
+                    right: 16,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 7,
+                ),
+                Binary(
+                    op: Add,
+                    left: 17,
+                    right: 18,
+                ),
+                AccessIndex(
+                    base: 0,
+                    index: 8,
+                ),
+                Binary(
+                    op: Add,
+                    left: 19,
+                    right: 20,
+                ),
+            ],
+            named_expressions: {
+                0: "inputs",
+            },
+            body: [
+                Emit((
+                    start: 1,
+                    end: 22,
+                )),
+                Return(
+                    value: Some(21),
+                ),
+            ],
+            diagnostic_filter_leaf: None,
+        ),
+    ],
+    entry_points: [
+        (
+            name: "ts_parameters",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_parameters"),
+                arguments: [
+                    (
+                        name: Some("global_invocation_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(GlobalInvocationId)),
+                    ),
+                    (
+                        name: Some("local_invocation_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(LocalInvocationId)),
+                    ),
+                    (
+                        name: Some("local_invocation_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(LocalInvocationIndex)),
+                    ),
+                    (
+                        name: Some("workgroup_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(WorkGroupId)),
+                    ),
+                    (
+                        name: Some("num_workgroups"),
+                        ty: 2,
+                        binding: Some(BuiltIn(NumWorkGroups)),
+                    ),
+                    (
+                        name: Some("num_subgroups"),
+                        ty: 0,
+                        binding: Some(BuiltIn(NumSubgroups)),
+                    ),
+                    (
+                        name: Some("subgroup_id"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupId)),
+                    ),
+                    (
+                        name: Some("subgroup_size"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupSize)),
+                    ),
+                    (
+                        name: Some("subgroup_invocation_id"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupInvocationId)),
+                    ),
+                    (
+                        name: Some("draw_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(DrawIndex)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    FunctionArgument(1),
+                    FunctionArgument(2),
+                    FunctionArgument(3),
+                    FunctionArgument(4),
+                    FunctionArgument(5),
+                    FunctionArgument(6),
+                    FunctionArgument(7),
+                    FunctionArgument(8),
+                    FunctionArgument(9),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 10,
+                        index: 0,
+                    ),
+                    AccessIndex(
+                        base: 0,
+                        index: 0,
+                    ),
+                    AccessIndex(
+                        base: 1,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 12,
+                        right: 13,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 14,
+                        right: 2,
+                    ),
+                    AccessIndex(
+                        base: 3,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 15,
+                        right: 16,
+                    ),
+                    AccessIndex(
+                        base: 4,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 17,
+                        right: 18,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 19,
+                        right: 5,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 20,
+                        right: 6,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 21,
+                        right: 7,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 22,
+                        right: 8,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 23,
+                        right: 9,
+                    ),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {
+                    0: "global_invocation_id",
+                    1: "local_invocation_id",
+                    2: "local_invocation_index",
+                    3: "workgroup_id",
+                    4: "num_workgroups",
+                    5: "num_subgroups",
+                    6: "subgroup_id",
+                    7: "subgroup_size",
+                    8: "subgroup_invocation_id",
+                    9: "draw_index",
+                },
+                body: [
+                    Emit((
+                        start: 11,
+                        end: 25,
+                    )),
+                    Store(
+                        pointer: 11,
+                        value: 24,
+                    ),
+                    EmitMeshTasks(
+                        group_count: (25, 26, 27),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(0),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ts_structure",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_structure"),
+                arguments: [
+                    (
+                        name: Some("inputs"),
+                        ty: 3,
+                        binding: None,
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 1,
+                        index: 0,
+                    ),
+                    CallResult(0),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {
+                    0: "inputs",
+                },
+                body: [
+                    Emit((
+                        start: 2,
+                        end: 3,
+                    )),
+                    Call(
+                        function: 0,
+                        arguments: [
+                            0,
+                        ],
+                        result: Some(3),
+                    ),
+                    Store(
+                        pointer: 2,
+                        value: 3,
+                    ),
+                    EmitMeshTasks(
+                        group_count: (4, 5, 6),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(0),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ts_draw_index",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_draw_index"),
+                arguments: [
+                    (
+                        name: Some("inputs"),
+                        ty: 4,
+                        binding: None,
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 1,
+                        index: 0,
+                    ),
+                    AccessIndex(
+                        base: 0,
+                        index: 0,
+                    ),
+                    AccessIndex(
+                        base: 0,
+                        index: 1,
+                    ),
+                    AccessIndex(
+                        base: 4,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 3,
+                        right: 5,
+                    ),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {
+                    0: "inputs",
+                },
+                body: [
+                    Emit((
+                        start: 2,
+                        end: 7,
+                    )),
+                    Store(
+                        pointer: 2,
+                        value: 6,
+                    ),
+                    EmitMeshTasks(
+                        group_count: (7, 8, 9),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(0),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_parameters",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_parameters"),
+                arguments: [
+                    (
+                        name: Some("global_invocation_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(GlobalInvocationId)),
+                    ),
+                    (
+                        name: Some("local_invocation_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(LocalInvocationId)),
+                    ),
+                    (
+                        name: Some("local_invocation_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(LocalInvocationIndex)),
+                    ),
+                    (
+                        name: Some("workgroup_id"),
+                        ty: 2,
+                        binding: Some(BuiltIn(WorkGroupId)),
+                    ),
+                    (
+                        name: Some("num_workgroups"),
+                        ty: 2,
+                        binding: Some(BuiltIn(NumWorkGroups)),
+                    ),
+                    (
+                        name: Some("num_subgroups"),
+                        ty: 0,
+                        binding: Some(BuiltIn(NumSubgroups)),
+                    ),
+                    (
+                        name: Some("subgroup_id"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupId)),
+                    ),
+                    (
+                        name: Some("subgroup_size"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupSize)),
+                    ),
+                    (
+                        name: Some("subgroup_invocation_id"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupInvocationId)),
+                    ),
+                    (
+                        name: Some("draw_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(DrawIndex)),
+                    ),
+                    (
+                        name: Some("view_index"),
+                        ty: 0,
+                        binding: Some(BuiltIn(ViewIndex)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    FunctionArgument(1),
+                    FunctionArgument(2),
+                    FunctionArgument(3),
+                    FunctionArgument(4),
+                    FunctionArgument(5),
+                    FunctionArgument(6),
+                    FunctionArgument(7),
+                    FunctionArgument(8),
+                    FunctionArgument(9),
+                    FunctionArgument(10),
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    AccessIndex(
+                        base: 0,
+                        index: 0,
+                    ),
+                    AccessIndex(
+                        base: 1,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 13,
+                        right: 14,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 15,
+                        right: 2,
+                    ),
+                    AccessIndex(
+                        base: 3,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 16,
+                        right: 17,
+                    ),
+                    AccessIndex(
+                        base: 4,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 18,
+                        right: 19,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 20,
+                        right: 5,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 21,
+                        right: 6,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 22,
+                        right: 7,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 23,
+                        right: 8,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 24,
+                        right: 9,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 25,
+                        right: 10,
+                    ),
+                    Literal(U32(0)),
+                    As(
+                        expr: 26,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Splat(
+                        size: Quad,
+                        value: 28,
+                    ),
+                    Compose(
+                        ty: 7,
+                        components: [
+                            29,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "global_invocation_id",
+                    1: "local_invocation_id",
+                    2: "local_invocation_index",
+                    3: "workgroup_id",
+                    4: "num_workgroups",
+                    5: "num_subgroups",
+                    6: "subgroup_id",
+                    7: "subgroup_size",
+                    8: "subgroup_invocation_id",
+                    9: "draw_index",
+                    10: "view_index",
+                    26: "sum",
+                },
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 11,
+                        primitive_count: 12,
+                    ),
+                    Emit((
+                        start: 13,
+                        end: 27,
+                    )),
+                    Emit((
+                        start: 28,
+                        end: 31,
+                    )),
+                    SetMeshVertex(
+                        index: 27,
+                        value: 30,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 7,
+                primitive_output_type: None,
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_structure",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_structure"),
+                arguments: [
+                    (
+                        name: Some("inputs"),
+                        ty: 3,
+                        binding: None,
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    Literal(U32(0)),
+                    CallResult(0),
+                    As(
+                        expr: 4,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Splat(
+                        size: Quad,
+                        value: 5,
+                    ),
+                    Compose(
+                        ty: 7,
+                        components: [
+                            6,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "inputs",
+                },
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 1,
+                        primitive_count: 2,
+                    ),
+                    Call(
+                        function: 0,
+                        arguments: [
+                            0,
+                        ],
+                        result: Some(4),
+                    ),
+                    Emit((
+                        start: 5,
+                        end: 8,
+                    )),
+                    SetMeshVertex(
+                        index: 3,
+                        value: 7,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 7,
+                primitive_output_type: None,
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_two_structures",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (1, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_two_structures"),
+                arguments: [
+                    (
+                        name: Some("inputs"),
+                        ty: 3,
+                        binding: None,
+                    ),
+                    (
+                        name: Some("mesh_inputs"),
+                        ty: 5,
+                        binding: None,
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    FunctionArgument(1),
+                    Literal(U32(3)),
+                    Literal(U32(1)),
+                    CallResult(0),
+                    AccessIndex(
+                        base: 1,
+                        index: 0,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 4,
+                        right: 5,
+                    ),
+                    AccessIndex(
+                        base: 1,
+                        index: 1,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 6,
+                        right: 7,
+                    ),
+                    Literal(U32(0)),
+                    As(
+                        expr: 8,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Splat(
+                        size: Quad,
+                        value: 10,
+                    ),
+                    Compose(
+                        ty: 7,
+                        components: [
+                            11,
+                        ],
+                    ),
+                ],
+                named_expressions: {
+                    0: "inputs",
+                    1: "mesh_inputs",
+                    8: "sum",
+                },
+                body: [
+                    SetMeshOutputs(
+                        vertex_count: 2,
+                        primitive_count: 3,
+                    ),
+                    Call(
+                        function: 0,
+                        arguments: [
+                            0,
+                        ],
+                        result: Some(4),
+                    ),
+                    Emit((
+                        start: 5,
+                        end: 9,
+                    )),
+                    Emit((
+                        start: 10,
+                        end: 13,
+                    )),
+                    SetMeshVertex(
+                        index: 9,
+                        value: 12,
+                    ),
+                    Return(
+                        value: None,
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 3,
+                max_vertices_override: None,
+                max_primitives: 1,
+                max_primitives_override: None,
+                vertex_output_type: 7,
+                primitive_output_type: None,
+            )),
+            task_payload: None,
+            incoming_ray_payload: None,
+        ),
+    ],
+    diagnostic_filters: [],
+    diagnostic_filter_leaf: None,
+    doc_comments: None,
+)

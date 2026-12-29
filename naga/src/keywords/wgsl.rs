@@ -445,6 +445,11 @@ pub const BUILTIN_IDENTIFIERS: &[&str] = &[
     "quadSwapY",
     // not in the WGSL spec
     "debugPrintf",
+    "emitMeshTasks",
+    "setMeshOutputs",
+    "setVertex",
+    "setPrimitive",
+    "setPrimitiveIndices",
     "i64",
     "u64",
     "f64",

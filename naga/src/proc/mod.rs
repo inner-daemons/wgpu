@@ -762,6 +762,14 @@ impl crate::Module {
                         }
                     }
                 }
+                crate::TypeInner::Pointer {
+                    space: crate::AddressSpace::TaskPayload,
+                    ..
+                }
+                | crate::TypeInner::ValuePointer {
+                    space: crate::AddressSpace::TaskPayload,
+                    ..
+                } => return true,
                 _ => (),
             }
         }
@@ -790,9 +798,26 @@ impl crate::Module {
             }
         }
 
-        self.global_variables
+        if self
+            .global_variables
             .iter()
             .any(|gv| gv.1.space == crate::AddressSpace::TaskPayload)
+        {
+            return true;
+        }
+
+        self.functions.iter().any(|(_, func)| {
+            any_statement(&func.body, &mut |stmt| {
+                matches!(
+                    *stmt,
+                    crate::Statement::EmitMeshTasks { .. }
+                        | crate::Statement::SetMeshOutputs { .. }
+                        | crate::Statement::SetMeshVertex { .. }
+                        | crate::Statement::SetMeshPrimitive { .. }
+                        | crate::Statement::SetMeshPrimitiveIndices { .. }
+                )
+            })
+        })
     }
 
     /// Whether this module uses ray tracing invocation reordering: either the

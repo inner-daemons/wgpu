@@ -1,0 +1,633 @@
+(
+    types: [
+        (
+            name: None,
+            inner: Scalar((
+                kind: Uint,
+                width: 4,
+            )),
+        ),
+        (
+            name: None,
+            inner: Array(
+                base: 0,
+                size: Constant(4),
+                stride: 4,
+            ),
+        ),
+        (
+            name: Some("Payload"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("count"),
+                        ty: 0,
+                        binding: None,
+                        offset: 0,
+                    ),
+                    (
+                        name: Some("sums"),
+                        ty: 1,
+                        binding: None,
+                        offset: 4,
+                    ),
+                ],
+                span: 20,
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Quad,
+                scalar: (
+                    kind: Float,
+                    width: 4,
+                ),
+            ),
+        ),
+        (
+            name: Some("VertexOutput"),
+            inner: Struct(
+                members: [
+                    (
+                        name: Some("position"),
+                        ty: 3,
+                        binding: Some(BuiltIn(Position(
+                            invariant: false,
+                        ))),
+                        offset: 0,
+                    ),
+                ],
+                span: 16,
+            ),
+        ),
+        (
+            name: None,
+            inner: Atomic((
+                kind: Uint,
+                width: 4,
+            )),
+        ),
+        (
+            name: None,
+            inner: Array(
+                base: 3,
+                size: Constant(16),
+                stride: 16,
+            ),
+        ),
+        (
+            name: None,
+            inner: Array(
+                base: 0,
+                size: Dynamic,
+                stride: 4,
+            ),
+        ),
+        (
+            name: None,
+            inner: Vector(
+                size: Tri,
+                scalar: (
+                    kind: Uint,
+                    width: 4,
+                ),
+            ),
+        ),
+    ],
+    special_types: (
+        ray_desc: None,
+        ray_intersection: None,
+        ray_vertex_return: None,
+        external_texture_params: None,
+        external_texture_transfer_function: None,
+        predeclared_types: {},
+    ),
+    constants: [],
+    overrides: [],
+    global_variables: [
+        (
+            name: Some("payload"),
+            space: TaskPayload,
+            binding: None,
+            ty: 2,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("visible"),
+            space: WorkGroup,
+            binding: None,
+            ty: 5,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("positions"),
+            space: WorkGroup,
+            binding: None,
+            ty: 6,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("total"),
+            space: Storage(
+                access: ("LOAD | STORE"),
+            ),
+            binding: Some((
+                group: 0,
+                binding: 0,
+            )),
+            ty: 5,
+            init: None,
+            memory_decorations: (""),
+        ),
+        (
+            name: Some("values"),
+            space: Storage(
+                access: ("LOAD | STORE"),
+            ),
+            binding: Some((
+                group: 0,
+                binding: 1,
+            )),
+            ty: 7,
+            init: None,
+            memory_decorations: (""),
+        ),
+    ],
+    global_expressions: [],
+    functions: [],
+    entry_points: [
+        (
+            name: "ts_main",
+            stage: Task,
+            early_depth_test: None,
+            workgroup_size: (16, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ts_main"),
+                arguments: [
+                    (
+                        name: Some("i"),
+                        ty: 0,
+                        binding: Some(BuiltIn(LocalInvocationIndex)),
+                    ),
+                    (
+                        name: Some("subgroup_i"),
+                        ty: 0,
+                        binding: Some(BuiltIn(SubgroupInvocationId)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    FunctionArgument(1),
+                    GlobalVariable(4),
+                    Access(
+                        base: 2,
+                        index: 0,
+                    ),
+                    Load(
+                        pointer: 3,
+                    ),
+                    Literal(U32(3)),
+                    Binary(
+                        op: Greater,
+                        left: 4,
+                        right: 5,
+                    ),
+                    GlobalVariable(1),
+                    Literal(U32(1)),
+                    AtomicResult(
+                        ty: 0,
+                        comparison: false,
+                    ),
+                    SubgroupOperationResult(
+                        ty: 0,
+                    ),
+                    Literal(U32(0)),
+                    Binary(
+                        op: Equal,
+                        left: 1,
+                        right: 11,
+                    ),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 13,
+                        index: 1,
+                    ),
+                    Literal(U32(4)),
+                    Binary(
+                        op: Divide,
+                        left: 0,
+                        right: 15,
+                    ),
+                    Access(
+                        base: 14,
+                        index: 16,
+                    ),
+                    GlobalVariable(1),
+                    WorkGroupUniformLoadResult(
+                        ty: 0,
+                    ),
+                    Literal(U32(0)),
+                    Binary(
+                        op: Equal,
+                        left: 0,
+                        right: 20,
+                    ),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 22,
+                        index: 0,
+                    ),
+                    GlobalVariable(4),
+                    Access(
+                        base: 24,
+                        index: 19,
+                    ),
+                    Literal(U32(1)),
+                    Literal(U32(1)),
+                ],
+                named_expressions: {
+                    0: "i",
+                    1: "subgroup_i",
+                    10: "sum",
+                    19: "count",
+                },
+                body: [
+                    Emit((
+                        start: 3,
+                        end: 5,
+                    )),
+                    Emit((
+                        start: 6,
+                        end: 7,
+                    )),
+                    If(
+                        condition: 6,
+                        accept: [
+                            Atomic(
+                                pointer: 7,
+                                fun: Add,
+                                value: 8,
+                                result: Some(9),
+                            ),
+                        ],
+                        reject: [],
+                    ),
+                    SubgroupCollectiveOperation(
+                        op: Add,
+                        collective_op: Reduce,
+                        argument: 0,
+                        result: 10,
+                    ),
+                    Emit((
+                        start: 12,
+                        end: 13,
+                    )),
+                    If(
+                        condition: 12,
+                        accept: [
+                            Emit((
+                                start: 14,
+                                end: 15,
+                            )),
+                            Emit((
+                                start: 16,
+                                end: 18,
+                            )),
+                            Store(
+                                pointer: 17,
+                                value: 10,
+                            ),
+                        ],
+                        reject: [],
+                    ),
+                    ControlBarrier(("STORAGE")),
+                    ControlBarrier(("WORK_GROUP")),
+                    WorkGroupUniformLoad(
+                        pointer: 18,
+                        result: 19,
+                    ),
+                    Emit((
+                        start: 21,
+                        end: 22,
+                    )),
+                    If(
+                        condition: 21,
+                        accept: [
+                            Emit((
+                                start: 23,
+                                end: 24,
+                            )),
+                            Store(
+                                pointer: 23,
+                                value: 19,
+                            ),
+                            Emit((
+                                start: 25,
+                                end: 26,
+                            )),
+                            Store(
+                                pointer: 25,
+                                value: 10,
+                            ),
+                        ],
+                        reject: [],
+                    ),
+                    EmitMeshTasks(
+                        group_count: (19, 26, 27),
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: None,
+            task_payload: Some(0),
+            incoming_ray_payload: None,
+        ),
+        (
+            name: "ms_main",
+            stage: Mesh,
+            early_depth_test: None,
+            workgroup_size: (16, 1, 1),
+            workgroup_size_overrides: None,
+            function: (
+                name: Some("ms_main"),
+                arguments: [
+                    (
+                        name: Some("i"),
+                        ty: 0,
+                        binding: Some(BuiltIn(LocalInvocationIndex)),
+                    ),
+                ],
+                result: None,
+                local_variables: [],
+                expressions: [
+                    FunctionArgument(0),
+                    GlobalVariable(2),
+                    Access(
+                        base: 1,
+                        index: 0,
+                    ),
+                    As(
+                        expr: 0,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 4,
+                        index: 1,
+                    ),
+                    Literal(U32(4)),
+                    Binary(
+                        op: Divide,
+                        left: 0,
+                        right: 6,
+                    ),
+                    Access(
+                        base: 5,
+                        index: 7,
+                    ),
+                    Load(
+                        pointer: 8,
+                    ),
+                    As(
+                        expr: 9,
+                        target: (
+                            kind: Float,
+                            width: 4,
+                        ),
+                    ),
+                    Literal(F32(0.0)),
+                    Literal(F32(1.0)),
+                    Compose(
+                        ty: 3,
+                        components: [
+                            3,
+                            10,
+                            11,
+                            12,
+                        ],
+                    ),
+                    SubgroupOperationResult(
+                        ty: 0,
+                    ),
+                    GlobalVariable(3),
+                    AtomicResult(
+                        ty: 0,
+                        comparison: false,
+                    ),
+                    Literal(U32(16)),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 18,
+                        index: 0,
+                    ),
+                    Load(
+                        pointer: 19,
+                    ),
+                    GlobalVariable(2),
+                    Access(
+                        base: 21,
+                        index: 0,
+                    ),
+                    Load(
+                        pointer: 22,
+                    ),
+                    GlobalVariable(2),
+                    Literal(U32(1)),
+                    Binary(
+                        op: Add,
+                        left: 0,
+                        right: 25,
+                    ),
+                    Literal(U32(16)),
+                    Binary(
+                        op: Modulo,
+                        left: 26,
+                        right: 27,
+                    ),
+                    Access(
+                        base: 24,
+                        index: 28,
+                    ),
+                    Load(
+                        pointer: 29,
+                    ),
+                    Binary(
+                        op: Add,
+                        left: 23,
+                        right: 30,
+                    ),
+                    Compose(
+                        ty: 4,
+                        components: [
+                            31,
+                        ],
+                    ),
+                    GlobalVariable(0),
+                    AccessIndex(
+                        base: 33,
+                        index: 0,
+                    ),
+                    Load(
+                        pointer: 34,
+                    ),
+                    Binary(
+                        op: Less,
+                        left: 0,
+                        right: 35,
+                    ),
+                    Literal(U32(1)),
+                    Binary(
+                        op: Add,
+                        left: 0,
+                        right: 37,
+                    ),
+                    Literal(U32(16)),
+                    Binary(
+                        op: Modulo,
+                        left: 16,
+                        right: 39,
+                    ),
+                    Compose(
+                        ty: 8,
+                        components: [
+                            0,
+                            38,
+                            40,
+                        ],
+                    ),
+                    GlobalVariable(4),
+                    Access(
+                        base: 42,
+                        index: 0,
+                    ),
+                ],
+                named_expressions: {
+                    0: "i",
+                    14: "largest",
+                    16: "old",
+                },
+                body: [
+                    Emit((
+                        start: 2,
+                        end: 4,
+                    )),
+                    Emit((
+                        start: 5,
+                        end: 6,
+                    )),
+                    Emit((
+                        start: 7,
+                        end: 11,
+                    )),
+                    Emit((
+                        start: 13,
+                        end: 14,
+                    )),
+                    Store(
+                        pointer: 2,
+                        value: 13,
+                    ),
+                    SubgroupCollectiveOperation(
+                        op: Max,
+                        collective_op: Reduce,
+                        argument: 0,
+                        result: 14,
+                    ),
+                    Atomic(
+                        pointer: 15,
+                        fun: Max,
+                        value: 14,
+                        result: Some(16),
+                    ),
+                    ControlBarrier(("WORK_GROUP")),
+                    Emit((
+                        start: 19,
+                        end: 21,
+                    )),
+                    SetMeshOutputs(
+                        vertex_count: 17,
+                        primitive_count: 20,
+                    ),
+                    Emit((
+                        start: 22,
+                        end: 24,
+                    )),
+                    Emit((
+                        start: 26,
+                        end: 27,
+                    )),
+                    Emit((
+                        start: 28,
+                        end: 33,
+                    )),
+                    SetMeshVertex(
+                        index: 0,
+                        value: 32,
+                    ),
+                    Emit((
+                        start: 34,
+                        end: 37,
+                    )),
+                    If(
+                        condition: 36,
+                        accept: [
+                            Emit((
+                                start: 38,
+                                end: 39,
+                            )),
+                            Emit((
+                                start: 40,
+                                end: 42,
+                            )),
+                            SetMeshPrimitiveIndices(
+                                index: 0,
+                                value: 41,
+                            ),
+                            Emit((
+                                start: 43,
+                                end: 44,
+                            )),
+                            Store(
+                                pointer: 43,
+                                value: 14,
+                            ),
+                            Return(
+                                value: None,
+                            ),
+                        ],
+                        reject: [
+                            Return(
+                                value: None,
+                            ),
+                        ],
+                    ),
+                ],
+                diagnostic_filter_leaf: None,
+            ),
+            mesh_info: Some((
+                topology: Triangles,
+                max_vertices: 16,
+                max_vertices_override: None,
+                max_primitives: 8,
+                max_primitives_override: None,
+                vertex_output_type: 4,
+                primitive_output_type: None,
+            )),
+            task_payload: Some(0),
+            incoming_ray_payload: None,
+        ),
+    ],
+    diagnostic_filters: [],
+    diagnostic_filter_leaf: None,
+    doc_comments: None,
+)

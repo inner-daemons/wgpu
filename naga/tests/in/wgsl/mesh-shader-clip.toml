@@ -1,0 +1,2 @@
+capabilities = "MESH_SHADER | CLIP_DISTANCES"
+targets = "IR | WGSL"

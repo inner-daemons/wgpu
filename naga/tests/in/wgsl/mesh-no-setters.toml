@@ -1,0 +1,5 @@
+capabilities = "MESH_SHADER"
+targets = "IR | WGSL"
+
+[mesh_output]
+zero_init = false

@@ -1,0 +1,5 @@
+capabilities = "MESH_SHADER"
+targets = "IR | WGSL"
+
+[pipeline_constants]
+max_triangles = 100
