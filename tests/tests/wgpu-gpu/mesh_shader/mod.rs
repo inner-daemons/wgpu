@@ -369,7 +369,7 @@ async fn mesh_index_before_barrier(ctx: TestingContext) {
         primitive: Default::default(),
         depth_stencil: None,
         multisample: Default::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     });
 
@@ -656,7 +656,7 @@ pub static MESH_TASK_PAYLOAD_POINTER_PARAMETERS: GpuTestConfiguration =
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
