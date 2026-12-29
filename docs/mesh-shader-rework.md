@@ -502,7 +502,7 @@ a device can be requested with a higher value if the adapter supports it.
 | Task workgroup memory, including payload                    | 32752 bytes                     | Adjustable                                                                   |
 | Mesh workgroup memory, including payload                    | 28656 bytes                     | Adjustable                                                                   |
 | Output locations                                            | 8                               | Adjustable, up to 31, see section 5.2                                        |
-| Views in a mesh pipeline                                    | 0, which means no multiview     | Adjustable: 4 on D3D12, 2 on Metal, 4 to 8 on Vulkan drivers that support it |
+| Views in a mesh pipeline                                    | 0, which means no multiview     | Adjustable: 4 on D3D12, 8 on Metal, 4 to 8 on Vulkan drivers that support it |
 
 In wgpu, `Limits::default()` keeps 0 for all adjustable mesh limits, like other native limits. The values in the "Default" column come from
 `Limits::using_recommended_minimum_mesh_shader_values`, which has to be updated to them.

@@ -35,7 +35,7 @@ the step.
 | 7: HLSL                          | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 8: MSL                           | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 8b: early benchmark              | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
-| 9: limits and features           | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
+| 9: limits and features           | Done        |           | The constants and the baseline, below which an adapter offers no mesh shaders. New limits for workgroup memory and output locations, which Vulkan computes from its exact formula. `AdapterInfo` has the preferences. Metal needs Apple9. The Vulkan properties are in spec 5.3                       | Clippy, 690 tests of naga, wgpu-types, wgpu-hal and wgpu-naga-bridge (with all of H) and 237 of wgpu-core and wgpu-validation (with C28 and C29) pass. D3D12 is only checked with clippy, so its part of H04 hasn't run. `wgpu-info` shows the expected limits on an M3 and lavapipe |
 | 10: wgpu-core validation         | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 11: GPU tests, example, docs     | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 12: indirect draws               | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
@@ -1673,7 +1673,7 @@ Kept or new:
 | `max_task_workgroup_storage_size`, new | 32752    | `min(maxTaskSharedMemorySize, maxTaskPayloadAndSharedMemorySize)`                      | 32752                          | 32752                                          |
 | `max_mesh_workgroup_storage_size`, new | 28656    | `min(maxMeshSharedMemorySize, maxMeshPayloadAndSharedMemorySize)`                      | 28656                          | 28672                                          |
 | `max_mesh_output_locations`, new       | 8        | The formula below. Needs `maxMeshOutputComponents` >= 124                             | 31                             | 8, until it is known                           |
-| `max_mesh_multiview_view_count`        | 0        | `maxMeshMultiviewViewCount` with `multiviewMeshShader`, else 0. At most 32             | 4 with view instancing, else 0 | The vertex amplification count, 2, from #10804 |
+| `max_mesh_multiview_view_count`        | 0        | `maxMeshMultiviewViewCount` with `multiviewMeshShader`, else 0. At most 32             | 4 with view instancing, else 0 | The vertex amplification count, 8 on an M3     |
 
 `max_mesh_output_locations` on Vulkan is computed instead of read from a table (Q8). `gV` is the granularity for vertices and `gP` the one for primitives:
 
@@ -1724,6 +1724,14 @@ The subtraction must saturate, because of the drivers that report zeros.
 
 D3D12's values leave room for the hidden grid (section 1.5). Metal's 16352 already leaves out the 16 bytes that `threadgroups_per_grid` costs and the
 16 of Xcode's mesh viewer, so it stays. On Vulkan, the view count is only passed on with the feature.
+
+**Decided**: Metal reports the number of views that the device supports, 8 on an M3. This is **not tested with mesh shaders yet**. Apple's
+[feature set tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) ("Maximum vertex count for vertex amplification") say 8 from Apple7, and an M3 answers
+`supportsVertexAmplificationCount(8)` with yes. Against it is only the comment of `setVertexAmplificationCount` in `MTLRenderCommandEncoder.h`, "The maximum value is currently 2", which looks
+outdated. An earlier version of this plan said 2 because of it. Step 8 tests 3 and 8 views (V23). If that fails on the M3, the limit for mesh pipelines becomes `min(probed, 2)`.
+
+Where the values of D3D12 and Metal come from: D3D12's are in the DirectX [mesh shader specification](https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html), minus the 16 bytes. Metal's grid totals and payload are in the
+[feature set tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf). Its 28672 bytes of mesh workgroup memory were measured on an M3 (spec 5), and its 8 locations are a safe guess.
 
 The defaults stay 0 for devices without mesh shaders, as for other native limits. `using_recommended_minimum_mesh_shader_values`
 is updated to the baseline.
@@ -2000,7 +2008,7 @@ decides there whether unread outputs can stay (section 1.12). Also test that a f
 with mesh statements and `PassOptions::compact` is off.
 
 **Step 8: MSL.** Section 8.3. _Done when_ the MSL output of all of S compiles, B except B01 passes on an M3, and the open questions of
-section 1.16 are answered there as far as possible (O09, O11, G05, L03, L13 and V19 help). The test with the unused helper from step 7 passes for MSL too.
+section 1.16 are answered there as far as possible (O09, O11, G05, L03, L13 and V19 help). V23 runs mesh pipelines with 3 and 8 views, with and without a task shader. If it fails on the M3, Metal's view limit for mesh pipelines becomes `min(probed, 2)` (section 9.1). The test with the unused helper from step 7 passes for MSL too.
 
 **Step 8b: early benchmark.** A small part of step 13, so that a problem shows early: P01 with 64/124 and workgroup sizes 64 and 128 on an M3, against trunk, and
 the same with each of the two flags off (P03 and P04, without the temporary builds). If the checks or the zeroing cost more than a few percent of the GPU time,
@@ -2019,7 +2027,7 @@ mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgp
 scalars as one location, but [Vulkan](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-iointerfaces-locations) says that they consume two. Count two, both
 for collisions between `V` and `P` and for the limit. Reject user-defined locations of 31 (`MAX_MESH_OUTPUT_LOCATIONS`) or higher in the outputs of a mesh shader (section 9.1). _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
 
-**Step 11: GPU tests, example, documentation.** Port `tests/tests/wgpu-gpu/mesh_shader`, the example, and
+**Step 11: GPU tests, example, documentation.** Update `metal-mesh-workgroup-count.md`, which names a limit that step 9 removed. Port `tests/tests/wgpu-gpu/mesh_shader`, the example, and
 `wgpu/src/documentation/extensions/mesh_shading.rs`, and add changelog fragments. `view_index` no longer works in task shaders, so change
 #10804's `wgpu/src/documentation/extensions/multiview.rs` and the comment of `Features::MULTIVIEW`, which says "vertex, fragment, task and mesh shaders". The first should also
 name the rules of spec 3.6. Port `PRIMITIVE_INDEX_MESH_NOT_FRAGMENT` (`tests/tests/wgpu-gpu/primitive_index.rs`) to expect success (B14). Check the changelog fragments
@@ -2027,7 +2035,7 @@ name the rules of spec 3.6. Port `PRIMITIVE_INDEX_MESH_NOT_FRAGMENT` (`tests/tes
 operations are now an error in every stage but fragment and compute, including vertex and ray tracing (section 1.13).
 _Done when_ B (now with B01), L, O, X and R pass with priority M, and G without its indirect draws, on lavapipe and WARP in CI and on an Apple9 or newer Mac by hand.
 
-V15 to V19 need multiview, so they run on WARP, on a Mac and on a real Vulkan device. lavapipe doesn't support it.
+V15 to V19 and V23 need multiview, so they run on WARP, on a Mac and on a real Vulkan device. lavapipe doesn't support it.
 
 **Step 12: indirect draws with the new shaders.** What is left of section 9.4: port the tests of the handed-over work to the new syntax, including I18 and I20, and check that the
 validation uses the new limits. If a branch of the wgpu manager isn't ready, wait for it. Don't write a second version. Handed over so far are the local branches
