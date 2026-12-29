@@ -176,8 +176,8 @@ only value on D3D12.
 
 #11056 already solved this for overrides: `pipeline_constants::revalidate` removes the flag.
 
-Step 1 removed the flag in both places, with a test. Tell the owners of the two PRs, since
-whichever lands second needs the change. This is a wgpu decision, not a spec one.
+Step 1 removed the flag in both places, with a test. Whichever of the two PRs lands second needs the same change. The wgpu
+manager chat, which looks after both, has been told. This is a wgpu decision, not a spec one.
 
 ### 1.9 Copies of the payload in HLSL
 
