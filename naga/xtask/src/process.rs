@@ -1,9 +1,10 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt::{self, Display},
+    io::Write,
     iter::once,
     ops::{Deref, DerefMut},
-    process::Command,
+    process::{Command, Output, Stdio},
 };
 
 use anyhow::{ensure, Context};
@@ -46,6 +47,30 @@ impl EasyCommand {
             String::from_utf8_lossy(&output.stderr),
         );
         Ok(())
+    }
+
+    pub fn output_with_stdin(&mut self, stdin: &[u8]) -> anyhow::Result<Output> {
+        log::debug!("running {:?}", self.inner);
+        let mut child = self
+            .inner
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("failed to run {self}"))?;
+        let mut child_stdin = child.stdin.take().unwrap();
+        // Write from another thread, so that neither side can block on a full pipe.
+        let (written, output) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || child_stdin.write_all(stdin));
+            let output = child.wait_with_output();
+            (writer.join().unwrap(), output)
+        });
+        let output = output.with_context(|| format!("failed to wait for {self}"))?;
+        // A process that fails early may not read all of its input.
+        if output.status.success() {
+            written.with_context(|| format!("failed to write to {self}"))?;
+        }
+        Ok(output)
     }
 }
 

@@ -1,5 +1,6 @@
 use std::{
-    io::{BufRead, BufReader, Write},
+    collections::{BTreeMap, BTreeSet},
+    io::{BufRead, BufReader},
     path::Path,
     process::Stdio,
 };
@@ -232,78 +233,114 @@ fn validate_spirv(path: &Path, spirv_as: &str, spirv_val: &str) -> anyhow::Resul
     // its assembler only accepts numeric instruction operands for such sets. (Its own
     // `spirv-dis` emits the numeric form for the same reason.) So we replace the name
     // with its instruction number, `1`, which is the only instruction in that set.
-    let mut spirv_as_cmd = EasyCommand::new(spirv_as, |cmd| {
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .arg("--target-env")
-            .arg(format!("spv{version}"))
-            .args(["-o", "-", "-"])
-    });
-    let mut spirv_as_process = spirv_as_cmd
-        .spawn()
-        .with_context(|| format!("Failed to run {spirv_as_cmd}"))?;
-    {
-        let mut file = BufReader::new(open_file(path)?);
-        let spirv_as_stdin = spirv_as_process.stdin.as_mut().unwrap();
-        let mut line = String::new();
-        loop {
-            let bytes_read = file
-                .read_line(&mut line)
-                .with_context(|| format!("failed to read {path:?}"))?;
-            if bytes_read == 0 {
-                break;
-            }
-
+    let source = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {path:?}"))?
+        .lines()
+        .map(|line| {
             if line.contains(" OpExtInst ") {
-                let normalized_line = line.replace(" DebugPrintf ", " 1 ");
-                spirv_as_stdin.write_all(normalized_line.as_bytes())?;
+                line.replace(" DebugPrintf ", " 1 ") + "\n"
             } else {
-                spirv_as_stdin.write_all(line.as_bytes())?;
+                line.to_owned() + "\n"
             }
+        })
+        .collect::<String>();
 
-            line.clear();
+    let assemble = |source: &str| -> anyhow::Result<Vec<u8>> {
+        let mut spirv_as_cmd = EasyCommand::new(spirv_as, |cmd| {
+            cmd.arg("--target-env")
+                .arg(format!("spv{version}"))
+                .args(["-o", "-", "-"])
+        });
+        let assembled_spirv = spirv_as_cmd.output_with_stdin(source.as_bytes())?;
+        if !assembled_spirv.status.success() {
+            bail!(
+                "Failed to assemble {path:?} with {spirv_as_cmd}:\n{}",
+                String::from_utf8_lossy(&assembled_spirv.stderr)
+            );
         }
-    }
-    let assembled_spirv = spirv_as_process
-        .wait_with_output()
-        .with_context(|| format!("Failed to wait for {spirv_as_cmd}"))?;
-
-    if !assembled_spirv.status.success() {
-        bail!(
-            "Failed to assemble {path:?} with {spirv_as_cmd}:\n{}",
-            String::from_utf8_lossy(&assembled_spirv.stderr)
-        );
-    }
-
-    let error_message = || {
+        Ok(assembled_spirv.stdout)
+    };
+    // Returns the messages of `spirv-val` if the module is invalid.
+    let validate = |spirv: &[u8], args: &[&str]| -> anyhow::Result<Option<String>> {
+        let output = EasyCommand::simple(spirv_val, args).output_with_stdin(spirv)?;
+        Ok((!output.status.success()).then(|| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        }))
+    };
+    let error_message = |args: &[&str], messages: &str| {
         format!(
-            "Failed to validate {path:?}.
+            "Failed to validate {path:?} with {}.
 Note: Labels and line numbers will not match the input file.
       Use this command to view the corresponding spvasm:
-      '{spirv_as} --target-env spv{version} {} -o - | spirv-dis'\n",
+      '{spirv_as} --target-env spv{version} {} -o - | spirv-dis'\n{messages}",
+            EasyCommand::simple(spirv_val, args),
             path.display(),
         )
     };
-    let mut spirv_val_command = EasyCommand::new(spirv_val, |cmd| cmd.stdin(Stdio::piped()));
-    let mut spirv_val_process = spirv_val_command
-        .spawn()
-        .with_context(|| format!("Failed to run {spirv_val_command}"))?;
 
-    spirv_val_process
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(&assembled_spirv.stdout)?;
+    let assembled_spirv = assemble(&source)?;
+    if let Some(messages) = validate(&assembled_spirv, &[])? {
+        bail!("{}", error_message(&[], &messages));
+    }
 
-    let spirv_val_output = spirv_val_process
-        .wait()
-        .with_context(|| format!("Failed to wait for {spirv_val_command}"))?;
-
-    if !spirv_val_output.success() {
-        bail!("{}", error_message());
+    if source.contains("OpCapability MeshShadingEXT") {
+        let args = ["--target-env", "vulkan1.3"];
+        let mut messages = validate(&assembled_spirv, &args)?;
+        // Naga puts explicit layouts on the types of workgroup variables, see
+        // <https://github.com/gfx-rs/wgpu/issues/7696>. `spirv-val` stops at the first
+        // error, so look for others in a copy without these layouts.
+        if messages
+            .as_ref()
+            .is_some_and(|messages| messages.contains("[VUID-StandaloneSpirv-None-10684]"))
+        {
+            messages = validate(&assemble(&strip_workgroup_layouts(&source))?, &args)?;
+        }
+        if let Some(messages) = messages {
+            bail!("{}", error_message(&args, &messages));
+        }
     }
 
     Ok(())
+}
+
+/// Removes the `Offset`, `ArrayStride` and `MatrixStride` decorations from all types
+/// that are used in the `Workgroup` storage class.
+fn strip_workgroup_layouts(source: &str) -> String {
+    let mut operands = BTreeMap::new();
+    let mut pending = vec![];
+    for line in source.lines() {
+        match *line.split_whitespace().collect::<Vec<_>>() {
+            [_, "=", "OpTypePointer", "Workgroup", pointee] => pending.push(pointee),
+            [id, "=", "OpTypeStruct", ref members @ ..] => {
+                operands.insert(id, members.to_vec());
+            }
+            [id, "=", "OpTypeArray" | "OpTypeRuntimeArray", element, ..] => {
+                operands.insert(id, vec![element]);
+            }
+            _ => {}
+        }
+    }
+
+    let mut types = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if types.insert(id) {
+            pending.extend(operands.get(id).into_iter().flatten());
+        }
+    }
+
+    source
+        .lines()
+        .filter(|line| match *line.split_whitespace().collect::<Vec<_>>() {
+            ["OpMemberDecorate", id, _, "Offset" | "MatrixStride", _]
+            | ["OpDecorate", id, "ArrayStride", _] => !types.contains(id),
+            _ => true,
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect()
 }
 
 fn validate_metal(path: &Path, xcrun: &str) -> anyhow::Result<()> {
@@ -400,19 +437,20 @@ fn validate_hlsl_with_dxc(
     let major: u8 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let minor: u8 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
 
-    let mut args = vec![
-        "-Wno-parentheses-equality",
-        "-Zi",
-        "-Qembed_debug",
-        "-Od",
-        "-HV",
-        "2018",
-    ];
+    let mut args = vec!["-Wno-parentheses-equality", "-HV", "2018"];
     // -enable-16bit-types requires SM 6.2+
     if major > 6 || (major == 6 && minor >= 2) {
         args.push("-enable-16bit-types");
     }
-    validate_hlsl(file, dxc, config_item, &args)
+
+    let is_mesh_or_task = ["as_", "ms_"]
+        .iter()
+        .any(|stage| config_item.target_profile.starts_with(stage));
+    if is_mesh_or_task {
+        validate_hlsl(file, dxc, &config_item, &[&args[..], &["-O3"]].concat())?;
+    }
+    args.extend(["-Zi", "-Qembed_debug", "-Od"]);
+    validate_hlsl(file, dxc, &config_item, &args)
 }
 
 fn validate_hlsl_with_fxc(
@@ -439,7 +477,7 @@ fn validate_hlsl_with_fxc(
     if shader_model_major_version < 6 {
         // Reference:
         // <https://learn.microsoft.com/en-us/windows/win32/direct3dtools/dx-graphics-tools-fxc-syntax>.
-        validate_hlsl(file, fxc, config_item, &["-Zi", "-Od"])
+        validate_hlsl(file, fxc, &config_item, &["-Zi", "-Od"])
     } else {
         log::debug!(
             "skipping config. item {config_item:?} because the \
@@ -452,7 +490,7 @@ fn validate_hlsl_with_fxc(
 fn validate_hlsl(
     file: &Path,
     bin: &str,
-    config_item: hlsl_snapshots::ConfigItem,
+    config_item: &hlsl_snapshots::ConfigItem,
     params: &[&str],
 ) -> anyhow::Result<()> {
     let hlsl_snapshots::ConfigItem {
@@ -462,9 +500,9 @@ fn validate_hlsl(
     EasyCommand::new(bin, |cmd| {
         cmd.arg(file)
             .arg("-T")
-            .arg(&target_profile)
+            .arg(target_profile)
             .arg("-E")
-            .arg(&entry_point)
+            .arg(entry_point)
             .args(params)
             .stdout(Stdio::null())
     })
