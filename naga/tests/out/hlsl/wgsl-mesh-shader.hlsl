@@ -14,11 +14,11 @@ struct VertexOutput {
 struct PrimitiveOutput {
     uint3 indices_;
     bool cull : SV_CullPrimitive;
-    float4 colorMask : LOC1 : primitive;
+    nointerpolation float4 colorMask : LOC1;
 };
 
 struct PrimitiveInput {
-    float4 colorMask : LOC1 : primitive;
+    nointerpolation float4 colorMask : LOC1;
 };
 
 struct MeshOutput {
@@ -38,7 +38,7 @@ struct MeshVertexOutput_ms_main {
 };
 
 struct MeshPrimitiveOutput_ms_main {
-    float4 colorMask : LOC1 : primitive;
+    nointerpolation float4 colorMask : LOC1;
     bool cull : SV_CullPrimitive;
 };
 
@@ -48,7 +48,7 @@ struct MeshVertexOutput_ms_no_ts {
 };
 
 struct MeshPrimitiveOutput_ms_no_ts {
-    float4 colorMask_1 : LOC1 : primitive;
+    nointerpolation float4 colorMask_1 : LOC1;
     bool cull_1 : SV_CullPrimitive;
 };
 
@@ -58,13 +58,13 @@ struct MeshVertexOutput_ms_divergent {
 };
 
 struct MeshPrimitiveOutput_ms_divergent {
-    float4 colorMask_2 : LOC1 : primitive;
+    nointerpolation float4 colorMask_2 : LOC1;
     bool cull_2 : SV_CullPrimitive;
 };
 
 struct FragmentInput_fs_main {
     float4 color_3 : LOC0;
-    float4 colorMask_3 : LOC1 : primitive;
+    nointerpolation float4 colorMask_3 : LOC1;
     float4 position_3 : SV_Position;
 };
 

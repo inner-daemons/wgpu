@@ -1,0 +1,5 @@
+capabilities = "MESH_SHADER"
+targets = "HLSL"
+
+[hlsl]
+shader_model = "V6_5"

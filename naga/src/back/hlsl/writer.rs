@@ -620,6 +620,13 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             crate::Binding::BuiltIn(crate::BuiltIn::Barycentric { perspective: false }) => {
                 write!(self.out, "noperspective ")?;
             }
+            // Per-primitive values cannot be interpolated.
+            crate::Binding::Location {
+                per_primitive: true,
+                ..
+            } => {
+                write!(self.out, "nointerpolation ")?;
+            }
             crate::Binding::Location {
                 interpolation,
                 sampling,
@@ -681,7 +688,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         binding: &Option<crate::Binding>,
         stage: Option<(ShaderStage, Io)>,
     ) -> BackendResult {
-        let is_per_primitive = match *binding {
+        match *binding {
             Some(crate::Binding::BuiltIn(builtin)) if !is_subgroup_builtin_binding(binding) => {
                 if builtin == crate::BuiltIn::ViewIndex
                     && self.options.shader_model < ShaderModel::V6_1
@@ -704,32 +711,20 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     };
                     write!(self.out, " : {builtin_str}")?;
                 }
-                false
             }
             Some(crate::Binding::Location {
-                blend_src: Some(1),
-                per_primitive,
-                ..
+                blend_src: Some(1), ..
             }) => {
                 write!(self.out, " : SV_Target1")?;
-                per_primitive
             }
-            Some(crate::Binding::Location {
-                location,
-                per_primitive,
-                ..
-            }) => {
+            Some(crate::Binding::Location { location, .. }) => {
                 if stage == Some((ShaderStage::Fragment, Io::Output)) {
                     write!(self.out, " : SV_Target{location}")?;
                 } else {
                     write!(self.out, " : {LOCATION_SEMANTIC}{location}")?;
                 }
-                per_primitive
             }
-            _ => false,
-        };
-        if is_per_primitive {
-            write!(self.out, " : primitive")?;
+            _ => {}
         }
 
         Ok(())
