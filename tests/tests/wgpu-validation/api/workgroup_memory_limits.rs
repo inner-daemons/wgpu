@@ -5,11 +5,24 @@ use wgpu_test::{fail, valid};
 
 const LIMIT: u32 = 256;
 
+const STRUCTS: &str = "
+    struct S { a: bool, b: bool, c: u32 }
+    struct I { a: bool }
+    struct O { i: I, j: I, k: I, l: I }
+    struct V { b: bool, a: vec3<bool> }
+    struct P { a: array<bool, 4>, @size(16) b: u32, c: u32 }
+    struct Q { a: array<bool, 5>, @align(16) b: u32 }
+";
+
 /// Creates a compute pipeline using a `var<workgroup>` of type `ty`.
 fn workgroup_variable(ty: &str, fits: bool) {
+    workgroup_variable_with_limit(ty, LIMIT, fits);
+}
+
+fn workgroup_variable_with_limit(ty: &str, limit: u32, fits: bool) {
     let (device, _queue) = Device::noop(&DeviceDescriptor {
         required_limits: Limits {
-            max_compute_workgroup_storage_size: LIMIT,
+            max_compute_workgroup_storage_size: limit,
             ..Default::default()
         },
         ..Default::default()
@@ -17,7 +30,7 @@ fn workgroup_variable(ty: &str, fits: bool) {
 
     let source = format!(
         "
-        struct S {{ a: bool, b: bool, c: u32 }}
+        {STRUCTS}
 
         var<workgroup> w: {ty};
 
@@ -67,13 +80,38 @@ fn workgroup_bool_vector_array() {
 
 #[test]
 fn workgroup_struct_with_bools_array() {
-    // `S` is 12 bytes, and the total is rounded up to 16.
+    // `S` is 12 bytes, and the total is rounded up to a multiple of 16.
     workgroup_variable("array<S, 21>", true);
     workgroup_variable("array<S, 22>", false);
 }
 
-/// Creates a mesh pipeline with a task payload of type `array<bool, len>`.
-fn task_payload_bool_array(len: u32, fits: bool) {
+#[test]
+fn workgroup_nested_struct_with_bools_array() {
+    workgroup_variable("array<O, 16>", true);
+    workgroup_variable("array<O, 17>", false);
+}
+
+#[test]
+fn workgroup_struct_with_bool_vector_array() {
+    workgroup_variable("array<V, 8>", true);
+    workgroup_variable("array<V, 9>", false);
+}
+
+/// Structs with `bool` and `@size` or `@align` count as 4 times naga's size,
+/// which is 96 bytes for `P` and 128 for `Q`.
+#[test]
+fn workgroup_struct_with_bools_and_explicit_layout_array() {
+    workgroup_variable_with_limit("array<P, 2>", 192, true);
+    workgroup_variable_with_limit("array<P, 3>", 192, false);
+    workgroup_variable("array<P, 8>", false);
+    workgroup_variable("array<Q, 2>", true);
+    workgroup_variable("array<Q, 3>", false);
+    workgroup_variable("array<Q, 6>", false);
+}
+
+/// Creates a mesh pipeline whose task and mesh stages declare payloads of the
+/// given types.
+fn task_payload(task_ty: &str, mesh_ty: &str, expected_error: Option<&str>) {
     let (device, _queue) = Device::noop(&DeviceDescriptor {
         required_features: Features::EXPERIMENTAL_MESH_SHADER,
         required_limits: Limits {
@@ -89,11 +127,12 @@ fn task_payload_bool_array(len: u32, fits: bool) {
         "
         enable wgpu_mesh_shader;
 
-        var<task_payload> payload: array<bool, {len}>;
+        var<task_payload> task_data: {task_ty};
+        var<task_payload> mesh_data: {mesh_ty};
 
-        @task @payload(payload) @workgroup_size(1)
+        @task @payload(task_data) @workgroup_size(1)
         fn ts_main() -> @builtin(mesh_task_size) vec3<u32> {{
-            payload[0] = true;
+            _ = &task_data;
             return vec3(1);
         }}
 
@@ -112,9 +151,10 @@ fn task_payload_bool_array(len: u32, fits: bool) {
 
         var<workgroup> mesh_output: MeshOutput;
 
-        @mesh(mesh_output) @payload(payload) @workgroup_size(1)
+        @mesh(mesh_output) @payload(mesh_data) @workgroup_size(1)
         fn ms_main() {{
-            mesh_output.vertex_count = u32(payload[0]);
+            _ = &mesh_data;
+            mesh_output.vertex_count = 0;
         }}
         "
     );
@@ -151,15 +191,30 @@ fn task_payload_bool_array(len: u32, fits: bool) {
         })
     };
 
-    if fits {
-        valid(&device, create);
-    } else {
-        fail(&device, create, Some("max_task_payload_size"));
+    match expected_error {
+        Some(msg) => {
+            fail(&device, create, Some(msg));
+        }
+        None => {
+            valid(&device, create);
+        }
     }
 }
 
 #[test]
 fn task_payload_bool_array_limit() {
-    task_payload_bool_array(64, true);
-    task_payload_bool_array(65, false);
+    task_payload("array<bool, 64>", "array<bool, 64>", None);
+    task_payload(
+        "array<bool, 65>",
+        "array<bool, 65>",
+        Some("max_task_payload_size"),
+    );
+}
+
+#[test]
+fn task_payload_sizes_must_match() {
+    // Equal in WGSL only, then equal in naga only.
+    for mesh_ty in ["vec4<u32>", "u32"] {
+        task_payload("array<bool, 4>", mesh_ty, Some("doesn't match"));
+    }
 }
