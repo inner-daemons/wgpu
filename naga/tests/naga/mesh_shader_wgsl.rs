@@ -279,7 +279,13 @@ fn mesh_attributes() {
             "main",
         );
     }
-    for attribute in ["@vertices(4, V)", "@primitives(2, P)", "@workgroup_size(4)"] {
+    for attribute in [
+        "@mesh(triangles)",
+        "@mesh(lines)",
+        "@vertices(4, V)",
+        "@primitives(2, P)",
+        "@workgroup_size(4)",
+    ] {
         check_repeated(MESH, attribute);
     }
 
@@ -555,6 +561,11 @@ fn primitive_indices_type() {
             error.message(),
             "wrong type passed as argument #2 to `setPrimitiveIndices`"
         );
+        let spans: Vec<_> = error
+            .labels()
+            .map(|(span, _)| &source[span.to_range().unwrap()])
+            .collect();
+        assert_eq!(spans, ["setPrimitiveIndices", bad], "{text}");
         for allowed in ["vec3<u32>", "vec2<u32>", "u32"] {
             assert!(
                 text.contains(&format!("allowed type: {allowed}\n")),
@@ -608,122 +619,250 @@ fn large_constants() {
     ));
 }
 
-/// Everything about the entry points and variables of `module` that must
-/// survive a round trip, without handles.
+/// The backend adds underscores to names that end in a digit.
 #[cfg(feature = "wgsl-out")]
-fn describe(module: &Module) -> String {
-    use core::fmt::Write as _;
+fn clean(name: &Option<String>) -> String {
+    let name = name.as_deref().unwrap_or("unnamed");
+    name.trim_end_matches('_').into()
+}
 
-    fn statements(block: &naga::Block, output: &mut String) {
-        use naga::Statement as S;
-        for statement in block {
-            let debug = format!("{statement:?}");
-            let name = debug.split([' ', '(', '{']).next().unwrap();
-            if matches!(statement, S::Emit(_)) {
-                continue;
+/// Replace every handle in `debug` with what `describe` returns for it and the
+/// text before it.
+#[cfg(feature = "wgsl-out")]
+fn replace_handles(debug: &str, mut describe: impl FnMut(&str, usize) -> String) -> String {
+    let mut output = String::new();
+    let mut rest = debug;
+    while let Some(start) = rest.find('[') {
+        let (before, tail) = rest.split_at(start);
+        let digits = tail[1..].split(']').next().unwrap();
+        output.push_str(before);
+        if let Ok(index) = digits.parse() {
+            output.push_str(&describe(before, index));
+            rest = &tail[digits.len() + 2..];
+        } else {
+            output.push('[');
+            rest = &tail[1..];
+        }
+    }
+    output + rest
+}
+
+#[cfg(feature = "wgsl-out")]
+fn describe_type(module: &Module, index: usize) -> String {
+    let (_, ty) = module.types.iter().nth(index).unwrap();
+    match ty.inner {
+        naga::TypeInner::Struct { .. } => clean(&ty.name),
+        ref inner => replace_handles(&format!("{inner:?}"), |_, base| describe_type(module, base)),
+    }
+}
+
+/// Describes statements and expressions without handles.
+#[cfg(feature = "wgsl-out")]
+struct Describer<'a> {
+    module: &'a Module,
+    expressions: &'a naga::Arena<naga::Expression>,
+    /// The results of statements, in order.
+    results: Vec<usize>,
+}
+
+#[cfg(feature = "wgsl-out")]
+impl<'a> Describer<'a> {
+    fn new(module: &'a Module, expressions: &'a naga::Arena<naga::Expression>) -> Self {
+        Self {
+            module,
+            expressions,
+            results: Vec::new(),
+        }
+    }
+
+    fn expression(&self, index: usize) -> String {
+        let (_, expression) = self.expressions.iter().nth(index).unwrap();
+        let output = self.operands(&format!("{expression:?}"));
+        match self.results.iter().position(|&result| result == index) {
+            Some(result) => format!("{output}#{result}"),
+            None => output,
+        }
+    }
+
+    fn operands(&self, debug: &str) -> String {
+        let module = self.module;
+        replace_handles(debug, |before, index| {
+            let is_after = |texts: &[&str]| texts.iter().any(|text| before.ends_with(text));
+            if is_after(&["ty: ", "ZeroValue("]) {
+                describe_type(module, index)
+            } else if is_after(&["function: ", "CallResult("]) {
+                clean(&module.functions.iter().nth(index).unwrap().1.name)
+            } else if is_after(&["GlobalVariable("]) {
+                clean(&module.global_variables.iter().nth(index).unwrap().1.name)
+            } else if is_after(&["Constant("]) {
+                clean(&module.constants.iter().nth(index).unwrap().1.name)
+            } else if is_after(&["Override("]) {
+                clean(&module.overrides.iter().nth(index).unwrap().1.name)
+            } else if is_after(&["LocalVariable("]) {
+                index.to_string()
+            } else {
+                self.expression(index)
             }
-            write!(output, "{name} [").unwrap();
-            match *statement {
-                S::Block(ref block) => statements(block, output),
+        })
+    }
+
+    fn block(&mut self, block: &naga::Block) -> String {
+        use naga::Statement as S;
+        let mut output = String::new();
+        for statement in block {
+            output += &match *statement {
+                S::Emit(_) => continue,
+                S::Block(ref block) => format!("Block {{ {} }}", self.block(block)),
                 S::If {
+                    condition,
                     ref accept,
                     ref reject,
-                    ..
+                } => format!(
+                    "If {} {{ {} }} else {{ {} }}",
+                    self.expression(condition.index()),
+                    self.block(accept),
+                    self.block(reject)
+                ),
+                S::Switch {
+                    selector,
+                    ref cases,
                 } => {
-                    statements(accept, output);
-                    output.push_str("| ");
-                    statements(reject, output);
-                }
-                S::Switch { ref cases, .. } => {
+                    let mut output = format!("Switch {}", self.expression(selector.index()));
                     for case in cases {
-                        write!(output, "{:?} {}: ", case.value, case.fall_through).unwrap();
-                        statements(&case.body, output);
+                        output += &format!(" {:?} {} {{ ", case.value, case.fall_through);
+                        output += &self.block(&case.body);
+                        output += "}";
                     }
+                    output
                 }
                 S::Loop {
                     ref body,
                     ref continuing,
-                    ..
-                } => {
-                    statements(body, output);
-                    output.push_str("| ");
-                    statements(continuing, output);
+                    break_if,
+                } => format!(
+                    "Loop {{ {} }} {{ {} }} {:?}",
+                    self.block(body),
+                    self.block(continuing),
+                    break_if.map(|condition| self.expression(condition.index()))
+                ),
+                _ => {
+                    let debug = format!("{statement:?}");
+                    let mut results = Vec::new();
+                    replace_handles(&debug, |before, index| {
+                        if before.ends_with("result: ") || before.ends_with("result: Some(") {
+                            results.push(index);
+                        }
+                        String::new()
+                    });
+                    self.results.extend(results);
+                    self.operands(&debug)
                 }
-                _ => {}
-            }
-            output.push_str("] ");
+            };
+            output += "\n";
         }
+        output
     }
+}
 
-    // The backend adds underscores to names that end in a digit.
-    let clean = |name: &Option<String>| {
-        name.as_ref()
-            .map(|name| name.trim_end_matches('_').to_string())
-    };
+#[cfg(feature = "wgsl-out")]
+fn describe_function(module: &Module, function: &naga::Function) -> String {
+    let mut describer = Describer::new(module, &function.expressions);
+    let mut output = String::new();
+    for argument in &function.arguments {
+        let ty = describe_type(module, argument.ty.index());
+        output += &format!("argument {ty} {:?}\n", argument.binding);
+    }
+    if let Some(ref result) = function.result {
+        let ty = describe_type(module, result.ty.index());
+        output += &format!("result {ty} {:?}\n", result.binding);
+    }
+    for (_, variable) in function.local_variables.iter() {
+        let ty = describe_type(module, variable.ty.index());
+        let init = variable.init.map(|init| describer.expression(init.index()));
+        output += &format!("variable {ty} {init:?}\n");
+    }
+    output + &describer.block(&function.body)
+}
+
+/// Everything about `module` that must survive a round trip, without handles.
+#[cfg(feature = "wgsl-out")]
+fn describe(module: &Module) -> String {
+    use core::fmt::Write as _;
 
     let mut output = String::new();
-    let type_name = |ty| clean(&module.types[ty].name);
+    let global = Describer::new(module, &module.global_expressions);
+    let global = |handle: naga::Handle<naga::Expression>| global.expression(handle.index());
+    let type_name = |ty: naga::Handle<naga::Type>| describe_type(module, ty.index());
+
     for entry_point in &module.entry_points {
         let naga::EntryPoint {
             ref name,
             stage,
             early_depth_test,
             workgroup_size,
+            workgroup_size_overrides,
             ref function,
             ref mesh_info,
             task_payload,
-            ..
+            incoming_ray_payload: _,
         } = *entry_point;
         let payload = task_payload.map(|handle| clean(&module.global_variables[handle].name));
-        let bindings: Vec<_> = function.arguments.iter().map(|arg| &arg.binding).collect();
-        let result = function.result.as_ref().map(|result| &result.binding);
         writeln!(
             output,
-            "{} {stage:?} {early_depth_test:?} {workgroup_size:?} {:?} {payload:?} {bindings:?} {result:?}",
+            "{} {stage:?} {early_depth_test:?} {workgroup_size:?} {:?} {payload:?}",
             name.trim_end_matches('_'),
-            entry_point.workgroup_size_overrides.map(|sizes| sizes.map(|size| size.is_some())),
+            workgroup_size_overrides.map(|sizes| sizes.map(|size| size.map(global))),
         )
         .unwrap();
         if let Some(ref info) = *mesh_info {
             writeln!(
                 output,
-                "{:?} {} {} {} {} {:?} {:?}",
+                "{:?} {} {:?} {} {:?} {} {:?}",
                 info.topology,
                 info.max_vertices,
-                info.max_vertices_override.is_some(),
+                info.max_vertices_override.map(global),
                 info.max_primitives,
-                info.max_primitives_override.is_some(),
+                info.max_primitives_override.map(global),
                 type_name(info.vertex_output_type),
                 info.primitive_output_type.map(type_name),
             )
             .unwrap();
         }
-        statements(&function.body, &mut output);
-        output.push('\n');
+        output += &describe_function(module, function);
     }
     for (_, function) in module.functions.iter() {
-        write!(output, "{:?} ", clean(&function.name)).unwrap();
-        statements(&function.body, &mut output);
-        output.push('\n');
+        writeln!(output, "{}", clean(&function.name)).unwrap();
+        output += &describe_function(module, function);
     }
     for (_, variable) in module.global_variables.iter() {
         writeln!(
             output,
-            "{:?} {:?} {:?}",
+            "{} {:?} {:?} {} {:?}",
             clean(&variable.name),
             variable.space,
-            variable.binding
+            variable.binding,
+            type_name(variable.ty),
+            variable.init.map(global),
         )
         .unwrap();
     }
+    for (_, constant) in module.constants.iter() {
+        let init = global(constant.init);
+        writeln!(output, "{} {init}", clean(&constant.name)).unwrap();
+    }
+    for (_, r#override) in module.overrides.iter() {
+        let init = r#override.init.map(global);
+        writeln!(output, "{} {init:?}", clean(&r#override.name)).unwrap();
+    }
     for (_, ty) in module.types.iter() {
         if let naga::TypeInner::Struct { ref members, span } = ty.inner {
-            writeln!(output, "{:?} {span}", clean(&ty.name)).unwrap();
+            writeln!(output, "{} {span}", clean(&ty.name)).unwrap();
             for member in members {
                 writeln!(
                     output,
-                    "{:?} {:?} {}",
+                    "{} {} {:?} {}",
                     clean(&member.name),
+                    type_name(member.ty),
                     member.binding,
                     member.offset
                 )
@@ -762,6 +901,23 @@ fn normalize(source: &str) -> String {
 }
 
 #[cfg(feature = "wgsl-out")]
+#[track_caller]
+fn check_round_trip(source: &str) {
+    let write = |module: &Module| {
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(module)
+            .unwrap();
+        naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::empty())
+            .unwrap()
+    };
+    let module = check_valid(source);
+    let source = write(&module);
+    let reparsed = check_valid(&source);
+    assert_eq!(describe(&module), describe(&reparsed), "{source}");
+    assert_eq!(normalize(&source), normalize(&write(&reparsed)));
+}
+
+#[cfg(feature = "wgsl-out")]
 #[test]
 fn round_trip() {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/in/wgsl");
@@ -769,26 +925,27 @@ fn round_trip() {
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
-        if !name.starts_with("mesh-") || !name.ends_with(".wgsl") {
+        let is_mesh = name.starts_with("mesh-")
+            || name == "unrestricted-pointer-parameters-task-payload.wgsl";
+        if !is_mesh || !name.ends_with(".wgsl") {
             continue;
         }
         println!("{name}");
         count += 1;
 
-        let write = |module: &Module| {
-            let info = Validator::new(ValidationFlags::all(), Capabilities::all())
-                .validate(module)
-                .unwrap();
-            naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::empty())
-                .unwrap()
-        };
-        let module = check_valid(&std::fs::read_to_string(&path).unwrap());
-        let source = write(&module);
-        let reparsed = check_valid(&source);
-        assert_eq!(describe(&module), describe(&reparsed), "{source}");
-        assert_eq!(normalize(&source), normalize(&write(&reparsed)));
+        check_round_trip(&std::fs::read_to_string(&path).unwrap());
     }
-    assert_eq!(count, 24);
+    assert_eq!(count, 25);
+
+    // Every operand is different.
+    check_round_trip(&task("emitMeshTasks(5, lid + 6, un.y);"));
+    check_round_trip(&entry_point(
+        MESH,
+        "setMeshOutputs(un.z, 2);
+        setVertex(lid + 1, V(vec4(1, 2, 3, 4), vec4(f32(lid))));
+        setPrimitive(un.x, P(lid == 3, vec4(5)));
+        setPrimitiveIndices(6, vec3(7, lid, 8));",
+    ));
 }
 
 #[cfg(feature = "wgsl-out")]
@@ -810,6 +967,22 @@ fn override_expressions_in_attributes() {
         @workgroup_size(select(N, ~(N), (N > 3u)), 2, N)";
     assert!(source.contains(attributes), "{source}");
     check_valid(&source);
+
+    let module = check_valid(&entry_point(
+        "@compute @workgroup_size(2, N + 1, N)",
+        "shared_count = lid;",
+    ));
+    let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module)
+        .unwrap();
+    let source =
+        naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
+            .unwrap();
+    assert!(
+        source.contains("@workgroup_size(2, (N + 1u), N)"),
+        "{source}"
+    );
+    assert_eq!(describe(&module), describe(&check_valid(&source)));
 
     // The backend can't write a conversion here, but it doesn't panic.
     write("u32(F)", "1").unwrap_err();
