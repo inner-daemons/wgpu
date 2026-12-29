@@ -581,6 +581,11 @@ pub(crate) enum Error<'a> {
         span: Span,
         what: &'static str,
     },
+    /// The maximum number of vertices or primitives is above `u32::MAX`.
+    TooLargeMeshOutputMax {
+        span: Span,
+        what: &'static str,
+    },
     /// The maximum number of vertices or primitives isn't an `i32` or `u32`.
     NonIntegerMeshOutputMax {
         span: Span,
@@ -1077,6 +1082,7 @@ impl<'a> Error<'a> {
                 | Error::InvalidUnaryOperandType { span, .. }
                 | Error::MissingTemplateArg { span, .. }
                 | Error::NonPositiveMeshOutputMax { span, .. }
+                | Error::TooLargeMeshOutputMax { span, .. }
                 | Error::NonIntegerMeshOutputMax { span, .. } => {
                 let (message, label) = match self {
                     Error::BadMatrixScalarKind(_, scalar) => (
@@ -1132,6 +1138,10 @@ impl<'a> Error<'a> {
                     Error::NonPositiveMeshOutputMax { what, .. } => (
                         format!("the maximum number of {what} must be greater than 0"),
                         "must be greater than 0"
+                    ),
+                    Error::TooLargeMeshOutputMax { what, .. } => (
+                        format!("the maximum number of {what} doesn't fit in a `u32`"),
+                        "too large"
                     ),
                     Error::NonIntegerMeshOutputMax { what, .. } => (
                         format!("the maximum number of {what} must be a `u32` or `i32`"),

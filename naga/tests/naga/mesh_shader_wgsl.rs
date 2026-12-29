@@ -26,6 +26,7 @@ const PRELUDE: &str = "
     override N: u32 = 3;
     override F: f32 = 3;
     const C = 4;
+    const BIG = 5000000000;
 ";
 
 const TASK: &str = "@task @payload(payload) @workgroup_size(4)";
@@ -384,6 +385,8 @@ fn output_maximums() {
         ("C", 4),
         ("C * 2 - 1", 7),
         ("select(1, 2, true)", 2),
+        ("4294967295", u32::MAX),
+        ("BIG - 4999999999", 1),
     ] {
         let info = maximums(max, max);
         assert_eq!((info.max_vertices, info.max_primitives), (value, value));
@@ -412,12 +415,16 @@ fn output_maximums() {
             )
         };
         let positive = format!("the maximum number of {name} must be greater than 0");
-        for max in ["0", "0u", "-1", "-1i", "C - C", "C - 5"] {
+        for max in ["0", "0u", "-1", "-1i", "C - C", "C - 5", "-5000000000"] {
             check_error(&source(max), &positive, max);
         }
         let integer = format!("the maximum number of {name} must be a `u32` or `i32`");
         for max in ["1.5", "2f", "F", "true", "vec2(N)"] {
             check_error(&source(max), &integer, max);
+        }
+        let too_large = format!("the maximum number of {name} doesn't fit in a `u32`");
+        for max in ["5000000000", "4294967296", "BIG", "BIG - 1"] {
+            check_error(&source(max), &too_large, max);
         }
         // Not known when the pipeline is created.
         for max in ["un.x", "shared_count"] {

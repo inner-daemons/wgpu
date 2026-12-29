@@ -1791,7 +1791,7 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
     ) -> Result<'source, (u32, Option<Handle<ir::Expression>>)> {
         let span = ctx.ast_expressions.get_span(max);
 
-        let (expr, is_override) = match self.expression(max, &mut ctx.as_const()) {
+        let (expr, is_override) = match self.expression_for_abstract(max, &mut ctx.as_const()) {
             Ok(expr) => (expr, false),
             Err(error) => match *error {
                 Error::ConstantEvaluatorError(ref error, _)
@@ -1804,6 +1804,16 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
         };
 
         let mut ctx = ctx.as_const();
+        // Large values would become an `f32`.
+        if let ir::Expression::Literal(ir::Literal::AbstractInt(max)) =
+            ctx.module.global_expressions[expr]
+        {
+            return match u32::try_from(max) {
+                Ok(max) if max > 0 => Ok((max, None)),
+                Err(_) if max > 0 => Err(Box::new(Error::TooLargeMeshOutputMax { span, what })),
+                _ => Err(Box::new(Error::NonPositiveMeshOutputMax { span, what })),
+            };
+        }
         match *resolve_inner!(ctx, expr) {
             ir::TypeInner::Scalar(ir::Scalar::I32 | ir::Scalar::U32) => {}
             _ => return Err(Box::new(Error::NonIntegerMeshOutputMax { span, what })),
