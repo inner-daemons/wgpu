@@ -118,7 +118,7 @@ pub enum NonUniformCause {
         function: String,
         index: u32,
     },
-    /// A call with several pointers to the same variable, which writes to it.
+    /// A call with several pointers to the same variable or its parts, which writes to it.
     AliasedPointers {
         function: String,
     },
@@ -162,7 +162,7 @@ impl fmt::Display for NonUniformCause {
             ),
             Self::AliasedPointers { ref function } => write!(
                 f,
-                "a call to `{function}` with several pointers to a variable that it writes to"
+                "a call to `{function}` with several pointers to a variable, or to parts of it, that it writes to"
             ),
             Self::Unknown => f.write_str("an unknown value"),
         }

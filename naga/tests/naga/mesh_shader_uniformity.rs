@@ -538,7 +538,7 @@ fn aliased_pointers() {
             ..CASE
         }
         .rejected_in_both(&format!(
-            "a call to `{function}` with several pointers to a variable that it writes to"
+            "a call to `{function}` with several pointers to a variable, or to parts of it, that it writes to"
         ));
     }
 }
@@ -567,7 +567,7 @@ fn aliased_pointers_and_other_variables() {
         }
         fn barrier_outer(a: Ptr, b: Ptr, v: u32) { barrier_const(a, b, v); }
     ";
-    let vars = "var x = 1u; var y = 1u; var z = 1u; var s = Pair(1, 1);";
+    let vars = "var x = 1u; var y = 1u; var z = 1u; var s = Pair(1, 1); var arr = array(1u, 1u);";
     for (before, argument) in [
         ("copy(&x, &y, &z, lid);", "z"),
         ("copy_const(&x, &y, &z, lid);", "y + z"),
@@ -597,6 +597,8 @@ fn aliased_pointers_and_other_variables() {
         ("copy_const(&x, &x, &y, lid);", "y", "copy_const"),
         ("copy_pair(&s, &s.b, &y, lid);", "y", "copy_pair"),
         ("copy(&s.b, &s.b, &y, lid);", "y", "copy"),
+        ("copy(&s.a, &s.b, &y, lid);", "y", "copy"),
+        ("copy(&arr[0], &arr[1], &y, lid);", "y", "copy"),
         ("copy_outer(&x, &x, &y, lid);", "y", "copy_outer"),
         (
             "for (var i = 0; i < 2; i++) { copy(&x, &x, &y, lid); }",
@@ -612,7 +614,7 @@ fn aliased_pointers_and_other_variables() {
             ..CASE
         }
         .rejected_in_both(&format!(
-            "a call to `{function}` with several pointers to a variable that it writes to"
+            "a call to `{function}` with several pointers to a variable, or to parts of it, that it writes to"
         ));
     }
     // Here the helper passes its own parameter or variable twice.
@@ -642,7 +644,7 @@ fn aliased_pointers_and_other_variables() {
                 &contents_message(
                     function,
                     &format!(
-                        "a call to `{function}` with several pointers to a variable that it writes to"
+                        "a call to `{function}` with several pointers to a variable, or to parts of it, that it writes to"
                     ),
                 ),
             );

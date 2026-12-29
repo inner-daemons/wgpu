@@ -29,8 +29,8 @@ the step.
 | 2: IR, flags, old design removed | Done        | a20c068ae | The five statements, `PerPrimitive` as an interpolation, and the two runtime checks. The old syntax, output variable and backend code are gone. Every backend returns an error for the new statements                                                                                                 | Clippy, 512 naga tests (with I08 and I12) and 69 wgpu-core tests pass. The multiview, indirect draw and primitive index GPU tests pass on an M3 (Metal, KosmicKrisp) and lavapipe. Tests with the old syntax are skipped                           |
 | 3: WGSL frontend and backend     | Done        | 5f27222d3 | The new syntax, with an error for each case of section 5.3. The WGSL backend writes it, also overrides in `@workgroup_size` and the maximums. S01 to S24 have IR and WGSL output, which parses again                                                                                                  | Clippy, 531 naga tests (with W01, W02, W07, W08, W12, W22, W27, W31, and I14 for S01 to S24) and 69 wgpu-core tests pass. No GPU tests ran, because nothing outside naga changed                                                                   |
 | 4: validator                     | Done        | a6d32eb40 | The rules of sections 6.1, 6.2 and 6.4 in `valid/mesh.rs` and `valid/interface.rs`, with a span on the statement at fault. Maximums from expressions are always checked. Quad operations only in fragment and compute shaders, so vertex and ray tracing shaders lose them too, as the WGSL spec says | Clippy, 565 naga tests (with the rest of W, I01, I02, I03, I19 and V01) and 69 wgpu-core tests pass. Six analysis snapshots changed, only by the new `mesh_setters` field. No GPU tests ran, because nothing outside naga changed                  |
-| 4b: check of `view_index`        | Done        |           | The check of section 6.5 in `valid/view_dependence.rs`, for mesh shaders with a `view_index` input. It takes linear time. The errors show the operand, the write or condition that it depends on, and `view_index`                                                                                    | Clippy, 595 naga tests (with V02 to V10) and 234 tests of wgpu-core and wgpu-validation pass. No snapshot changed. No GPU tests ran, because no backend writes the new statements yet                                                              |
-| 5: uniformity                    | Done        |           | Uniform arguments for `emitMeshTasks` and `setMeshOutputs`, also through helpers and pointers. The payload is uniform in mesh shaders and non-uniform in task shaders. Modules with these stages are analyzed more strictly in four cases (section 6.3)                                               | The same run as step 4b, with all of U. No snapshot changed                                                                                                                                                                                        |
+| 4b: check of `view_index`        | Done        | e2ff99f0c | The check of section 6.5 in `valid/view_dependence.rs`, for mesh shaders with a `view_index` input. It takes linear time. The errors show the operand, the write or condition that it depends on, and `view_index`                                                                                    | Clippy, 595 naga tests (with V02 to V10) and 234 tests of wgpu-core and wgpu-validation pass. No snapshot changed. No GPU tests ran, because no backend writes the new statements yet                                                              |
+| 5: uniformity                    | Done        | e2ff99f0c | Uniform arguments for `emitMeshTasks` and `setMeshOutputs`, also through helpers and pointers. The payload is uniform in mesh shaders and non-uniform in task shaders. Modules with these stages are analyzed more strictly in four cases (section 6.3)                                               | The same run as step 4b, with all of U. No snapshot changed                                                                                                                                                                                        |
 | 6: shared pass and SPIR-V        | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 7: HLSL                          | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 8: MSL                           | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
@@ -256,8 +256,8 @@ The spec says that mesh and task shaders may use everything that compute shaders
   the SIMD-group inputs for object and mesh functions, so they probably work, but this isn't documented.
 
 **Decided**: on a Vulkan device with `SUBGROUP`, mesh shaders are only offered if `supportedStages` has the task and mesh bits. Only 82 of 15029 gpuinfo
-reports with `VK_EXT_mesh_shader` lack them (0.5%), so there is no separate feature. This is part of the work that was handed over. Step 9 checks that
-the branch has it, and adds it otherwise. On Metal, test it on the GPU in step 8.
+reports with `VK_EXT_mesh_shader` lack them (0.5%), so there is no separate feature. Done: `vulkan-mesh-subgroup-stages` (0204ad277), cherry-picked in step 9. The
+check also applies if the device only has `SUBGROUP_VERTEX`, and it doesn't change the subgroup features. On Metal, test it on the GPU in step 8.
 
 **Decided**: quad operations are an error in task and mesh shaders, on all backends, because `quadOperationsInAllStages` is false on several drivers and the
 Vulkan specification is unclear. naga accepts them there today. In `valid/function.rs` (~1742), `QuadBroadcast` and `QuadSwap` limit the stages to fragment and compute, like
@@ -927,7 +927,8 @@ As built in step 5, with what the design above left open:
 - If a requirement on the payload comes from a helper, the error in the task shader is "The task payload must be uniform for ..".
 - These cases counted as uniform before, and a wrong answer is undefined behavior here, so they no longer do. This only applies to modules with a task or mesh shader
   (`has_mesh_stages`), so that no other shader can start to fail:
-  - calls with several pointers to one variable that the function writes to. WGSL forbids them, but naga has no alias analysis, and the summary of the function doesn't
+  - calls with several pointers to one variable, or to parts of it, that the function writes to. That includes two different members, as in `f(&s.a, &s.b)`,
+    and the error says so. WGSL forbids them, but naga has no alias analysis, and the summary of the function doesn't
     hold for them. The result, and every variable that the function can write to through any pointer, are non-uniform. If the function requires anything to
     be uniform, such as the control flow at a barrier, the call is an error;
   - what a function requires of the contents of a pointer parameter. WGSL's rules check them after the call, but the function may read them before it overwrites
@@ -1843,6 +1844,34 @@ implement it. The results are merged into the branch, as are #11379 and #9679 (s
 
 The limits don't depend on the number of views, so multiview changes nothing here.
 
+**Open: `num_workgroups` in indirect mesh draws on D3D12.** It is 0 today, in the first stage of the pipeline. A mesh shader behind a task shader isn't affected,
+because it reads the grid from the payload (section 1.5).
+
+Indirect dispatches solve this in three parts, which only work together:
+
+- wgpu-core sets `INDIRECT_BUILTIN_UPDATE` on the pipeline layout if it validates indirect calls.
+- wgpu-hal then creates command signatures for this layout with two arguments: three root constants, and the dispatch.
+- The validation shader (`indirect_validation/dispatch.rs`) writes the grid twice into wgpu's own buffer, 24 bytes in total. The first copy ends up in the
+  root constants, the second one is the dispatch.
+
+Without `InstanceFlags::VALIDATION_INDIRECT_CALL`, nothing writes this buffer, and `num_workgroups` is 0 there too. For mesh draws, wgpu-hal sets `draw_mesh: None`
+in the signatures of the layout, so they always use the plain signature, and `draw_mesh_tasks_indirect` writes zeros into the constants.
+
+| Option | What | Cost |
+| ------ | ---- | ---- |
+| A | The same for mesh draws: add `draw_mesh` to the signatures of the layout, and let the validation of mesh draws write three constants before each grid | About 40 lines in wgpu-hal and the shader. The buffer already has 24 bytes per draw in the calculation above. No cost for a pipeline whose shaders don't read it |
+| B | Bind the validated arguments as a buffer, and let naga read `args[draw_index]` | A root parameter for every mesh pipeline, a new input for naga's HLSL backend, and the buffer in two states at once. It needs the constant for `draw_index` anyway |
+| C | An error for indirect draws if the first stage reads `num_workgroups` on D3D12 | Little code, but the same program works on Vulkan and Metal |
+| D | Document that it is 0 | Nothing, but wrong results without an error |
+
+**Recommendation**: A, as part of the validation of mesh draws (#9124). The constants should have the layout of `dx12-draw-index`: `x | y << 16`, `z`, `draw_index`. Both values
+then need one signature. `.manager/mesh-shaders-indirect-draft.md` has the code for wgpu-hal, without this packing. The packing is only correct if no dimension is over 65535, so the shader must check the grid before it packs it. A grid over the limit
+gets zeros. Three more things belong to it:
+
+- Call `invalidate_special_constants` from `dx12-root-constants` after indirect mesh draws as well, because the signature then changes the constants.
+- Count draws need validated copies too. Until then they read 0, as `dx12-draw-index` says.
+- Without the instance flag it stays 0, as in compute shaders. That is a wrong value, not undefined behavior. The documentation has to say so.
+
 ## 10. Steps
 
 Each step builds on its own and passes `cargo clippy --all-targets --all-features`, `cargo fmt` and the naga tests, unless noted. "Tests"
@@ -1932,7 +1961,13 @@ both spirv-val runs, the SPIR-V of V20 does too, and R01, X05, X06 and all of B 
 pixels here, before the other backends start, is worth porting the test harness early. These tests don't depend on the new checks in wgpu-core
 (step 10), because all their pipelines are valid.
 
-**Step 7: HLSL.** Section 8.2, and sections 1.2, 1.5, 1.9 and 1.23. _Done when_ the HLSL output of all of S and V20 that supports HLSL
+**Step 7: HLSL.** Section 8.2, and sections 1.2, 1.5, 1.9 and 1.23. Two local branches are ready for it:
+
+- `dx12-root-constants` (8c21f03b5) fixes the two root constant bugs of section 9.4. Cherry-pick it before the step. `tests/tests/wgpu-gpu/mesh_shader/mod.rs` conflicts.
+- `hlsl-mesh-primitive-semantic` (caf8c68e0) removes the `primitive` semantic from per-primitive locations. This step rewrites the output side, so only the part
+  for fragment inputs may still apply.
+
+_Done when_ the HLSL output of all of S and V20 that supports HLSL
 passes DXC with `-Od` and `-O3`, S19 also with shader model 6.9, V22 passes, and R02, R04, R07 and all of B except B01 pass on WARP. B14
 decides there whether unread outputs can stay (section 1.12). Also test that a fragment entry point can still be written when the module has an unused helper
 with mesh statements and `PassOptions::compact` is off.
@@ -1968,7 +2003,8 @@ _Done when_ B (now with B01), L, O, X and R pass with priority M, and G without 
 V15 to V19 need multiview, so they run on WARP, on a Mac and on a real Vulkan device. lavapipe doesn't support it.
 
 **Step 12: indirect draws with the new shaders.** What is left of section 9.4: port the tests of the handed-over work to the new syntax, including I18 and I20, and check that the
-validation uses the new limits. If a branch of the wgpu manager isn't ready, wait for it. Don't write a second version. _Done when_ I15 to I18, I20, G09 to G14, G17 to G22, G24 and G25 pass.
+validation uses the new limits. If a branch of the wgpu manager isn't ready, wait for it. Don't write a second version. Handed over so far are the local branches
+`multi-draw-no-split` (50b1be7ad), and `dx12-draw-index`, which is in progress. `num_workgroups` on D3D12 needs a decision first (section 9.4). _Done when_ I15 to I18, I20, G09 to G14, G17 to G22, G24 and G25 pass.
 
 **Step 13: benchmarks.** The full set: P01 to P08, and the device pack D. Compare with trunk on at least Apple, NVIDIA, AMD and one mobile GPU.
 
