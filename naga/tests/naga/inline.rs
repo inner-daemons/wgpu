@@ -95,6 +95,7 @@ const TASK_PAYLOAD_POINTER: &str = "
     @workgroup_size(1)
     fn main() {
         store(&payload.a);
+        emitMeshTasks(1, 1, 1);
     }
 ";
 

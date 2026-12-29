@@ -198,16 +198,17 @@ impl<'a> BindingParser<'a> {
             "interpolate" => {
                 lexer.expect(Token::Paren('('))?;
                 let (raw, span) = lexer.next_ident_with_span()?;
-                self.interpolation.set(
-                    conv::map_interpolation(&lexer.enable_extensions, raw, span)?,
-                    name_span,
-                )?;
+                let interpolation = conv::map_interpolation(&lexer.enable_extensions, raw, span)?;
+                self.interpolation.set(interpolation, name_span)?;
                 if lexer.next_if(Token::Separator(','))
                     && !matches!(lexer.peek().0, Token::Paren(')'))
                 {
                     let (raw, span) = lexer.next_ident_with_span()?;
-                    self.sampling
-                        .set(conv::map_sampling(raw, span)?, name_span)?;
+                    let sampling = conv::map_sampling(raw, span)?;
+                    if interpolation == crate::Interpolation::PerPrimitive {
+                        return Err(Box::new(Error::PerPrimitiveSampling(span)));
+                    }
+                    self.sampling.set(sampling, name_span)?;
                     lexer.next_if(Token::Separator(','));
                 }
                 lexer.expect(Token::Paren(')'))?;
@@ -1830,6 +1831,73 @@ impl Parser {
         }
     }
 
+    /// Check that a task or mesh shader entry point has all attributes that it
+    /// needs, and no return type.
+    ///
+    /// Return the attributes of a mesh shader, and `None` for all other stages.
+    fn check_task_or_mesh_entry_point<'a>(
+        stage: ShaderStage,
+        function: &ast::Function<'a>,
+        has_workgroup_size: bool,
+        has_payload: bool,
+        topology: Option<crate::MeshOutputTopology>,
+        vertices: Option<(
+            Handle<ast::Expression<'a>>,
+            ast::TemplateElaboratedIdent<'a>,
+        )>,
+        primitives: Option<(
+            Handle<ast::Expression<'a>>,
+            Option<ast::TemplateElaboratedIdent<'a>>,
+        )>,
+    ) -> Result<'a, Option<Box<ast::MeshAttributes<'a>>>> {
+        if !matches!(stage, ShaderStage::Task | ShaderStage::Mesh) {
+            return Ok(None);
+        }
+
+        let missing = |attribute, usage| {
+            Box::new(Error::MissingEntryPointAttribute {
+                name_span: function.name.span,
+                stage,
+                attribute,
+                usage,
+            })
+        };
+
+        if !has_workgroup_size {
+            return Err(missing("workgroup_size", "@workgroup_size(x, y, z)"));
+        }
+
+        let mesh = if stage == ShaderStage::Mesh {
+            let (max_vertices, vertex_type) = vertices
+                .ok_or_else(|| missing("vertices", "@vertices(max_vertices, VertexType)"))?;
+            let (max_primitives, primitive_type) = primitives.ok_or_else(|| {
+                missing("primitives", "@primitives(max_primitives, PrimitiveType)")
+            })?;
+            topology.map(|topology| {
+                Box::new(ast::MeshAttributes {
+                    topology,
+                    max_vertices,
+                    vertex_type,
+                    max_primitives,
+                    primitive_type,
+                })
+            })
+        } else {
+            if !has_payload {
+                return Err(missing("payload", "@payload(variable)"));
+            }
+            None
+        };
+
+        if let Some(ref result) = function.result {
+            let mut span = result.ty.ident_span;
+            span.subsume(result.ty.template_list_span);
+            return Err(Box::new(Error::EntryPointReturnsValue { span, stage }));
+        }
+
+        Ok(mesh)
+    }
+
     fn global_decl<'a>(
         &mut self,
         lexer: &mut Lexer<'a>,
@@ -1841,15 +1909,22 @@ impl Parser {
         let mut binding = None;
         let mut stage = ParsedAttribute::default();
         // Span in case we need to report an error for a shader stage missing something (e.g. its workgroup size).
-        // Doesn't need to be set in the vertex and fragment stages because they don't have errors like that.
+        // Doesn't need to be set in the vertex and fragment stages because they don't have errors like that,
+        // or in the task and mesh stages because their errors use the function's name.
         let mut shader_stage_error_span = Span::new(0, 0);
         let mut workgroup_size = ParsedAttribute::default();
         let mut early_depth_test = ParsedAttribute::default();
         let (mut bind_index, mut bind_group) =
             (ParsedAttribute::default(), ParsedAttribute::default());
         let mut id = ParsedAttribute::default();
-        // the payload variable for a mesh shader
+        // the attributes of task and mesh shaders
+        let mut mesh_topology = ParsedAttribute::default();
+        let mut vertices = ParsedAttribute::default();
+        let mut primitives = ParsedAttribute::default();
         let mut payload = ParsedAttribute::default();
+        // the first `@vertices` or `@primitives`, and the `@payload`
+        let mut mesh_attribute_span = None;
+        let mut payload_attribute_span = None;
         // the incoming payload from a traceRay call
         let mut incoming_payload = ParsedAttribute::default();
 
@@ -1921,7 +1996,51 @@ impl Parser {
                         name_span,
                     )?;
                     stage.set(ShaderStage::Task, name_span)?;
-                    shader_stage_error_span = name_span;
+                }
+                "mesh" => {
+                    lexer.require_enable_extension(
+                        ImplementedEnableExtension::WgpuMeshShader,
+                        name_span,
+                    )?;
+                    stage.set(ShaderStage::Mesh, name_span)?;
+                    lexer.expect(Token::Paren('('))?;
+                    let (topology, topology_span) = lexer.next_ident_with_span()?;
+                    mesh_topology
+                        .set(conv::map_mesh_topology(topology, topology_span)?, name_span)?;
+                    lexer.next_if(Token::Separator(','));
+                    lexer.expect(Token::Paren(')'))?;
+                }
+                "vertices" => {
+                    lexer.require_enable_extension(
+                        ImplementedEnableExtension::WgpuMeshShader,
+                        name_span,
+                    )?;
+                    lexer.expect(Token::Paren('('))?;
+                    let max = self.expression(lexer, &mut ctx)?;
+                    lexer.expect(Token::Separator(','))?;
+                    let ty = self.type_specifier(lexer, &mut ctx)?;
+                    lexer.next_if(Token::Separator(','));
+                    lexer.expect(Token::Paren(')'))?;
+                    vertices.set((max, ty), name_span)?;
+                    mesh_attribute_span.get_or_insert(name_span);
+                }
+                "primitives" => {
+                    lexer.require_enable_extension(
+                        ImplementedEnableExtension::WgpuMeshShader,
+                        name_span,
+                    )?;
+                    lexer.expect(Token::Paren('('))?;
+                    let max = self.expression(lexer, &mut ctx)?;
+                    let mut ty = None;
+                    if lexer.next_if(Token::Separator(','))
+                        && !matches!(lexer.peek().0, Token::Paren(')'))
+                    {
+                        ty = Some(self.type_specifier(lexer, &mut ctx)?);
+                        lexer.next_if(Token::Separator(','));
+                    }
+                    lexer.expect(Token::Paren(')'))?;
+                    primitives.set((max, ty), name_span)?;
+                    mesh_attribute_span.get_or_insert(name_span);
                 }
                 "ray_generation" => {
                     lexer.require_enable_extension(
@@ -1961,7 +2080,14 @@ impl Parser {
                         name_span,
                     )?;
                     lexer.expect(Token::Paren('('))?;
-                    payload.set(lexer.next_ident_with_span()?, name_span)?;
+                    let (ident, ident_span) = lexer.next_ident_with_span()?;
+                    ctx.unresolved.insert(ast::Dependency {
+                        ident,
+                        usage: ident_span,
+                    });
+                    payload.set((ident, ident_span), name_span)?;
+                    payload_attribute_span = Some(name_span);
+                    lexer.next_if(Token::Separator(','));
                     lexer.expect(Token::Paren(')'))?;
                 }
                 "incoming_payload" => {
@@ -2037,6 +2163,17 @@ impl Parser {
             }
             (None, Some(_)) => return Err(Box::new(Error::MissingAttribute("group", attrib_span))),
             (None, None) => {}
+        }
+
+        let misplaced_attribute = match stage.value {
+            Some(ShaderStage::Mesh) => None,
+            Some(ShaderStage::Task) => mesh_attribute_span.map(|span| (span, "mesh")),
+            _ => mesh_attribute_span
+                .map(|span| (span, "mesh"))
+                .or(payload_attribute_span.map(|span| (span, "task and mesh"))),
+        };
+        if let Some((span, allowed_on)) = misplaced_attribute {
+            return Err(Box::new(Error::MisplacedAttribute { span, allowed_on }));
         }
 
         // read item
@@ -2138,6 +2275,16 @@ impl Parser {
                 )?;
                 Some(ast::GlobalDeclKind::Fn(ast::Function {
                     entry_point: if let Some(stage) = stage.value {
+                        let mesh = Self::check_task_or_mesh_entry_point(
+                            stage,
+                            &function,
+                            workgroup_size.value.is_some(),
+                            payload.value.is_some(),
+                            mesh_topology.value,
+                            vertices.value,
+                            primitives.value,
+                        )?;
+
                         if stage.compute_like() && workgroup_size.value.is_none() {
                             return Err(Box::new(Error::MissingWorkgroupSize(
                                 shader_stage_error_span,
@@ -2159,6 +2306,7 @@ impl Parser {
                             stage,
                             early_depth_test: early_depth_test.value,
                             workgroup_size: workgroup_size.value,
+                            mesh,
                             task_payload: payload.value,
                             ray_incoming_payload: incoming_payload.value,
                         })

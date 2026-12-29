@@ -331,6 +331,14 @@ pub enum InvalidAssignmentType {
     ImmutableBinding(Span),
 }
 
+/// The name of a task or mesh stage in an error message.
+const fn task_or_mesh(stage: crate::ShaderStage) -> &'static str {
+    match stage {
+        crate::ShaderStage::Task => "task",
+        _ => "mesh",
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Error<'a> {
     Unexpected(Span, ExpectedToken<'a>),
@@ -370,6 +378,7 @@ pub(crate) enum Error<'a> {
     UnknownScalarType(Span),
     UnknownStorageFormat(Span),
     UnknownConservativeDepth(Span),
+    UnknownMeshTopology(Span),
     UnknownEnableExtension(Span, &'a str),
     UnknownLanguageExtension(Span, &'a str),
     UnknownDiagnosticRuleName(Span),
@@ -543,6 +552,40 @@ pub(crate) enum Error<'a> {
     ExpectedNonNegative(Span),
     ExpectedPositiveArrayLength(Span),
     MissingWorkgroupSize(Span),
+    /// A task or mesh shader entry point lacks an attribute.
+    MissingEntryPointAttribute {
+        /// The name of the function.
+        name_span: Span,
+        stage: crate::ShaderStage,
+        attribute: &'static str,
+        /// What the attribute looks like.
+        usage: &'static str,
+    },
+    /// An attribute of task or mesh shaders is on something else.
+    MisplacedAttribute {
+        /// The name of the attribute.
+        span: Span,
+        allowed_on: &'static str,
+    },
+    /// A task or mesh shader entry point has a return type.
+    EntryPointReturnsValue {
+        /// The return type.
+        span: Span,
+        stage: crate::ShaderStage,
+    },
+    /// The variable in `@payload` has another address space.
+    ExpectedTaskPayload(Span),
+    PerPrimitiveSampling(Span),
+    /// The maximum number of vertices or primitives is 0 or negative.
+    NonPositiveMeshOutputMax {
+        span: Span,
+        what: &'static str,
+    },
+    /// The maximum number of vertices or primitives isn't an `i32` or `u32`.
+    NonIntegerMeshOutputMax {
+        span: Span,
+        what: &'static str,
+    },
     ConstantEvaluatorError(Box<ConstantEvaluatorError>, Span),
     TypeMismatch(Box<TypeMismatchError>),
     AutoConversion(Box<AutoConversionError>),
@@ -744,7 +787,8 @@ impl<'a> Error<'a> {
                 | Error::UnexpectedExprForEnumerant(span)
                 | Error::UnexpectedTemplate(span)
                 | Error::UnexpectedExprForTypeExpression(span)
-                | Error::MissingIncomingPayload(span) => {
+                | Error::MissingIncomingPayload(span)
+                | Error::PerPrimitiveSampling(span) => {
                 let (message, label) = match self {
                     Error::UnexpectedComponents(_) => (
                         "unexpected components",
@@ -884,6 +928,10 @@ impl<'a> Error<'a> {
                         "incoming payload is missing on a `closest_hit`, `any_hit` or `miss` shader entry point",
                         "must be paired with a `@incoming_payload` attribute"
                     ),
+                    Error::PerPrimitiveSampling(_) => (
+                        "`per_primitive` can't be combined with a sampling parameter",
+                        "remove this parameter"
+                    ),
                     _ => unreachable!()
                 };
 
@@ -907,6 +955,8 @@ impl<'a> Error<'a> {
                 | Error::UnknownAccess(span)
                 | Error::UnknownStorageFormat(span)
                 | Error::UnknownConservativeDepth(span)
+                | Error::UnknownMeshTopology(span)
+                | Error::ExpectedTaskPayload(span)
                 | Error::TypeNotConstructible(span)
                 | Error::DeclMissingTypeAndInit(span)
                 | Error::UnexpectedIdentForEnumerant(span) => {
@@ -976,6 +1026,16 @@ impl<'a> Error<'a> {
                         "`",
                         "unknown conservative depth"
                     ),
+                    Error::UnknownMeshTopology(_) => (
+                        "unknown mesh topology `",
+                        "`; expected `triangles`, `lines` or `points`",
+                        "unknown mesh topology"
+                    ),
+                    Error::ExpectedTaskPayload(_) => (
+                        "`",
+                        "` is not a variable in the `task_payload` address space",
+                        "must be declared with `var<task_payload>`"
+                    ),
                     Error::TypeNotConstructible(_) => (
                         "type `",
                         "` is not constructible",
@@ -997,7 +1057,12 @@ impl<'a> Error<'a> {
                 ParseError {
                     message: [message_a, &source[*span], message_b].concat().into(),
                     labels: vec![(*span, label.into())],
-                    notes: vec![]
+                    notes: match self {
+                        Error::UnknownAttribute(_) if &source[*span] == "per_primitive" => {
+                            vec!["use `@interpolate(per_primitive)`".into()]
+                        }
+                        _ => vec![],
+                    }
                 }
             },
             // Other variants with a single static label and no notes
@@ -1010,7 +1075,9 @@ impl<'a> Error<'a> {
                 | Error::ConstantEvaluatorError(_, span)
                 | Error::EnableExtensionNotSupported { span, .. }
                 | Error::InvalidUnaryOperandType { span, .. }
-                | Error::MissingTemplateArg { span, .. } => {
+                | Error::MissingTemplateArg { span, .. }
+                | Error::NonPositiveMeshOutputMax { span, .. }
+                | Error::NonIntegerMeshOutputMax { span, .. } => {
                 let (message, label) = match self {
                     Error::BadMatrixScalarKind(_, scalar) => (
                         format!(
@@ -1062,6 +1129,14 @@ impl<'a> Error<'a> {
                         ),
                         "unsupported enable-extension"
                     ),
+                    Error::NonPositiveMeshOutputMax { what, .. } => (
+                        format!("the maximum number of {what} must be greater than 0"),
+                        "must be greater than 0"
+                    ),
+                    Error::NonIntegerMeshOutputMax { what, .. } => (
+                        format!("the maximum number of {what} must be a `u32` or `i32`"),
+                        "must be a `u32` or `i32`"
+                    ),
                     Error::MissingTemplateArg { description, .. } => (
                         format!(
                             "`{}` needs a template argument specified: {description}",
@@ -1091,6 +1166,42 @@ impl<'a> Error<'a> {
                     labels: vec![(*span, label.into())],
                     notes: vec![]
                 }
+            },
+            Error::MissingEntryPointAttribute {
+                name_span,
+                stage,
+                attribute,
+                usage,
+            } => ParseError {
+                message: format!(
+                    "{} shader entry points need a `@{attribute}` attribute",
+                    task_or_mesh(*stage),
+                )
+                .into(),
+                labels: vec![(*name_span, format!("add `{usage}`").into())],
+                notes: vec![],
+            },
+            Error::MisplacedAttribute { span, allowed_on } => ParseError {
+                message: format!(
+                    "the `@{}` attribute is only allowed on {allowed_on} shader entry points",
+                    &source[*span],
+                )
+                .into(),
+                labels: vec![(*span, "not allowed here".into())],
+                notes: vec![],
+            },
+            Error::EntryPointReturnsValue { span, stage } => ParseError {
+                message: format!(
+                    "{} shader entry points can't return a value; use {}",
+                    task_or_mesh(*stage),
+                    match *stage {
+                        crate::ShaderStage::Task => "`emitMeshTasks`",
+                        _ => "`setVertex` and `setPrimitive`",
+                    },
+                )
+                .into(),
+                labels: vec![(*span, "remove the return type".into())],
+                notes: vec![],
             },
             Error::BadNumber(bad_span, ref err) => ParseError {
                 message: format!("{}: `{}`", err, &source[*bad_span]).into(),

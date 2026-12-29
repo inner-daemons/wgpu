@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::hash::Hash;
 
 use crate::diagnostic_filter::DiagnosticFilterNode;
@@ -218,8 +218,19 @@ pub struct EntryPoint<'a> {
     pub stage: crate::ShaderStage,
     pub early_depth_test: Option<crate::EarlyDepthTest>,
     pub workgroup_size: Option<[Option<Handle<Expression<'a>>>; 3]>,
+    pub mesh: Option<Box<MeshAttributes<'a>>>,
     pub task_payload: Option<(&'a str, Span)>,
     pub ray_incoming_payload: Option<(&'a str, Span)>,
+}
+
+/// The attributes that only mesh shader entry points have.
+#[derive(Debug)]
+pub struct MeshAttributes<'a> {
+    pub topology: crate::MeshOutputTopology,
+    pub max_vertices: Handle<Expression<'a>>,
+    pub vertex_type: TemplateElaboratedIdent<'a>,
+    pub max_primitives: Handle<Expression<'a>>,
+    pub primitive_type: Option<TemplateElaboratedIdent<'a>>,
 }
 
 #[cfg(doc)]

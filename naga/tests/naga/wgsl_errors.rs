@@ -6289,7 +6289,6 @@ fn cooperative_matrix_mixed_accumulator_type() {
 }
 
 #[test]
-#[ignore = "uses the old mesh shader syntax, ported in step 3 of docs/mesh-shader-rework-plan.md"]
 fn mesh_shader_payload_write_through_pointer() {
     // A mesh shader may not write the task payload through a pointer argument.
     check_validation! {
@@ -6297,19 +6296,14 @@ fn mesh_shader_payload_write_through_pointer() {
         enable wgpu_mesh_shader;
         struct Payload { a: u32 }
         struct Vertex { @builtin(position) position: vec4<f32> }
-        struct Primitive { @builtin(triangle_indices) indices: vec3<u32> }
-        struct MeshOutput {
-            @builtin(vertices) vertices: array<Vertex, 3>,
-            @builtin(primitives) primitives: array<Primitive, 1>,
-            @builtin(vertex_count) vertex_count: u32,
-            @builtin(primitive_count) primitive_count: u32,
-        }
         var<task_payload> payload: Payload;
-        var<workgroup> mesh_output: MeshOutput;
         fn store(p: ptr<task_payload, u32>) { *p = 1u; }
         fn forward(p: ptr<task_payload, u32>) { store(p); }
-        @mesh(mesh_output) @payload(payload) @workgroup_size(1)
-        fn main() { forward(&payload.a); }
+        @mesh(triangles) @vertices(3, Vertex) @primitives(1) @payload(payload) @workgroup_size(1)
+        fn main() {
+            setMeshOutputs(0, 0);
+            forward(&payload.a);
+        }
         ":
         Err(naga::valid::ValidationError::EntryPoint {
             source: naga::valid::EntryPointError::InvalidGlobalUsage(_, usage),
@@ -6321,20 +6315,18 @@ fn mesh_shader_payload_write_through_pointer() {
 }
 
 #[test]
-#[ignore = "uses the old mesh shader syntax, ported in step 3 of docs/mesh-shader-rework-plan.md"]
 fn mesh_stage_enable_extension() {
     // @mesh stage attribute
     check_extension_validation!(
         Capabilities::MESH_SHADER,
-        r#"struct MeshOutput { dummy: u32 }
-        var<workgroup> mesh_output: MeshOutput;
-        @mesh(mesh_output) @workgroup_size(1)
-        fn main() {}
+        r#"struct Vertex { @builtin(position) position: vec4<f32> }
+        @mesh(triangles) @vertices(3, Vertex) @primitives(1) @workgroup_size(1)
+        fn main() { setMeshOutputs(0, 0); }
         "#,
         r#"error: the `wgpu_mesh_shader` enable extension is not enabled
-  ┌─ wgsl:3:10
+  ┌─ wgsl:2:10
   │
-3 │         @mesh(mesh_output) @workgroup_size(1)
+2 │         @mesh(triangles) @vertices(3, Vertex) @primitives(1) @workgroup_size(1)
   │          ^^^^ the `wgpu_mesh_shader` "Enable Extension" is needed for this functionality, but it is not currently enabled.
   │
   = note: You can enable this extension by adding `enable wgpu_mesh_shader;` at the top of the shader, before any other items.
@@ -6358,20 +6350,24 @@ fn mesh_shader_enable_extension() {
     // @task stage attribute
     check_extension_validation!(
         Capabilities::MESH_SHADER,
-        r#"@task @workgroup_size(1)
-        fn main() {}
+        r#"@task @payload(payload) @workgroup_size(1)
+        fn main() { emitMeshTasks(1, 1, 1); }
+        var<task_payload> payload: u32;
         "#,
         r#"error: the `wgpu_mesh_shader` enable extension is not enabled
   ┌─ wgsl:1:2
   │
-1 │ @task @workgroup_size(1)
+1 │ @task @payload(payload) @workgroup_size(1)
   │  ^^^^ the `wgpu_mesh_shader` "Enable Extension" is needed for this functionality, but it is not currently enabled.
   │
   = note: You can enable this extension by adding `enable wgpu_mesh_shader;` at the top of the shader, before any other items.
 
 "#,
-        Err(naga::valid::ValidationError::EntryPoint {
-            source: naga::valid::EntryPointError::UnsupportedCapability(Capabilities::MESH_SHADER),
+        // The validator looks at the payload variable first.
+        Err(naga::valid::ValidationError::GlobalVariable {
+            source: naga::valid::GlobalVariableError::UnsupportedCapability(
+                Capabilities::MESH_SHADER
+            ),
             ..
         })
     );

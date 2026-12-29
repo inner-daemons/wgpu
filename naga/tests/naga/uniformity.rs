@@ -504,6 +504,7 @@ fn writable_pointer_parameters() {
         @task @payload(payload) @workgroup_size(64)
         fn main() {
             sync(&payload);
+            emitMeshTasks(1, 1, 1);
         }",
         "a load through a pointer argument in the `task_payload` address space",
     );

@@ -3,6 +3,7 @@ use alloc::{
     boxed::Box,
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use core::{matches, num::NonZeroU32};
@@ -1695,14 +1696,21 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                     ([0; 3], None)
                 };
 
+            let mesh_info = entry
+                .mesh
+                .as_ref()
+                .map(|mesh| self.mesh_stage_info(mesh, ctx))
+                .transpose()?;
+
             let task_payload = if let Some((var_name, var_span)) = entry.task_payload {
                 Some(match ctx.globals.get(var_name) {
-                    Some(&LoweredGlobalDecl::Var(handle)) => handle,
-                    Some(_) => {
-                        return Err(Box::new(Error::ExpectedGlobalVariable {
-                            name_span: var_span,
-                        }))
+                    Some(&LoweredGlobalDecl::Var(handle))
+                        if ctx.module.global_variables[handle].space
+                            == ir::AddressSpace::TaskPayload =>
+                    {
+                        handle
                     }
+                    Some(_) => return Err(Box::new(Error::ExpectedTaskPayload(var_span))),
                     None => return Err(Box::new(Error::UnknownIdent(var_span, var_name))),
                 })
             } else {
@@ -1731,7 +1739,7 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                 workgroup_size,
                 workgroup_size_overrides,
                 function,
-                mesh_info: None,
+                mesh_info,
                 task_payload,
                 incoming_ray_payload,
             });
@@ -1744,6 +1752,74 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                 handle,
                 must_use: f.result.as_ref().is_some_and(|res| res.must_use),
             })
+        }
+    }
+
+    fn mesh_stage_info(
+        &mut self,
+        mesh: &ast::MeshAttributes<'source>,
+        ctx: &mut GlobalContext<'source, '_, '_>,
+    ) -> Result<'source, ir::MeshStageInfo> {
+        let (max_vertices, max_vertices_override) =
+            self.mesh_output_max(mesh.max_vertices, "vertices", ctx)?;
+        let (max_primitives, max_primitives_override) =
+            self.mesh_output_max(mesh.max_primitives, "primitives", ctx)?;
+        Ok(ir::MeshStageInfo {
+            topology: mesh.topology,
+            max_vertices,
+            max_vertices_override,
+            max_primitives,
+            max_primitives_override,
+            vertex_output_type: self.resolve_ast_type(&mesh.vertex_type, &mut ctx.as_const())?,
+            primitive_output_type: mesh
+                .primitive_type
+                .as_ref()
+                .map(|ty| self.resolve_ast_type(ty, &mut ctx.as_const()))
+                .transpose()?,
+        })
+    }
+
+    /// Lower the maximum number of vertices or primitives of a mesh shader.
+    ///
+    /// Return its value if it is constant, and otherwise 0 and an
+    /// override-expression.
+    fn mesh_output_max(
+        &mut self,
+        max: Handle<ast::Expression<'source>>,
+        what: &'static str,
+        ctx: &mut GlobalContext<'source, '_, '_>,
+    ) -> Result<'source, (u32, Option<Handle<ir::Expression>>)> {
+        let span = ctx.ast_expressions.get_span(max);
+
+        let (expr, is_override) = match self.expression(max, &mut ctx.as_const()) {
+            Ok(expr) => (expr, false),
+            Err(error) => match *error {
+                Error::ConstantEvaluatorError(ref error, _)
+                    if matches!(**error, proc::ConstantEvaluatorError::OverrideExpr) =>
+                {
+                    (self.expression(max, &mut ctx.as_override())?, true)
+                }
+                _ => return Err(error),
+            },
+        };
+
+        let mut ctx = ctx.as_const();
+        match *resolve_inner!(ctx, expr) {
+            ir::TypeInner::Scalar(ir::Scalar::I32 | ir::Scalar::U32) => {}
+            _ => return Err(Box::new(Error::NonIntegerMeshOutputMax { span, what })),
+        }
+
+        if is_override {
+            return Ok((0, Some(expr)));
+        }
+        match ctx.get_const_val(expr) {
+            Ok(0) | Err(proc::ConstValueError::Negative) => {
+                Err(Box::new(Error::NonPositiveMeshOutputMax { span, what }))
+            }
+            Ok(max) => Ok((max, None)),
+            Err(proc::ConstValueError::NonConst | proc::ConstValueError::InvalidType) => {
+                Err(Box::new(Error::NonIntegerMeshOutputMax { span, what }))
+            }
         }
     }
 
@@ -3963,6 +4039,14 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                         .push(ir::Statement::RayPipelineFunction(fun), function_span);
                     return Ok(None);
                 }
+                "emitMeshTasks"
+                | "setMeshOutputs"
+                | "setVertex"
+                | "setPrimitive"
+                | "setPrimitiveIndices" => {
+                    self.call_mesh_builtin(function_name, function_span, arguments, ctx)?;
+                    return Ok(None);
+                }
                 "debugPrintf" => {
                     if !ctx
                         .enable_extensions
@@ -5156,6 +5240,127 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
             }
             None => None,
         })
+    }
+
+    /// Generate Naga IR for a call to one of the built-in functions of task and
+    /// mesh shaders, which are all statements.
+    ///
+    /// Like [`Self::call_hit_object_builtin`], this is kept out of
+    /// [`Self::call_builtin`] because of its stack frame.
+    fn call_mesh_builtin(
+        &mut self,
+        function_name: &'source str,
+        function_span: Span,
+        arguments: &[Handle<ast::Expression<'source>>],
+        ctx: &mut ExpressionContext<'source, '_, '_>,
+    ) -> Result<'source, ()> {
+        ctx.enable_extensions
+            .require(ImplementedEnableExtension::WgpuMeshShader, function_span)?;
+
+        let statement = match function_name {
+            "emitMeshTasks" => {
+                let mut args = ctx.prepare_args(arguments, 3, function_span);
+                let (x, y, z) = (args.next()?, args.next()?, args.next()?);
+                args.finish()?;
+                let group_count = [
+                    self.u32_argument(x, ctx)?,
+                    self.u32_argument(y, ctx)?,
+                    self.u32_argument(z, ctx)?,
+                ];
+                ir::Statement::EmitMeshTasks { group_count }
+            }
+            "setMeshOutputs" => {
+                let mut args = ctx.prepare_args(arguments, 2, function_span);
+                let vertex_count = self.u32_argument(args.next()?, ctx)?;
+                let primitive_count = self.u32_argument(args.next()?, ctx)?;
+                args.finish()?;
+                ir::Statement::SetMeshOutputs {
+                    vertex_count,
+                    primitive_count,
+                }
+            }
+            "setVertex" => {
+                let mut args = ctx.prepare_args(arguments, 2, function_span);
+                let index = self.u32_argument(args.next()?, ctx)?;
+                let value = self.expression(args.next()?, ctx)?;
+                args.finish()?;
+                ir::Statement::SetMeshVertex { index, value }
+            }
+            "setPrimitive" => {
+                let mut args = ctx.prepare_args(arguments, 2, function_span);
+                let index = self.u32_argument(args.next()?, ctx)?;
+                let value = self.expression(args.next()?, ctx)?;
+                args.finish()?;
+                ir::Statement::SetMeshPrimitive { index, value }
+            }
+            "setPrimitiveIndices" => {
+                let mut args = ctx.prepare_args(arguments, 2, function_span);
+                let index = self.u32_argument(args.next()?, ctx)?;
+                let value = self.primitive_indices(args.next()?, function_span, ctx)?;
+                args.finish()?;
+                ir::Statement::SetMeshPrimitiveIndices { index, value }
+            }
+            _ => return Err(Box::new(Error::UnknownIdent(function_span, function_name))),
+        };
+
+        let rctx = ctx.runtime_expression_ctx(function_span)?;
+        rctx.block
+            .extend(rctx.emitter.finish(&rctx.function.expressions));
+        rctx.emitter.start(&rctx.function.expressions);
+        rctx.block.push(statement, function_span);
+        Ok(())
+    }
+
+    /// Lower an argument of type `u32`.
+    fn u32_argument(
+        &mut self,
+        argument: Handle<ast::Expression<'source>>,
+        ctx: &mut ExpressionContext<'source, '_, '_>,
+    ) -> Result<'source, Handle<ir::Expression>> {
+        let expr = self.expression_for_abstract(argument, ctx)?;
+        ctx.try_automatic_conversions(
+            expr,
+            &proc::TypeResolution::Value(ir::TypeInner::Scalar(ir::Scalar::U32)),
+            ctx.ast_expressions.get_span(argument),
+        )
+    }
+
+    /// Lower the second argument of `setPrimitiveIndices`.
+    fn primitive_indices(
+        &mut self,
+        argument: Handle<ast::Expression<'source>>,
+        function_span: Span,
+        ctx: &mut ExpressionContext<'source, '_, '_>,
+    ) -> Result<'source, Handle<ir::Expression>> {
+        let expr = self.expression_for_abstract(argument, ctx)?;
+        let ty = resolve!(ctx, expr);
+        if let ir::TypeInner::Scalar(scalar)
+        | ir::TypeInner::Vector {
+            size: ir::VectorSize::Bi | ir::VectorSize::Tri,
+            scalar,
+        } = *ty.inner_with(&ctx.module.types)
+        {
+            if scalar == ir::Scalar::U32 || scalar == ir::Scalar::ABSTRACT_INT {
+                let arg_span = ctx.ast_expressions.get_span(argument);
+                return ctx.try_automatic_conversion_for_leaf_scalar(
+                    expr,
+                    ir::Scalar::U32,
+                    arg_span,
+                );
+            }
+        }
+        Err(Box::new(Error::WrongArgumentType {
+            function: "setPrimitiveIndices".to_string(),
+            call_span: function_span,
+            arg_span: ctx.ast_expressions.get_span(argument),
+            arg_index: 1,
+            arg_ty: ctx.type_resolution_to_string(ty),
+            allowed: vec![
+                "vec3<u32>".to_string(),
+                "vec2<u32>".to_string(),
+                "u32".to_string(),
+            ],
+        }))
     }
 
     /// Generate Naga IR for a call to one of the `hitObject*` built-ins, or to

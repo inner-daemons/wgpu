@@ -178,6 +178,15 @@ pub fn map_interpolation(
     }
 }
 
+pub fn map_mesh_topology(word: &str, span: Span) -> Result<'_, crate::MeshOutputTopology> {
+    match word {
+        "triangles" => Ok(crate::MeshOutputTopology::Triangles),
+        "lines" => Ok(crate::MeshOutputTopology::Lines),
+        "points" => Ok(crate::MeshOutputTopology::Points),
+        _ => Err(Box::new(Error::UnknownMeshTopology(span))),
+    }
+}
+
 pub fn map_sampling(word: &str, span: Span) -> Result<'_, crate::Sampling> {
     match word {
         "center" => Ok(crate::Sampling::Center),

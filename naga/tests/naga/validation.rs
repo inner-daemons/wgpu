@@ -946,7 +946,15 @@ fn main(input: VertexOutput) {{
 }}
 "
             );
-            let module = naga::front::wgsl::parse_str(&source).unwrap();
+            let module = if interpolation == naga::Interpolation::PerPrimitive {
+                // The frontend rejects a sampling here, so add it afterwards.
+                let source = source.replace(&sampling_str, "");
+                let mut module = naga::front::wgsl::parse_str(&source).unwrap();
+                set_member_sampling(&mut module, sampling);
+                module
+            } else {
+                naga::front::wgsl::parse_str(&source).unwrap()
+            };
 
             Self {
                 source,
@@ -955,6 +963,29 @@ fn main(input: VertexOutput) {{
                 entry_point: "main",
             }
         }
+    }
+
+    fn set_member_sampling(module: &mut naga::Module, new_sampling: Option<naga::Sampling>) {
+        let (handle, mut ty) = module
+            .types
+            .iter()
+            .find(|(_, ty)| matches!(ty.inner, naga::TypeInner::Struct { .. }))
+            .map(|(handle, ty)| (handle, ty.clone()))
+            .unwrap();
+        let naga::TypeInner::Struct {
+            ref mut members, ..
+        } = ty.inner
+        else {
+            unreachable!()
+        };
+        let Some(naga::Binding::Location {
+            ref mut sampling, ..
+        }) = members[0].binding
+        else {
+            unreachable!()
+        };
+        *sampling = new_sampling;
+        module.types.replace(handle, ty);
     }
 }
 
