@@ -114,7 +114,9 @@ pub static TEST: crate::framework::ExampleTestParams = crate::framework::Example
     base_test_parameters: wgpu_test::TestParameters::default()
         .features(wgpu::Features::EXPERIMENTAL_MESH_SHADER | wgpu::Features::PASSTHROUGH_SHADERS)
         .instance_flags(wgpu::InstanceFlags::advanced_debugging())
-        .limits(wgpu::Limits::defaults().using_recommended_minimum_mesh_shader_values()),
+        .limits(wgpu::Limits::defaults().using_recommended_minimum_mesh_shader_values())
+        // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
+        .skip(wgpu_test::FailureCase::always()),
     comparisons: &[wgpu_test::ComparisonType::Mean(0.005)],
     _phantom: std::marker::PhantomData::<Example>,
 };

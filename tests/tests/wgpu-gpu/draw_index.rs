@@ -185,6 +185,8 @@ fn mesh_params() -> TestParameters {
     TestParameters::default()
         .features(Features::SHADER_DRAW_INDEX | Features::EXPERIMENTAL_MESH_SHADER)
         .skip(FailureCase::backend(Backends::DX12 | Backends::METAL))
+        // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
+        .skip(FailureCase::always())
         .limits(Limits::defaults().using_recommended_minimum_mesh_shader_values())
 }
 

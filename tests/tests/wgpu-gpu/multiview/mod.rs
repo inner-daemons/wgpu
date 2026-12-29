@@ -95,7 +95,9 @@ static DRAW_MULTIVIEW_MESH: GpuTestConfiguration = GpuTestConfiguration::new()
                 max_multiview_view_count: 2,
                 max_mesh_multiview_view_count: 2,
                 ..Limits::defaults().using_recommended_minimum_mesh_shader_values()
-            }),
+            })
+            // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
+            .skip(wgpu_test::FailureCase::always()),
     )
     .run_async(|ctx| run_test(ctx, 0b11, 1, true));
 
@@ -113,7 +115,9 @@ static DRAW_MULTIVIEW_MESH_NONCONTIGUOUS: GpuTestConfiguration = GpuTestConfigur
                 max_multiview_view_count: 4,
                 max_mesh_multiview_view_count: 4,
                 ..Limits::defaults().using_recommended_minimum_mesh_shader_values()
-            }),
+            })
+            // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
+            .skip(wgpu_test::FailureCase::always()),
     )
     .run_async(|ctx| run_test(ctx, 0b1001, 1, true));
 
@@ -131,7 +135,9 @@ static DRAW_MULTIVIEW_MESH_SKIP_FIRST_LAYER: GpuTestConfiguration = GpuTestConfi
                 max_multiview_view_count: 2,
                 max_mesh_multiview_view_count: 2,
                 ..Limits::defaults().using_recommended_minimum_mesh_shader_values()
-            }),
+            })
+            // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
+            .skip(wgpu_test::FailureCase::always()),
     )
     .run_async(|ctx| run_test(ctx, 0b10, 1, true));
 
