@@ -355,7 +355,7 @@ struct EntryPoint {
 
     /// For task shaders and mesh shaders, the size of the task payload global
     /// they use to communicate.
-    task_payload_size: Option<u32>,
+    task_payload_size: Option<TaskPayloadSize>,
 
     /// Additional information for mesh shader entry points.
     mesh_info: Option<EntryPointMeshInfo>,
@@ -468,54 +468,85 @@ impl RayTracingPayloadType {
 /// [WGSL's layout rules] for `bool`, which naga lays out as a single byte.
 /// No size is smaller than naga's.
 ///
+/// A size can be too small where `@align` leaves naga's layout unchanged, or is
+/// on a nested struct ([#4377](https://github.com/gfx-rs/wgpu/issues/4377)).
+///
 /// [WGSL's layout rules]: https://www.w3.org/TR/WGSL/#alignment-and-size
 fn wgsl_type_sizes(module: &naga::Module) -> Vec<u64> {
+    #[derive(Clone, Copy)]
+    struct Layout {
+        size: u64,
+        align: u64,
+        has_bool: bool,
+    }
+
     let mut layouter = naga::proc::Layouter::default();
     layouter
         .update(module.to_ctx())
         .expect("module was validated");
 
     // Types only refer to earlier types, so one pass in arena order suffices.
-    let mut layouts = Vec::<(u64, u64)>::with_capacity(module.types.len());
+    let mut layouts = Vec::<Layout>::with_capacity(module.types.len());
     for (handle, ty) in module.types.iter() {
         let naga_layout = layouter[handle];
         let naga_size = u64::from(naga_layout.size);
-        let naga_align = u64::from(naga_layout.alignment * 1);
-        let (size, align) = match ty.inner {
-            naga::TypeInner::Scalar(naga::Scalar::BOOL) => (4, 4),
+        let naga_align = u64::from(naga_layout.alignment.round_up(1));
+        let (size, align, has_bool) = match ty.inner {
+            naga::TypeInner::Scalar(naga::Scalar::BOOL) => (4, 4, true),
             naga::TypeInner::Vector {
                 size,
                 scalar: naga::Scalar::BOOL,
             } => (
                 size as u64 * 4,
                 u64::from(naga::proc::Alignment::from(size) * 4),
+                true,
             ),
             naga::TypeInner::Array { base, stride, .. } => {
-                let (base_size, base_align) = layouts[base.index()];
+                let base = layouts[base.index()];
                 let count = naga_size.checked_div(u64::from(stride)).unwrap_or(0);
-                let stride = base_size
-                    .next_multiple_of(base_align)
+                let stride = base
+                    .size
+                    .next_multiple_of(base.align)
                     .max(u64::from(stride));
-                (count.saturating_mul(stride), base_align)
+                (count.saturating_mul(stride), base.align, base.has_bool)
             }
-            naga::TypeInner::Struct { ref members, .. } => {
+            naga::TypeInner::Struct { ref members, span } => {
                 let mut end = 0u64;
                 let mut align = 1;
+                let mut naga_end = 0;
+                let mut has_bool = false;
+                let mut explicit_layout = false;
                 for member in members {
-                    let (member_size, member_align) = layouts[member.ty.index()];
-                    let offset = end
-                        .next_multiple_of(member_align)
-                        .max(u64::from(member.offset));
-                    end = offset.saturating_add(member_size);
-                    align = align.max(member_align);
+                    let layout = layouts[member.ty.index()];
+                    let naga_member = layouter[member.ty];
+                    explicit_layout |= member.offset != naga_member.alignment.round_up(naga_end);
+                    naga_end = member.offset + naga_member.size;
+                    end = end
+                        .next_multiple_of(layout.align)
+                        .max(u64::from(member.offset))
+                        .saturating_add(layout.size);
+                    align = align.max(layout.align);
+                    has_bool |= layout.has_bool;
                 }
-                (end.next_multiple_of(align), align)
+                explicit_layout |= span != naga_layout.alignment.round_up(naga_end);
+                // naga doesn't keep `@size` or `@align`, so estimate an upper bound.
+                // It can miss a nested struct's `@align` (#4377).
+                let size = if has_bool && explicit_layout {
+                    naga_size * 4
+                } else {
+                    end.next_multiple_of(align)
+                };
+                (size, align, has_bool)
             }
-            _ => (naga_size, naga_align),
+            _ => (naga_size, naga_align, false),
         };
-        layouts.push((size.max(naga_size), align));
+        layouts.push(Layout {
+            size: size.max(naga_size),
+            align,
+            has_bool,
+        });
     }
-    layouts.into_iter().map(|(size, _)| size).collect()
+    layouts.into_iter().map(|layout| layout.size).collect()
 }
 
 /// A summary of the [shader interfaces][si] of the entry points in a [`naga::Module`].
@@ -754,10 +785,11 @@ pub enum StageError {
     TooManyMeshPrimitives { limit: u32, value: u32 },
     #[error("Mesh or task shaders are limited to {limit} bytes of task payload by `Limits::max_task_payload_size`, but the shader has a task payload of size {value}")]
     TaskPayloadTooLarge { limit: u32, value: u32 },
-    #[error("Mesh shader's task payload has size ({shader:?}), which doesn't match the payload declared in the task stage ({input:?})")]
+    #[error("Mesh shader's task payload has size ({shader:?}), which doesn't match the payload declared in the task stage ({input:?}){hint}")]
     TaskPayloadMustMatch {
         input: Option<u32>,
         shader: Option<u32>,
+        hint: &'static str,
     },
     #[error("Primitive index can only be used in a fragment shader if the preceding shader was a vertex shader or a mesh shader that writes to primitive index.")]
     InvalidPrimitiveIndex,
@@ -1343,6 +1375,14 @@ impl PipelineResources {
     }
 }
 
+/// The size of a task payload, which backends lay out with either naga's or
+/// WGSL's size of `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskPayloadSize {
+    naga: u32,
+    wgsl: u32,
+}
+
 /// Summary of one shader stage's outputs, presented as inputs to the next stage.
 ///
 /// Each stage in a pipeline produces one of these values, to be validated
@@ -1355,7 +1395,7 @@ pub struct StageIo {
     /// If the prior stage was a task shader, the size of its payload global.
     ///
     /// This must match the mesh shader's payload global.
-    pub task_payload_size: Option<u32>,
+    pub task_payload_size: Option<TaskPayloadSize>,
 
     /// If the prior was a mesh shader, whether it output
     /// [`BuiltIn::PrimitiveIndex`].
@@ -1632,8 +1672,11 @@ impl Interface {
             assert!(used_immediates.next().is_none());
 
             if let Some(task_payload) = entry_point.task_payload {
-                let size = type_sizes[module.global_variables[task_payload].ty.index()];
-                ep.task_payload_size = Some(u32::try_from(size).unwrap_or(u32::MAX));
+                let ty = module.global_variables[task_payload].ty;
+                ep.task_payload_size = Some(TaskPayloadSize {
+                    naga: module.types[ty].inner.size(module.to_ctx()),
+                    wgsl: u32::try_from(type_sizes[ty.index()]).unwrap_or(u32::MAX),
+                });
             }
             if let Some(ref mesh_info) = entry_point.mesh_info {
                 ep.mesh_info = Some(EntryPointMeshInfo {
@@ -2220,20 +2263,32 @@ impl Interface {
                 return Err(StageError::MeshTopologyMismatch);
             }
         }
-        if let Some(task_payload_size) = entry_point.task_payload_size {
-            if task_payload_size > self.limits.max_task_payload_size {
+        if let Some(TaskPayloadSize { wgsl, .. }) = entry_point.task_payload_size {
+            if wgsl > self.limits.max_task_payload_size {
                 return Err(StageError::TaskPayloadTooLarge {
                     limit: self.limits.max_task_payload_size,
-                    value: task_payload_size,
+                    value: wgsl,
                 });
             }
         }
         if shader_stage.to_naga() == naga::ShaderStage::Mesh
             && entry_point.task_payload_size != inputs.task_payload_size
         {
+            // Report naga's sizes if only those differ.
+            let mut hint = "";
+            let (input, shader) = (inputs.task_payload_size, entry_point.task_payload_size);
+            let wgsl = |size: Option<TaskPayloadSize>| size.map(|size| size.wgsl);
+            let naga = |size: Option<TaskPayloadSize>| size.map(|size| size.naga);
+            let (input, shader) = if wgsl(input) != wgsl(shader) {
+                (wgsl(input), wgsl(shader))
+            } else {
+                hint = " (counting bool as 1 byte, as some backends do)";
+                (naga(input), naga(shader))
+            };
             return Err(StageError::TaskPayloadMustMatch {
-                input: inputs.task_payload_size,
-                shader: entry_point.task_payload_size,
+                input,
+                shader,
+                hint,
             });
         }
 
