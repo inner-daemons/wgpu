@@ -449,13 +449,19 @@ fn read_only_pointer_parameters() {
             "Argument 1 of a call to `forward` must be a uniform value",
         );
     }
-    // Immediates can't contain arrays, so there is nothing to index.
-    valid(
-        "var<immediate> v: u32;
-        fn sync(p: ptr<immediate, u32>) { if *p > 0u { workgroupBarrier(); } }
-        @compute @workgroup_size(64)
-        fn main() { sync(&v); }",
-    );
+    // Immediates can't contain arrays, but vectors can be indexed.
+    let immediate = |index: &str| {
+        format!(
+            "var<immediate> im: vec4u;
+            fn fetch(p: ptr<immediate, vec4u>, i: u32) -> u32 {{ return (*p)[i]; }}
+            {}",
+            compute(&format!(
+                "if fetch(&im, {index}) > 0u {{ workgroupBarrier(); }}"
+            ))
+        )
+    };
+    valid(&immediate("1"));
+    invalid(&immediate("lid % 4u"), BARRIER_REQUIRES);
     // The control flow around the call still counts.
     invalid(
         &source("uniform", "1", "1").replace("forward(&v", "if lid > 3u { return; } forward(&v"),
@@ -491,6 +497,17 @@ fn writable_pointer_parameters() {
             &format!("a load through a pointer argument in the `{space}` address space"),
         );
     }
+    invalid(
+        "enable wgpu_mesh_shader;
+        var<task_payload> payload: u32;
+        fn sync(v: ptr<task_payload, u32>) { if *v > 0u { workgroupBarrier(); } }
+        @task @payload(payload) @workgroup_size(64)
+        fn main() -> @builtin(mesh_task_size) vec3u {
+            sync(&payload);
+            return vec3u(1u);
+        }",
+        "a load through a pointer argument in the `task_payload` address space",
+    );
 }
 
 #[test]
