@@ -95,7 +95,7 @@ pub fn process_overrides<'a>(
         }
     }
 
-    if (entry_point.is_none() || module.entry_points.len() <= 1) && module.overrides.is_empty() {
+    if (entry_point.is_none() || module.entry_points.len() <= 1) && is_resolved(module) {
         // We skip compacting the module here mostly to reduce the risk of
         // hitting corner cases like https://github.com/gfx-rs/wgpu/issues/7793.
         // Compaction doesn't cost very much [1], so it would also be reasonable
@@ -121,7 +121,7 @@ pub fn process_overrides<'a>(
     compact(&mut module, KeepUnused::No);
 
     // If there are no overrides in the module, then we can skip the rest.
-    if module.overrides.is_empty() {
+    if is_resolved(&module) {
         return revalidate(module);
     }
 
@@ -288,6 +288,17 @@ pub fn process_overrides<'a>(
     // recompute their types and other metadata. For the time being,
     // do a full re-validation.
     revalidate(module)
+}
+
+/// Return `true` if [`process_overrides`] has nothing to resolve in `module`.
+fn is_resolved(module: &Module) -> bool {
+    // The expression for a maximum can be constant, if no override is left.
+    let has_max_expression = module.entry_points.iter().any(|ep| {
+        ep.mesh_info.as_ref().is_some_and(|info| {
+            info.max_vertices_override.is_some() || info.max_primitives_override.is_some()
+        })
+    });
+    module.overrides.is_empty() && !has_max_expression
 }
 
 fn revalidate(
