@@ -74,7 +74,14 @@ pub(super) struct Analyzer<'a> {
     fun: &'a Function,
     info: &'a FunctionInfo,
     summaries: &'a [FunctionSummary],
+    /// The information about `module.functions`, as far as it exists.
+    functions: &'a [FunctionInfo],
     kind: FunctionKind,
+    /// Whether the module has task or mesh shaders. In these, a value that is
+    /// wrongly considered uniform can cause undefined behavior, so some cases
+    /// that WGSL forbids or leaves open are treated as non-uniform. Shaders of
+    /// other modules are not affected.
+    has_mesh_stages: bool,
     graph: Graph,
     /// The value node of each expression that has been evaluated.
     expr_nodes: Vec<Option<NodeId>>,
@@ -88,6 +95,8 @@ pub(super) struct Analyzer<'a> {
     arg_slots: Vec<Option<usize>>,
     /// `Value_return`.
     value_return: Option<NodeId>,
+    /// The contents of the task payload, in a regular function.
+    payload: Option<NodeId>,
     exits: Vec<Exits>,
     /// The potential-trigger-set of each `RequiredToBeUniform.S` node.
     triggers: [Triggers; 3],
@@ -99,6 +108,7 @@ impl<'a> Analyzer<'a> {
         fun: &'a Function,
         info: &'a FunctionInfo,
         summaries: &'a [FunctionSummary],
+        functions: &'a [FunctionInfo],
         kind: FunctionKind,
     ) -> Self {
         let mut graph = Graph::new();
@@ -107,6 +117,7 @@ impl<'a> Analyzer<'a> {
         let mut return_contents = Vec::new();
         let mut arg_slots = Vec::new();
         let mut value_return = None;
+        let mut payload = None;
         if let FunctionKind::Regular = kind {
             let mut next_slot = fun.local_variables.len();
             for arg in fun.arguments.iter() {
@@ -126,6 +137,7 @@ impl<'a> Analyzer<'a> {
             if fun.result.is_some() {
                 value_return = Some(graph.add(NodeKind::Plain));
             }
+            payload = Some(graph.add(NodeKind::Plain));
         }
         graph.begin_interior();
         Analyzer {
@@ -133,7 +145,18 @@ impl<'a> Analyzer<'a> {
             fun,
             info,
             summaries,
+            functions,
             kind,
+            has_mesh_stages: module.entry_points.iter().any(|ep| match ep.stage {
+                crate::ShaderStage::Task | crate::ShaderStage::Mesh => true,
+                crate::ShaderStage::Vertex
+                | crate::ShaderStage::Fragment
+                | crate::ShaderStage::Compute
+                | crate::ShaderStage::RayGeneration
+                | crate::ShaderStage::Miss
+                | crate::ShaderStage::AnyHit
+                | crate::ShaderStage::ClosestHit => false,
+            }),
             graph,
             expr_nodes: vec![None; fun.expressions.len()],
             params,
@@ -141,6 +164,7 @@ impl<'a> Analyzer<'a> {
             return_contents,
             arg_slots,
             value_return,
+            payload,
             exits: Vec::new(),
             triggers: [Triggers::empty(); 3],
         }
@@ -187,6 +211,9 @@ impl<'a> Analyzer<'a> {
             if seen[CF_START.index()] {
                 summary.call_site.get_or_insert(requirement);
             }
+            if self.payload.is_some_and(|payload| seen[payload.index()]) {
+                summary.payload_required.get_or_insert(requirement);
+            }
             for (i, param) in summary.params.iter_mut().enumerate() {
                 if seen[self.params[i].index()] {
                     param.required.get_or_insert(requirement);
@@ -200,6 +227,8 @@ impl<'a> Analyzer<'a> {
         if let Some(value_return) = self.value_return {
             let (seen, _) = self.graph.reach(value_return, &mut vec![false; len]);
             summary.result_may_be_non_uniform = seen[MAY_BE_NON_UNIFORM.index()];
+            summary.result_depends_on_payload =
+                self.payload.is_some_and(|payload| seen[payload.index()]);
             for (i, param) in summary.params.iter_mut().enumerate() {
                 param.result_depends_on_value = seen[self.params[i].index()];
                 // The spec only sets `ParameterReturnContentsRequiredToBeUniform`
@@ -220,6 +249,9 @@ impl<'a> Analyzer<'a> {
                 depends_on_call_site: seen[CF_START.index()],
                 depends_on: Vec::new(),
             };
+            if self.payload.is_some_and(|payload| seen[payload.index()]) {
+                out.depends_on.push(ParamDependency::Payload);
+            }
             for (j, &param) in self.params.iter().enumerate() {
                 let j_u32 = j as u32;
                 if seen[param.index()] {
@@ -260,8 +292,16 @@ impl<'a> Analyzer<'a> {
                 UniformityError::NonUniformArgumentContents { op, index, cause },
                 "requires an argument that points to a uniform value",
             ),
+            RequirementTarget::PayloadContents => (
+                UniformityError::NonUniformPayload { op, cause },
+                "requires a uniform task payload",
+            ),
         };
         let mut error = WithSpan::new(error).with_span(requirement_span, label);
+        let cause_span = violation.cause.map(|(_, span)| span);
+        if let Some(span) = violation.operand.filter(|&span| Some(span) != cause_span) {
+            error = error.with_span(span, "this must be uniform");
+        }
         if let Some(span) = violation.condition {
             error = error.with_span(span, "control flow depends on this value");
         }
@@ -294,6 +334,7 @@ impl<'a> Analyzer<'a> {
         op: &Operation,
         target: RequirementTarget,
         span: Span,
+        operand: Option<Span>,
         node: NodeId,
     ) {
         let Some(index) = severity_index(requirement.severity) else {
@@ -303,6 +344,7 @@ impl<'a> Analyzer<'a> {
             op: op.clone(),
             target,
             span,
+            operand,
         };
         let requirement_node = self.graph.node_to(kind, [node]);
         self.graph
@@ -325,8 +367,20 @@ impl<'a> Analyzer<'a> {
         if let Some(node) = self.expr_nodes[expr.index()] {
             return Some(node);
         }
-        let Expression::FunctionArgument(index) = self.fun.expressions[expr] else {
-            return None;
+        let index = match self.fun.expressions[expr] {
+            Expression::FunctionArgument(index) => index,
+            Expression::Literal(_)
+            | Expression::Constant(_)
+            | Expression::Override(_)
+            | Expression::ZeroValue(_)
+            | Expression::GlobalVariable(_)
+            | Expression::LocalVariable(_) => return None,
+            // The `continuing` block of a loop can use a value from unreachable
+            // code in the body.
+            _ if self.has_mesh_stages => {
+                return Some(self.source(NonUniformCause::Unknown, self.span(expr)));
+            }
+            _ => return None,
         };
         let node = match self.kind {
             FunctionKind::Regular => Some(self.params[index as usize]),
@@ -363,6 +417,7 @@ impl<'a> Analyzer<'a> {
         index: usize,
         stage: crate::ShaderStage,
     ) -> Option<NonUniformCause> {
+        let is_mesh_stage = matches!(stage, crate::ShaderStage::Task | crate::ShaderStage::Mesh);
         let builtin_cause = |builtin| {
             use crate::BuiltIn as Bi;
             let uniform = match builtin {
@@ -373,6 +428,7 @@ impl<'a> Analyzer<'a> {
                         | crate::ShaderStage::Task
                         | crate::ShaderStage::Mesh
                 ),
+                Bi::DrawIndex => is_mesh_stage,
                 _ => false,
             };
             (!uniform).then_some(NonUniformCause::BuiltIn(builtin))
@@ -385,7 +441,13 @@ impl<'a> Analyzer<'a> {
         match (arg.binding.as_ref(), &self.module.types[arg.ty].inner) {
             (None, &crate::TypeInner::Struct { ref members, .. }) => members
                 .iter()
-                .find_map(|member| binding_cause(member.binding.as_ref())),
+                .find_map(|member| binding_cause(member.binding.as_ref()))
+                .map(|cause| match cause {
+                    NonUniformCause::BuiltIn(builtin) if is_mesh_stage && members.len() > 1 => {
+                        NonUniformCause::BuiltInMember(builtin)
+                    }
+                    cause => cause,
+                }),
             (binding, _) => binding_cause(binding),
         }
     }
@@ -418,17 +480,30 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// The node for the contents of the task payload, which are loaded at
+    /// `span`. `None` means that they are uniform.
+    fn payload_contents(&mut self, span: Span) -> Option<NodeId> {
+        match self.kind {
+            FunctionKind::Regular => self.payload,
+            // Mesh shaders can't write to the payload.
+            FunctionKind::EntryPoint(crate::ShaderStage::Mesh) => None,
+            FunctionKind::EntryPoint(_) => Some(self.source(NonUniformCause::TaskPayload, span)),
+        }
+    }
+
     /// The node for the value stored where `pointer` points. `None` means the
     /// stored value is uniform.
     fn contents(&mut self, pointer: Handle<Expression>, state: &State) -> Option<NodeId> {
         let span = self.span(pointer);
         let cause = match self.root(pointer).0 {
             Root::Slot(slot) => return Some(state.slots[slot]),
-            Root::Global(global) => {
-                if is_read_only(self.module.global_variables[global].space) {
-                    return None;
-                }
-                NonUniformCause::MutableGlobal
+            Root::Global(global) => match self.module.global_variables[global].space {
+                crate::AddressSpace::TaskPayload => return self.payload_contents(span),
+                space if is_read_only(space) => return None,
+                _ => NonUniformCause::MutableGlobal,
+            },
+            Root::Argument(crate::AddressSpace::TaskPayload) => {
+                return self.payload_contents(span);
             }
             // The load still depends on the pointer itself, so a non-uniform
             // index in the caller is not lost.
@@ -554,6 +629,9 @@ impl<'a> Analyzer<'a> {
                 return (cf, Behavior::RETURN);
             }
             Statement::EmitMeshTasks { .. } => {
+                if let Some(intrinsic) = statement_intrinsic(statement) {
+                    self.intrinsic(&intrinsic, span, cf);
+                }
                 self.record_return_contents(state);
                 return (cf, Behavior::RETURN);
             }
@@ -581,11 +659,11 @@ impl<'a> Analyzer<'a> {
             | Statement::RayPipelineFunction(_)
             | Statement::HitObject { .. }
             | Statement::DebugPrintf { .. }
-            | Statement::SetMeshOutputs { .. }
             | Statement::SetMeshVertex { .. }
             | Statement::SetMeshPrimitive { .. }
             | Statement::SetMeshPrimitiveIndices { .. } => {}
-            Statement::ControlBarrier(_)
+            Statement::SetMeshOutputs { .. }
+            | Statement::ControlBarrier(_)
             | Statement::Atomic { .. }
             | Statement::WorkGroupUniformLoad { .. }
             | Statement::RayQuery { .. }
@@ -619,7 +697,7 @@ impl<'a> Analyzer<'a> {
                 triggers,
             };
             let target = RequirementTarget::ControlFlow;
-            self.require(requirement, &intrinsic.op, target, span, cf);
+            self.require(requirement, &intrinsic.op, target, span, None, cf);
         }
         for &(index, operand, triggers) in intrinsic.uniform_operands.iter() {
             let requirement = Requirement {
@@ -628,7 +706,27 @@ impl<'a> Analyzer<'a> {
             };
             let value = self.value_at(operand, cf);
             let target = RequirementTarget::Argument(index);
-            self.require(requirement, &intrinsic.op, target, span, value);
+            // These have several operands. The span of a function argument is
+            // where the function declares it.
+            let operand_span = match intrinsic.op {
+                Operation::EmitMeshTasks | Operation::SetMeshOutputs
+                    if !matches!(
+                        self.fun.expressions[operand],
+                        Expression::FunctionArgument(_)
+                    ) =>
+                {
+                    Some(self.span(operand))
+                }
+                _ => None,
+            };
+            self.require(
+                requirement,
+                &intrinsic.op,
+                target,
+                span,
+                operand_span,
+                value,
+            );
         }
     }
 
@@ -654,7 +752,9 @@ impl<'a> Analyzer<'a> {
             _ => {}
         }
         let span = self.span(handle);
-        let intrinsic = expression_intrinsic(expr, |image| self.is_read_write_storage_image(image));
+        let intrinsic = expression_intrinsic(expr, self.has_mesh_stages, |image| {
+            self.is_read_write_storage_image(image)
+        });
         let result = match intrinsic {
             Some(ref intrinsic) => {
                 self.intrinsic(intrinsic, span, cf);
@@ -803,13 +903,19 @@ impl<'a> Analyzer<'a> {
         }
         let exits = self.exits.pop().expect("pushed above");
         outs.extend(exits.breaks);
+        let mut both = body_behavior | continuing_behavior;
+        // A backend or a driver can end or remove a loop without a `break`, so
+        // don't rely on the code after it being unreachable.
+        if self.has_mesh_stages && iterates && !both.contains(Behavior::BREAK) {
+            both |= Behavior::BREAK;
+            outs.push(State { slots: heads });
+        }
         *state = if outs.is_empty() {
             entry
         } else {
             self.join_states(&outs)
         };
 
-        let both = body_behavior | continuing_behavior;
         let behavior = if body_behavior == Behavior::RETURN {
             Behavior::RETURN
         } else if !both.contains(Behavior::BREAK) {
@@ -852,11 +958,20 @@ impl<'a> Analyzer<'a> {
         };
 
         if let Some(requirement) = summary.call_site {
-            self.require(requirement, &op, RequirementTarget::ControlFlow, span, cf);
+            let target = RequirementTarget::ControlFlow;
+            self.require(requirement, &op, target, span, None, cf);
+        }
+        let payload = self.payload_contents(span);
+        if let (Some(requirement), Some(payload)) = (summary.payload_required, payload) {
+            let target = RequirementTarget::PayloadContents;
+            self.require(requirement, &op, target, span, None, payload);
         }
         let mut result_targets = vec![cf];
         if summary.result_may_be_non_uniform {
             result_targets.push(self.source(NonUniformCause::Result(op.clone()), span));
+        }
+        if summary.result_depends_on_payload {
+            result_targets.extend(payload);
         }
 
         let values: Vec<NodeId> = arguments
@@ -881,7 +996,7 @@ impl<'a> Analyzer<'a> {
             let index = i as u32;
             if let Some(requirement) = param.required {
                 let target = RequirementTarget::Argument(index);
-                self.require(requirement, &op, target, span, values[i]);
+                self.require(requirement, &op, target, span, None, values[i]);
             }
             if param.result_depends_on_value {
                 result_targets.push(values[i]);
@@ -918,6 +1033,7 @@ impl<'a> Analyzer<'a> {
                         .copied()
                         .flatten()
                         .map(|(_, _, before)| before),
+                    ParamDependency::Payload => payload,
                 };
                 targets.extend(node);
             }
@@ -948,19 +1064,56 @@ impl<'a> Analyzer<'a> {
             state.slots[slot] = self.graph.join(&targets);
         }
 
+        if self.has_mesh_stages {
+            for slot in self.aliased_slots(function, &pointees) {
+                let cause = NonUniformCause::AliasedPointers {
+                    function: name.clone(),
+                };
+                let source = self.source(cause, span);
+                state.slots[slot] = source;
+                result_targets.push(source);
+            }
+        }
+
         for (i, param) in summary.params.iter().enumerate().take(arguments.len()) {
             if let (Some(requirement), Some((slot, _, _))) = (param.contents_required, pointees[i])
             {
                 // The spec requires `Vout(call)` to be uniform. This might not
                 // be right: the callee reads the contents from before the call.
                 let target = RequirementTarget::ArgumentContents(i as u32);
-                self.require(requirement, &op, target, span, state.slots[slot]);
+                self.require(requirement, &op, target, span, None, state.slots[slot]);
             }
         }
 
         if let Some(result) = result {
             self.expr_nodes[result.index()] = Some(self.graph.join(&result_targets));
         }
+    }
+
+    /// Return the variables that a call to `function` writes to, and that
+    /// several of its arguments point to.
+    ///
+    /// WGSL forbids such a call, but Naga doesn't check that. The summary of
+    /// the function assumes that no two parameters point to the same variable.
+    fn aliased_slots(
+        &self,
+        function: Handle<Function>,
+        pointees: &[Option<(usize, bool, NodeId)>],
+    ) -> Vec<usize> {
+        let Some(info) = self.functions.get(function.index()) else {
+            return Vec::new();
+        };
+        let mut slots: Vec<(usize, bool)> = pointees
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pointee)| pointee.map(|(slot, _, _)| (slot, info.writes_argument(i))))
+            .collect();
+        slots.sort_unstable();
+        slots
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|uses| uses.len() > 1 && uses.iter().any(|&(_, is_written)| is_written))
+            .map(|uses| uses[0].0)
+            .collect()
     }
 }
 
@@ -1036,8 +1189,11 @@ fn push_operands(expr: &Expression, out: &mut Vec<Handle<Expression>>) {
         }
         E::ImageQuery { image, ref query } => {
             out.push(image);
-            if let crate::ImageQuery::Size { level: Some(level) } = *query {
-                out.push(level);
+            match *query {
+                crate::ImageQuery::Size { level } => out.extend(level),
+                crate::ImageQuery::NumLevels
+                | crate::ImageQuery::NumLayers
+                | crate::ImageQuery::NumSamples => {}
             }
         }
         E::Unary { expr, .. } => out.push(expr),

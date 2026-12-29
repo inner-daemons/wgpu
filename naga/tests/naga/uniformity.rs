@@ -506,7 +506,7 @@ fn writable_pointer_parameters() {
             sync(&payload);
             emitMeshTasks(1, 1, 1);
         }",
-        "a load through a pointer argument in the `task_payload` address space",
+        "a load from the task payload in a task shader",
     );
 }
 

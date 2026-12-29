@@ -29,6 +29,8 @@ pub(super) enum NodeKind {
         op: Operation,
         target: RequirementTarget,
         span: Span,
+        /// The span of the operand that must be uniform, if it is worth showing.
+        operand: Option<Span>,
     },
     /// The control flow of a branch, which depends on a condition.
     Condition {
@@ -58,6 +60,7 @@ pub(super) struct Graph {
 /// [`MAY_BE_NON_UNIFORM`].
 pub(super) struct Violation<'a> {
     pub requirement: Option<(&'a Operation, &'a RequirementTarget, Span)>,
+    pub operand: Option<Span>,
     pub condition: Option<Span>,
     pub cause: Option<(&'a NonUniformCause, Span)>,
 }
@@ -161,6 +164,7 @@ impl Graph {
     fn violation(&self, path: &[NodeId]) -> Violation<'_> {
         let mut violation = Violation {
             requirement: None,
+            operand: None,
             condition: None,
             cause: None,
         };
@@ -171,8 +175,10 @@ impl Graph {
                     ref op,
                     ref target,
                     span,
+                    operand,
                 } => {
                     violation.requirement.get_or_insert((op, target, span));
+                    violation.operand = violation.operand.or(operand);
                 }
                 NodeKind::Condition { span } => {
                     violation.condition.get_or_insert(span);

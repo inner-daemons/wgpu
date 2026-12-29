@@ -35,15 +35,17 @@ pub(super) enum FunctionKind {
 /// Analyze the uniformity of `function`.
 ///
 /// `summaries` holds the result of this function for every function in
-/// `module.functions` that precedes `function`.
+/// `module.functions` that precedes `function`, and `functions` holds their
+/// [`FunctionInfo`].
 pub(super) fn analyze_function(
     module: &Module,
     function: &Function,
     info: &FunctionInfo,
     summaries: &[FunctionSummary],
+    functions: &[FunctionInfo],
     kind: FunctionKind,
 ) -> Result<FunctionSummary, WithSpan<UniformityError>> {
-    walk::Analyzer::new(module, function, info, summaries, kind).run()
+    walk::Analyzer::new(module, function, info, summaries, functions, kind).run()
 }
 
 /// An operation that requires uniformity, or that produces a value that may
@@ -62,6 +64,8 @@ pub enum Operation {
     CooperativeMatrix,
     RayQuery,
     HitObject,
+    EmitMeshTasks,
+    SetMeshOutputs,
     Call { name: String },
     Unknown,
 }
@@ -87,6 +91,8 @@ impl fmt::Display for Operation {
             Self::CooperativeMatrix => f.write_str("a cooperative matrix operation"),
             Self::RayQuery => f.write_str("a ray query"),
             Self::HitObject => f.write_str("a hit object query"),
+            Self::EmitMeshTasks => f.write_str("`emitMeshTasks`"),
+            Self::SetMeshOutputs => f.write_str("`setMeshOutputs`"),
             Self::Call { ref name } => write!(f, "a call to `{name}`"),
             Self::Unknown => f.write_str("an operation"),
         }
@@ -101,11 +107,19 @@ pub enum NonUniformCause {
     /// A load through a pointer argument in a mutable address space.
     PointerArgumentLoad(crate::AddressSpace),
     BuiltIn(crate::BuiltIn),
+    /// A built-in value in a structure parameter of a task or mesh shader.
+    BuiltInMember(crate::BuiltIn),
     UserDefinedInput,
+    /// A load from the task payload, outside of a mesh shader.
+    TaskPayload,
     Result(Operation),
     PointerArgument {
         function: String,
         index: u32,
+    },
+    /// A call with several pointers to the same variable, which writes to it.
+    AliasedPointers {
+        function: String,
     },
     Unknown,
 }
@@ -129,6 +143,13 @@ impl fmt::Display for NonUniformCause {
                     builtin.to_wgsl_for_diagnostics()
                 )
             }
+            Self::BuiltInMember(builtin) => write!(
+                f,
+                "the built-in value `{}`, which makes every member of its structure non-uniform. \
+                    Use a separate parameter for each uniform built-in value.",
+                builtin.to_wgsl_for_diagnostics()
+            ),
+            Self::TaskPayload => f.write_str("a load from the task payload in a task shader"),
             Self::UserDefinedInput => f.write_str("a user-defined shader input"),
             Self::Result(ref op) => write!(f, "the result of {op}"),
             Self::PointerArgument {
@@ -137,6 +158,10 @@ impl fmt::Display for NonUniformCause {
             } => write!(
                 f,
                 "the value that `{function}` stores through its argument {index}"
+            ),
+            Self::AliasedPointers { ref function } => write!(
+                f,
+                "a call to `{function}` with several pointers to a variable that it writes to"
             ),
             Self::Unknown => f.write_str("an unknown value"),
         }
@@ -149,6 +174,7 @@ enum RequirementTarget {
     ControlFlow,
     Argument(u32),
     ArgumentContents(u32),
+    PayloadContents,
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -173,6 +199,13 @@ pub enum UniformityError {
     NonUniformArgumentContents {
         op: Operation,
         index: u32,
+        cause: NonUniformCause,
+    },
+    #[error(
+        "The task payload must be uniform for {op}, but it may be non-uniform because of {cause}"
+    )]
+    NonUniformPayload {
+        op: Operation,
         cause: NonUniformCause,
     },
 }

@@ -37,6 +37,13 @@ pub(in crate::valid) struct FunctionSummary {
     /// `ReturnValueMayBeNonUniform`.
     pub(super) result_may_be_non_uniform: bool,
     pub(super) params: Vec<ParamSummary>,
+    /// The contents of the task payload must be uniform.
+    ///
+    /// The payload behaves like a parameter that every function has, because
+    /// only the stage of the entry point decides whether it is uniform.
+    pub(super) payload_required: Option<Requirement>,
+    /// The result depends on the contents of the task payload.
+    pub(super) result_depends_on_payload: bool,
 }
 
 impl FunctionSummary {
@@ -61,6 +68,8 @@ impl FunctionSummary {
                 };
                 params
             ],
+            payload_required: Some(requirement),
+            result_depends_on_payload: true,
         }
     }
 }
@@ -94,6 +103,7 @@ pub(super) struct PointerOut {
 pub(super) enum ParamDependency {
     Value(u32),
     Contents(u32),
+    Payload,
 }
 
 /// The uniformity of an operation's result.
@@ -140,10 +150,12 @@ impl Intrinsic {
 /// operations require uniform control flow without a way to filter the
 /// diagnostic.
 ///
+/// `has_mesh_stages` tells whether the module has task or mesh shaders.
 /// `is_read_write_storage_image` tells whether an image expression has a
 /// read-write storage texture type.
 pub(super) fn expression_intrinsic(
     expr: &Expression,
+    has_mesh_stages: bool,
     is_read_write_storage_image: impl FnOnce(Handle<Expression>) -> bool,
 ) -> Option<Intrinsic> {
     use IntrinsicResult as R;
@@ -173,6 +185,10 @@ pub(super) fn expression_intrinsic(
         Expression::RayQueryGetIntersection { .. } | Expression::RayQueryVertexPositions { .. } => {
             Intrinsic::new(Operation::RayQuery, None, R::NonUniform)
         }
+        // Other shaders have always been allowed to treat this as uniform.
+        Expression::RayQueryGetCurrentTMax { .. } if has_mesh_stages => {
+            Intrinsic::new(Operation::RayQuery, None, R::NonUniform)
+        }
         Expression::HitObjectQuery { .. } => {
             Intrinsic::new(Operation::HitObject, None, R::NonUniform)
         }
@@ -195,6 +211,13 @@ pub(super) fn statement_intrinsic(statement: &Statement) -> Option<Intrinsic> {
         );
         intrinsic.result_expr = Some(result);
         intrinsic
+    };
+    let mesh = |op, operands: &[Handle<Expression>]| Intrinsic {
+        uniform_operands: (0..)
+            .zip(operands)
+            .map(|(index, &operand)| (index, operand, Triggers::UNNAMED))
+            .collect(),
+        ..Intrinsic::new(op, Some(Triggers::UNNAMED), R::Uniform)
     };
     Some(match *statement {
         Statement::ControlBarrier(barrier) => {
@@ -254,6 +277,14 @@ pub(super) fn statement_intrinsic(statement: &Statement) -> Option<Intrinsic> {
             result_expr: Some(result),
             ..Intrinsic::new(Operation::RayQuery, None, R::NonUniform)
         },
+        // The rules for where these can be already guarantee uniform control flow.
+        Statement::EmitMeshTasks {
+            group_count: [x, y, z],
+        } => mesh(Operation::EmitMeshTasks, &[x, y, z]),
+        Statement::SetMeshOutputs {
+            vertex_count,
+            primitive_count,
+        } => mesh(Operation::SetMeshOutputs, &[vertex_count, primitive_count]),
         _ => return None,
     })
 }

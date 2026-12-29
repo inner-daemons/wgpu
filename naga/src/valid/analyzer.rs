@@ -755,8 +755,9 @@ impl FunctionInfo {
                     // local data is non-uniform
                     As::Function | As::Private | As::RayPayload | As::IncomingRayPayload => false,
                     // workgroup memory is exclusively accessed by the group
-                    // task payload memory is very similar to workgroup memory
-                    As::WorkGroup | As::TaskPayload => true,
+                    As::WorkGroup => true,
+                    // task shaders write to it, and this doesn't know the stage
+                    As::TaskPayload => false,
                     // uniform data
                     As::Uniform | As::Immediate => true,
                     // storage data is only uniform when read-only

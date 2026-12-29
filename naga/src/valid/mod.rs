@@ -81,6 +81,8 @@ bitflags::bitflags! {
         /// the [uniformity analysis] of the WGSL specification.
         ///
         /// The analysis applies WGSL's rules to modules from every frontend.
+        /// It also requires uniform arguments for `emitMeshTasks` and
+        /// `setMeshOutputs`.
         ///
         /// [uniformity analysis]: https://www.w3.org/TR/WGSL/#uniformity
         const CONTROL_FLOW_UNIFORMITY = 0x4;
@@ -965,6 +967,7 @@ impl Validator {
                             fun,
                             &info,
                             &uniformity_summaries,
+                            &mod_info.functions,
                             uniformity::FunctionKind::Regular,
                         )
                         .map_err(WithSpan::into_other)?;
@@ -1009,6 +1012,7 @@ impl Validator {
                             &ep.function,
                             &info,
                             &uniformity_summaries,
+                            &mod_info.functions,
                             uniformity::FunctionKind::EntryPoint(ep.stage),
                         )
                         .map_err(|error| {

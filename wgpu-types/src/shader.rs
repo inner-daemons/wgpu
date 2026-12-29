@@ -71,10 +71,15 @@ pub struct ShaderRuntimeChecks {
     /// in uniform control flow. Otherwise, the behavior is undefined. Shaders
     /// translated from other languages may not follow WGSL's uniformity rules.
     ///
+    /// For task and mesh shaders, the caller **MUST** also ensure that the
+    /// arguments of `emitMeshTasks` and `setMeshOutputs` are the same in all
+    /// invocations of a workgroup. Otherwise, the behavior is undefined.
+    ///
     /// This should usually be false for shaders translated from SPIR-V or other
     /// languages. SPIR-V doesn't carry WGSL's uniformity guarantees, and the
     /// SPIR-V frontend can't prove uniformity (see
-    /// <https://github.com/gfx-rs/wgpu/issues/4317>).
+    /// <https://github.com/gfx-rs/wgpu/issues/4317>). For mesh shaders, this is
+    /// only safe if the original shader followed the rules above.
     ///
     /// [uniformity analysis]: https://www.w3.org/TR/WGSL/#uniformity
     pub uniformity_analysis: bool,

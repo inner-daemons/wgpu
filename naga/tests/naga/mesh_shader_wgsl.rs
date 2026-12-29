@@ -454,7 +454,7 @@ fn per_primitive_interpolation() {
 
 #[test]
 fn emit_mesh_tasks_arguments() {
-    for arguments in ["1, un.x, 2u", "lid, C, N", "0, 0, 0"] {
+    for arguments in ["1, un.x, 2u", "un.y, C, N", "0, 0, 0"] {
         check_valid(&task(&format!("emitMeshTasks({arguments});")));
     }
 
@@ -945,7 +945,7 @@ fn round_trip() {
     assert_eq!(count, 25);
 
     // Every operand is different.
-    check_round_trip(&task("emitMeshTasks(5, lid + 6, un.y);"));
+    check_round_trip(&task("emitMeshTasks(5, un.x + 6, un.y);"));
     check_round_trip(&entry_point(
         MESH,
         "setMeshOutputs(un.z, 2);

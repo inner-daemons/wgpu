@@ -40,12 +40,13 @@ const PRELUDE: &str = "
 ";
 const INPUTS: &str =
     "@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3<u32>";
-const TASK: &str = "@task @payload(pl) @workgroup_size(4)";
-const MESH: &str = "@mesh(triangles) @vertices(4, V) @primitives(2, P) @workgroup_size(4)";
-const EMIT: &str = "emitMeshTasks(1, 1, 1);";
-const SET: &str = "setMeshOutputs(3, 1);";
+pub(super) const TASK: &str = "@task @payload(pl) @workgroup_size(4)";
+pub(super) const MESH: &str =
+    "@mesh(triangles) @vertices(4, V) @primitives(2, P) @workgroup_size(4)";
+pub(super) const EMIT: &str = "emitMeshTasks(1, 1, 1);";
+pub(super) const SET: &str = "setMeshOutputs(3, 1);";
 
-fn module(items: &str) -> String {
+pub(super) fn module(items: &str) -> String {
     format!("{EXTENSIONS} {PRELUDE} {items}")
 }
 
@@ -61,7 +62,7 @@ fn mesh(body: &str) -> String {
     module(&entry_point(MESH, body))
 }
 
-fn validator(capabilities: Capabilities) -> Validator {
+pub(super) fn validator(capabilities: Capabilities) -> Validator {
     let mut validator = Validator::new(ValidationFlags::all(), capabilities);
     validator
         .subgroup_stages(naga::valid::ShaderStages::all())
@@ -70,12 +71,12 @@ fn validator(capabilities: Capabilities) -> Validator {
 }
 
 #[track_caller]
-fn parse(source: &str) -> Module {
+pub(super) fn parse(source: &str) -> Module {
     parse_str(source).unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)))
 }
 
 #[track_caller]
-fn check_valid(source: &str) -> (Module, naga::valid::ModuleInfo) {
+pub(super) fn check_valid(source: &str) -> (Module, naga::valid::ModuleInfo) {
     let module = parse(source);
     match validator(Capabilities::all()).validate(&module) {
         Ok(info) => (module, info),
@@ -84,7 +85,7 @@ fn check_valid(source: &str) -> (Module, naga::valid::ModuleInfo) {
 }
 
 /// Return the innermost message of an error.
-fn innermost(error: &ValidationError) -> String {
+pub(super) fn innermost(error: &ValidationError) -> String {
     let mut error: &dyn core::error::Error = error;
     while let Some(source) = error.source() {
         error = source;
