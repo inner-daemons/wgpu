@@ -109,7 +109,7 @@ called `mesh_shader`. Built-ins that also exist without mesh shaders keep their 
 
 Task and mesh shaders may use everything that compute shaders may use, including workgroup
 memory, storage writes, atomics, barriers and subgroup operations. The exception is quad operations (`quadBroadcast`, `quadSwapX` and
-so on), which are an error in both stages on all backends. **Chosen for now** Several Vulkan drivers report `quadOperationsInAllStages` as false, and the specification doesn't
+so on), which are an error in both stages on all backends. Several Vulkan drivers report `quadOperationsInAllStages` as false, and the specification doesn't
 clearly say what that means for task and mesh shaders.
 
 ### 3.1 The `task_payload` address space
