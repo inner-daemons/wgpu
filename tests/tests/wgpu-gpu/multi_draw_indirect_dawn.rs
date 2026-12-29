@@ -592,9 +592,13 @@ static MULTI_DRAW_INDIRECT_DAWN: GpuTestConfiguration = GpuTestConfiguration::ne
                 check_pass(&ctx, pass, variant, &mut failures).await;
             }
             check_encode_then_submit(&ctx, variant, &mut failures).await;
+            // Textured variants can't use ICBs, and wgpu-hal frees ICBs that
+            // were unused for 2 seconds, so don't wait for those variants.
+            if variant.padded && !variant.textured {
+                assert_icb_used(&ctx);
+            }
         }
         report(failures);
-        assert_icb_used(&ctx);
     });
 
 #[apply(gpu_test!)]
