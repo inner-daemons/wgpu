@@ -5,12 +5,11 @@ Status: draft for discussion. Nothing here is implemented. It replaces the desig
 
 This is both a wgpu implementation plan and a superset of what an upstream WebGPU proposal
 would need. Sections 2 to 5 are the proposal. Sections 6 to 9 are the wgpu plan. Section 10
-lists alternatives and section 11 the open questions.
+lists alternatives and section 11 what is left for later.
 
 Labels used below:
 
 - **Decided**: agreed on, change only deliberately.
-- **Proposed**: a suggestion that has not been agreed on yet.
 - **Research**: needs facts or measurements first.
 
 ## 1. Goals
@@ -31,7 +30,7 @@ Not goals for this draft:
 - Landing in wgpu. The first implementation is a prototype.
 - Apple devices without hardware mesh shaders (before Apple9), and Intel Macs. **Decided**
 - Mesh shader queries. **Decided**
-- Multiview. Deferred, see section 11.1. **Decided**
+- Multiview. Deferred, see section 11. **Decided**
 
 ## 2. Example
 
@@ -171,8 +170,8 @@ An entry point with `@mesh(topology)` must have:
 For example, `@mesh(triangles) @vertices(64, VertexOutput) @primitives(124, PrimitiveOutput)`.
 **Decided**
 
-It has `@payload(variable)` exactly when the pipeline has a task shader. The types on both sides must
-have the same size.
+It has `@payload(variable)` exactly when the pipeline has a task shader, so it can't have a payload
+without one. The types on both sides must have the same size. **Decided**
 
 `topology` is `triangles`, `lines` or `points`. `points` is part of the first version, as a separate
 feature because D3D12 doesn't support it. It also uses up one output location per vertex, see section
@@ -193,6 +192,9 @@ one of:
 | `@location(n) @interpolate(per_primitive)` | any type allowed for user-defined IO | Passed to the fragment shader            |
 | `@builtin(cull_primitive)`                 | `bool`                               | If true, the primitive is not rasterized |
 | `@builtin(primitive_index)`                | `u32`                                | The fragment shader's `primitive_index`  |
+
+`primitive_index` is an output so that fragment shaders that use it also work with mesh pipelines.
+**Decided**
 
 Every `@location` member must spell out `@interpolate(per_primitive)`, so that a structure can be
 shared with the fragment shader. **Decided**
@@ -236,6 +238,8 @@ Other rules:
 
 - Any function may call them, at any point after `setMeshOutputs`, in non-uniform control flow
   too.
+- The index `i` is a `u32`, and an `i32` is not accepted. An abstract integer converts to `u32` as usual.
+  **Decided**
 - Helper functions follow ordinary type checking. A function that uses a setter, directly or through
   other functions, can only be called from entry points that match what the setter takes:
   `setVertex` needs the same vertex type, `setPrimitive` the same primitive type, and
@@ -255,7 +259,7 @@ Other rules:
 ### 3.4 Fragment shaders
 
 - `@interpolate(per_primitive)` is allowed on user-defined inputs. It replaces the current
-  `@per_primitive` attribute. **Decided** in direction, the name is open.
+  `@per_primitive` attribute. **Decided**
 - It can't be combined with a sampling parameter, and integer types don't also need `flat`.
 - Such an input must match a member of `P` in location, type and interpolation.
 - `@builtin(primitive_index)` can be used in a mesh pipeline only if `P` contains it.
@@ -589,7 +593,7 @@ fallback is to track which elements were written and zero the rest at the end.
 
 ### 7.1 IR
 
-**Proposed**:
+**Decided**:
 
 - `Statement::EmitMeshTasks { group_count: [Handle<Expression>; 3] }`
 - `Statement::SetMeshOutputs { vertex_count, primitive_count }`
@@ -722,6 +726,8 @@ Also:
 - Non-uniform arguments, including values that come from the payload in each stage
 - Counts of zero, at the maximum and above it, including zero vertices with a nonzero primitive count
 - Out-of-range output and vertex indices
+- An `i32` setter index, which is rejected
+- A mesh shader with a payload in a pipeline without a task shader, which is rejected
 - Outputs that are never written: they must be zero
 - Zero-initialization order: one invocation zeroes an element, another writes it (low priority, mainly
   on Vulkan and Metal)
@@ -767,9 +773,9 @@ or use templates in HLSL and MSL. Inlining needs no extra work per backend.
 
 **A separate `@topology` attribute.** Replaced by the argument of `@mesh`.
 
-## 11. Open questions
+## 11. Left for later
 
-### 11.1 Multiview
+### Multiview
 
 At least one wgpu user combines mesh shaders with multiview for VR, so this needs a real answer
 after the first draft.
@@ -792,14 +798,9 @@ The location rule in section 5.2 has to include that.
 Still to answer: whether multiview lowers other limits, how support differs between drivers, and what
 Metal allows.
 
-### 11.2 Others
+### Layers
 
-1. Is `per_primitive` the right name for the interpolation type?
-2. Should setters also accept `i32` indices, as array indexing does?
-3. Is `primitive_index` worth having as an output? It mainly helps to share fragment shaders with
-   vertex pipelines.
-4. Should a pipeline be allowed to have a payload in the mesh shader without a task shader?
-5. Should the layer (`render_target_array_index`) be an output at some point?
+The layer (`render_target_array_index`) is not an output in this version. **Decided**
 
 ## 12. Note: leaving room for dropping side effects
 

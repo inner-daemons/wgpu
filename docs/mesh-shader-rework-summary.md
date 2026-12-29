@@ -1,7 +1,7 @@
 # Mesh shader rework: short version
 
 A summary of [the full draft](mesh-shader-rework.md), which has the details and reasons. Section
-numbers refer to it. **(proposed)** marks what hasn't been agreed on yet.
+numbers refer to it.
 
 ## Shape
 
@@ -107,7 +107,7 @@ device names in the Vulkan database can go above 8. With 256 vertices and 256 pr
 ## Naga (sections 6 and 7)
 
 - A rewrite. The current code is only a loose reference.
-- Five new statements, one for each function above. **(proposed)**
+- Five new statements, one for each function above.
 - One shared IR pass inlines every function that calls a setter, then adds the clamps, checks and
   zero-initialization. Backends then translate the statements directly. Inlining is needed because the
   backends depend on more than the helper rule does, such as the maximum counts.
@@ -125,15 +125,10 @@ device names in the Vulkan database can go above 8. With 256 vertices and 256 pr
 
 ## Left for later
 
-- **Multiview** (11.1): the direction is to follow Vulkan and D3D12, so no `view_index` in task shaders,
+- **Multiview** (11): the direction is to follow Vulkan and D3D12, so no `view_index` in task shaders,
   and in mesh shaders it can't affect counts, output slots or indices.
+- **Layers** (11): `render_target_array_index` is not an output in this version.
 - **Zero-initialization order** (6.4): we assume that a barrier orders output writes on every API.
   Testing it is low priority and blocks nothing.
 - **Dropping side effects** (12): we may want to let implementations end a shader early when a count is
   zero.
-
-## Please decide
-
-- The IR statements (7.1).
-- The questions in section 11.2, such as the name `per_primitive` and whether `primitive_index` is worth
-  keeping.
