@@ -26,7 +26,7 @@ the step.
 | -------------------------------- | ----------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0: lavapipe                      | Done        | 1823efe8f | lavapipe 26.2.6 needs no skip, also for a shader that reads the index before a barrier. The validators check mesh snapshots with Vulkan 1.3 rules and with DXC `-O3`                                  | Mesh shader GPU tests pass on lavapipe and an M3. On a Mac, `spirv-as` rejects a literal in six f16 snapshots without mesh shaders                                                                                                                 |
 | 1: base pull requests            | Done        | eedd5d59c | All six pull requests are merged, with the fix for section 1.8. On Metal, count draws read the validated copies through indirect command buffers. Mesh count draws work too, without validation       | Clippy, 496 naga and 69 wgpu-core tests, and the validators for DXC and MSL pass. Mesh, multiview and multi-draw GPU tests pass on an M3 and lavapipe. On KosmicKrisp, 12 new indirect draw tests fail (#9187) and are marked as expected failures |
-| 2: IR, flags, old design removed | Done        |           | The five statements, `PerPrimitive` as an interpolation, and the two runtime checks. The old syntax, output variable and backend code are gone. Every backend returns an error for the new statements | Clippy, 512 naga tests (with I08 and I12) and 69 wgpu-core tests pass. The multiview, indirect draw and primitive index GPU tests pass on an M3 (Metal, KosmicKrisp) and lavapipe. Tests with the old syntax are skipped                           |
+| 2: IR, flags, old design removed | Done        | a20c068ae | The five statements, `PerPrimitive` as an interpolation, and the two runtime checks. The old syntax, output variable and backend code are gone. Every backend returns an error for the new statements | Clippy, 512 naga tests (with I08 and I12) and 69 wgpu-core tests pass. The multiview, indirect draw and primitive index GPU tests pass on an M3 (Metal, KosmicKrisp) and lavapipe. Tests with the old syntax are skipped                           |
 | 3: WGSL frontend and backend     | Not started |           |                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 4: validator                     | Not started |           |                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 4b: check of `view_index`        | Not started |           |                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
@@ -316,6 +316,10 @@ Out of scope. Such pipelines will probably not be allowed any more, so nothing h
 
 **Recommendation**: set the override fields to `None`, and add an error for 0. The spec says when the errors appear: a constant is a shader-creation error if it is 0 or negative, and everything else is a pipeline-creation error.
 
+Step 2 did this, with one gap for step 4: `process_overrides` returns early in two places, when the module has no overrides, and when none are left after
+compaction. Both leave an override field that points to a constant expression unresolved, so a maximum of 0 passes. The WGSL frontend never creates such a field,
+because it puts constants straight into `max_vertices` and `max_primitives`, but other IR can have one.
+
 ### 1.20 16-bit outputs on Vulkan
 
 `V` and `P` allow every type for user-defined IO, including `f16`. Without `storageInputOutput16`, naga converts
@@ -572,6 +576,8 @@ as a whole. These files have such code but probably need no change: `player/src/
 - naga: `naga/tests/naga/{wgsl_errors,validation}.rs`.
 - GPU: `tests/tests/wgpu-gpu/mesh_shader/`, `draw_index.rs`, `primitive_index.rs`, `bind_groups.rs`.
 - API: `tests/tests/wgpu-validation/api/{mesh_shader,experimental}.rs`.
+- naga input: `unrestricted-pointer-parameters-task-payload.{wgsl,toml}`, for pointer parameters to the payload, in all four outputs. Step 2 deleted it, and
+  step 3 rewrites it.
 - #10355 adds `mesh_shader/task_payload_pointer.wgsl`, and #10800 adds tests of its own.
 
 ## 4. IR
@@ -1857,7 +1863,12 @@ wgpu-core stay as they are until step 10, but read the new `MeshStageInfo`. The 
 the IR and WGSL output. _Done when_ W01, W02, W07, W08, W12, W22, W27 and W31 pass, I14 passes for S01 to S24, and every error of section 5.3 has a test.
 
 **Step 4: validator.** Sections 6.1, 6.2 and 6.4, section 1.17, and the quad operations of section 1.13. It needs only the IR, and can use modules built by hand until
-step 3 is merged. `view_index` is rejected in task shaders and accepted in mesh shaders. _Done when_ the rest of W, I01, I02, I03, I19 and V01 pass.
+step 3 is merged. `view_index` is rejected in task shaders and accepted in mesh shaders. Two more things about the maximum counts:
+
+- Resolve the override fields on both early returns of `process_overrides` too (section 1.19), or have `validate_resolved_overrides` reject a module that still has one.
+- Reject maximums from overrides that aren't integers. `f32` and `bool` pass today, and fail at pipeline creation with a wrong message.
+
+_Done when_ the rest of W, I01, I02, I03, I19 and V01 pass.
 
 **Step 4b: check of `view_index`.** Section 6.5. Multiview works without it, but undefined behavior is then possible, so say so in the feature's
 documentation until this is done. Update the comment of `ShaderRuntimeChecks::uniformity_analysis`: turning it off also turns off the rules of spec 3.6, and breaking
@@ -1877,10 +1888,11 @@ pixels here, before the other backends start, is worth porting the test harness 
 
 **Step 7: HLSL.** Section 8.2, and sections 1.2, 1.5, 1.9 and 1.23. _Done when_ the HLSL output of all of S and V20 that supports HLSL
 passes DXC with `-Od` and `-O3`, S19 also with shader model 6.9, V22 passes, and R02, R04, R07 and all of B except B01 pass on WARP. B14
-decides there whether unread outputs can stay (section 1.12).
+decides there whether unread outputs can stay (section 1.12). Also test that a fragment entry point can still be written when the module has an unused helper
+with mesh statements and `PassOptions::compact` is off.
 
 **Step 8: MSL.** Section 8.3. _Done when_ the MSL output of all of S compiles, B except B01 passes on an M3, and the open questions of
-section 1.16 are answered there as far as possible (O09, O11, G05, L03, L13 and V19 help).
+section 1.16 are answered there as far as possible (O09, O11, G05, L03, L13 and V19 help). The test with the unused helper from step 7 passes for MSL too.
 
 **Step 8b: early benchmark.** A small part of step 13, so that a problem shows early: P01 with 64/124 and workgroup sizes 64 and 128 on an M3, against trunk, and
 the same with each of the two flags off (P03 and P04, without the temporary builds). If the checks or the zeroing cost more than a few percent of the GPU time,
@@ -1899,8 +1911,9 @@ mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgp
 **Step 11: GPU tests, example, documentation.** Port `tests/tests/wgpu-gpu/mesh_shader`, the example, and
 `wgpu/src/documentation/extensions/mesh_shading.rs`, and add changelog fragments. `view_index` no longer works in task shaders, so change
 #10804's `wgpu/src/documentation/extensions/multiview.rs` and the comment of `Features::MULTIVIEW`, which says "vertex, fragment, task and mesh shaders". The first should also
-name the rules of spec 3.6. _Done when_ B (now with B01), L, O, X and R pass with priority M, and G
-without its indirect draws, on lavapipe and WARP in CI and on an Apple9 or newer Mac by hand.
+name the rules of spec 3.6. Port `PRIMITIVE_INDEX_MESH_NOT_FRAGMENT` (`tests/tests/wgpu-gpu/primitive_index.rs`) to expect success (B14). Check the changelog fragments
+`hlsl-msl-mesh-task-nested-inputs.md` and `msl-mesh-clip-distances.md`, because this branch deletes the code that they describe.
+_Done when_ B (now with B01), L, O, X and R pass with priority M, and G without its indirect draws, on lavapipe and WARP in CI and on an Apple9 or newer Mac by hand.
 
 V15 to V19 need multiview, so they run on WARP, on a Mac and on a real Vulkan device. lavapipe doesn't support it.
 
