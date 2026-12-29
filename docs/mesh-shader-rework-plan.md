@@ -159,9 +159,13 @@ only value on D3D12.
 
 ### 1.7 `bool` is counted as one byte
 
-**Decided**: 4 bytes for all limits, in compute shaders too. The wgpu manager makes that fix separately
-(`.manager/bool-workgroup-size.md`). Step 10 depends on it: C25 can't pass before. Offsets and strides are affected as well, because a
-`struct { a: bool, b: bool, c: u32 }` has 8 bytes in naga and 12 in WGSL and HLSL. `BOOL_WIDTH` itself doesn't change.
+**Decided**: 4 bytes for all limits, in compute shaders too. The fix is in now, cherry-picked from the wgpu manager's branch: `wgsl_type_sizes` in
+`wgpu-core/src/validation.rs`. Step 10 depends on it for C25. Offsets and strides are affected as well, because a
+`struct { a: bool, b: bool, c: u32 }` has 8 bytes in naga and 12 in WGSL and HLSL. `BOOL_WIDTH` itself doesn't change. naga still doesn't see every
+`@align` (#4377), so the size of a structure with `bool` and `@align` can come out too small.
+
+**Decided**: a payload may contain `bool`, like workgroup memory. WGSL allows `bool` there, both stages must declare the same type, so the layout can't be
+observed, and the limits count it as 4 bytes.
 
 ### 1.8 Passes rerun the uniformity analysis
 
@@ -1831,6 +1835,7 @@ shader with the old syntax is marked as skipped, in one commit in step 2. Nothin
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | The cases for mesh shaders in `naga/tests/naga/wgsl_errors.rs`                                                                                                        | Step 3    |
 | `tests/tests/wgpu-validation/api/mesh_shader.rs`, on the noop backend. The two tests about binding visibility have no shader and keep running                         | Step 10   |
+| `tests/tests/wgpu-validation/api/workgroup_memory_limits.rs`: `task_payload_bool_array_limit` and `task_payload_sizes_must_match` (section 1.7) | Step 10   |
 | `tests/tests/wgpu-gpu/`: `mesh_shader`, the mesh cases of `primitive_index.rs` and `draw_index.rs`, and `multiview/mesh.wgsl` of #10804. Also the mesh shader example, and its shader in `naga/tests/naga/example_wgsl.rs` | Step 11   |
 | The tests of the handed-over work, including I18 and I20 on the noop backend                                                                                          | Step 12   |
 
@@ -1848,7 +1853,7 @@ shader with the old syntax is marked as skipped, in one commit in step 2. Nothin
 | 8    | MSL                                      | 6                                 | 4b, 5, 7, 10      |
 | 8b   | Early benchmark on an M3                 | 8                                 | 4b, 5, 7, 9 to 12 |
 | 9    | Limits and features                      | 2                                 | 3, 4, 4b, 5       |
-| 10   | wgpu-core validation                     | 4, 9, and the separate `bool` fix | 4b to 8           |
+| 10   | wgpu-core validation                     | 4, 9                              | 4b to 8           |
 | 11   | GPU tests, example and documentation     | 4b to 10                          |                   |
 | 12   | Indirect draws with the new shaders      | 11, and all of section 9.4        | 13                |
 | 13   | Benchmarks                               | 11                                | 12                |
@@ -1924,7 +1929,7 @@ Go through the 28 Vulkan properties as in spec 5.3, and put the result there as 
 _Done when_ all of H, C28 and C29 pass, and that table exists.
 
 **Step 10: wgpu-core.** Section 9.2 and all of 9.3, because O31 also needs indirect, multi and count draws and bundles. The tests need no GPU: the noop backend is enough if it reports the
-mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgpu-validation/api/mesh_shader.rs`, whose four draw tests become V11. _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
+mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgpu-validation/api/mesh_shader.rs`, whose four draw tests become V11, and the two payload tests of `workgroup_memory_limits.rs`. _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
 
 **Step 11: GPU tests, example, documentation.** Port `tests/tests/wgpu-gpu/mesh_shader`, the example, and
 `wgpu/src/documentation/extensions/mesh_shading.rs`, and add changelog fragments. `view_index` no longer works in task shaders, so change

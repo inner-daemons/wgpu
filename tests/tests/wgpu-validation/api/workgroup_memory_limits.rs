@@ -202,6 +202,7 @@ fn task_payload(task_ty: &str, mesh_ty: &str, expected_error: Option<&str>) {
 }
 
 #[test]
+#[ignore = "uses the old mesh shader syntax, ported in step 10 of docs/mesh-shader-rework-plan.md"]
 fn task_payload_bool_array_limit() {
     task_payload("array<bool, 64>", "array<bool, 64>", None);
     task_payload(
@@ -212,6 +213,7 @@ fn task_payload_bool_array_limit() {
 }
 
 #[test]
+#[ignore = "uses the old mesh shader syntax, ported in step 10 of docs/mesh-shader-rework-plan.md"]
 fn task_payload_sizes_must_match() {
     // Equal in WGSL only, then equal in naga only.
     for mesh_ty in ["vec4<u32>", "u32"] {

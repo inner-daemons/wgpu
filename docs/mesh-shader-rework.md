@@ -193,7 +193,10 @@ size is not enough:
 - Vulkan has no rule for matching payloads of different types. The offsets that naga writes don't help either: Mesa's drivers
   ignore them, and RADV and Intel place the members differently. A type with other members could therefore read the
   wrong bytes.
-- Padding is never written, and a `bool` with a value other than 0 or 1 has no defined meaning.
+- Padding is never written, and a `bool` with a value other than 0 or 1 has no has no defined meaning.
+
+A payload may contain `bool`, like workgroup memory. **Decided** WGSL allows `bool` in workgroup memory, both stages must declare the same type, so the
+layout can't be observed, and the limits count it as 4 bytes.
 
 This could be relaxed to "the same size" later, by having naga lower every payload to an array of `u32`. Nothing should count
 on that.
