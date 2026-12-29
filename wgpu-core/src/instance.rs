@@ -527,11 +527,7 @@ impl Instance {
                     raw
                 })
                 .map(|mut raw| {
-                    filter_features_and_limits(
-                        self.flags,
-                        &mut raw.features,
-                        &mut raw.capabilities.limits,
-                    );
+                    filter_adapter(self.flags, &mut raw);
                     raw
                 })
                 .filter(|raw| self.adapter_allowed(raw));
@@ -1555,6 +1551,21 @@ fn filter_features_and_limits(
     }
 }
 
+/// Hide what [`filter_features_and_limits`] hides, and the information about it.
+fn filter_adapter(flags: InstanceFlags, adapter: &mut hal::DynExposedAdapter) {
+    filter_features_and_limits(
+        flags,
+        &mut adapter.features,
+        &mut adapter.capabilities.limits,
+    );
+    if !adapter
+        .features
+        .contains(wgt::Features::EXPERIMENTAL_MESH_SHADER)
+    {
+        adapter.info.mesh_shader_preferences = None;
+    }
+}
+
 fn normalize_max_resource_per_shader_stage_limits(limits: &mut wgt::Limits) {
     // The next steps are from <https://www.w3.org/TR/webgpu/#a-new-device>.
 
@@ -1605,6 +1616,21 @@ fn normalize_max_resource_per_shader_stage_limits(limits: &mut wgt::Limits) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "noop")]
+    #[test]
+    fn strict_compliance_hides_mesh_shader_preferences() {
+        let expected = limits::tests::MESH_SHADER_PREFERENCES;
+        for (flags, expected) in [
+            (InstanceFlags::empty(), Some(expected)),
+            (InstanceFlags::STRICT_WEBGPU_COMPLIANCE, None),
+        ] {
+            let mut adapter = limits::tests::noop_adapter();
+            adapter.features |= wgt::Features::EXPERIMENTAL_MESH_SHADER;
+            filter_adapter(flags, &mut adapter);
+            assert_eq!(adapter.info.mesh_shader_preferences, expected);
+        }
+    }
 
     #[test]
     fn non_power_of_two_uniform_alignment_always_rejected() {

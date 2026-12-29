@@ -553,7 +553,7 @@ const BUCKET_FALLBACK: Bucket = Bucket {
 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use wgt::Features;
 
@@ -592,8 +592,19 @@ mod tests {
     }
 
     #[cfg(feature = "noop")]
-    #[test]
-    fn mesh_shader_preferences_are_hidden() {
+    pub(crate) const MESH_SHADER_PREFERENCES: wgt::MeshShaderPreferences =
+        wgt::MeshShaderPreferences {
+            max_preferred_task_invocations_per_workgroup: 64,
+            max_preferred_mesh_invocations_per_workgroup: 128,
+            prefers_local_invocation_vertex_output: true,
+            prefers_local_invocation_primitive_output: true,
+            prefers_compact_vertex_output: true,
+            prefers_compact_primitive_output: false,
+        };
+
+    /// An adapter with [`MESH_SHADER_PREFERENCES`].
+    #[cfg(feature = "noop")]
+    pub(crate) fn noop_adapter() -> hal::DynExposedAdapter {
         use hal::Instance as _;
 
         let instance = unsafe {
@@ -611,16 +622,14 @@ mod tests {
         }
         .unwrap();
         let mut adapter = unsafe { instance.enumerate_adapters(None, None) }.remove(0);
-        adapter.info.mesh_shader_preferences = Some(wgt::MeshShaderPreferences {
-            max_preferred_task_invocations_per_workgroup: 64,
-            max_preferred_mesh_invocations_per_workgroup: 128,
-            prefers_local_invocation_vertex_output: true,
-            prefers_local_invocation_primitive_output: true,
-            prefers_compact_vertex_output: true,
-            prefers_compact_primitive_output: false,
-        });
+        adapter.info.mesh_shader_preferences = Some(MESH_SHADER_PREFERENCES);
+        adapter.into()
+    }
 
-        let bucketed = apply_limit_buckets(adapter.into()).unwrap();
+    #[cfg(feature = "noop")]
+    #[test]
+    fn mesh_shader_preferences_are_hidden() {
+        let bucketed = apply_limit_buckets(noop_adapter()).unwrap();
         assert!(bucketed.info.limit_bucket.is_some());
         assert_eq!(bucketed.info.mesh_shader_preferences, None);
     }

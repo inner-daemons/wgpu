@@ -524,7 +524,7 @@ almost the same as D3D12's limits, and most devices in the
 | Task grid total                 | 2^22         | 2^22                    | 2^22                     | no practical limit                      | 2^22                 |
 | Mesh grid total                 | 2^22         | 2^22                    | 2^22                     | 1048575 on Apple9, 4194303 on Apple10+  | 1048575 (2^20 - 1)   |
 | Invocations per workgroup       | 128          | 128                     | 128                      | 1024                                    | 128                  |
-| Workgroup size per dimension    | 128          | 128                     | 128                      | 1024                                    | 128                  |
+| Workgroup size per dimension    | 128          | 128                     | 128, or 64 for z in 5.1  | 1024                                    | 128                  |
 | Payload bytes                   | 16384        | 16384                   | 16384                    | 16352, see below                        | 15344, see 5.2       |
 | Task workgroup memory           | 32768        | 32768                   | 32752                    | 32752                                   | see next row         |
 | Task workgroup memory + payload | 32768        | 32768                   | 32768                    | payload not counted                     | 32752                |
@@ -570,6 +570,8 @@ Below the baseline, or broken:
 
 - Three Qualcomm devices report zero for every limit, and five more report a grid total of 65535, at
   least four of them with an output memory of zero. These are mostly 512.819 drivers and a Turnip wrapper.
+- Four Qualcomm reports have a maximum workgroup size of only 64 in z: POCO F1 (driver 512.819.0), Redmi K30 Pro Zoom (512.819.2), and
+  Nothing A063 and "Wrapper(Adreno 619)" (both 512.863.1).
 - Two reports for an Apple M4 come from a Vulkan driver on macOS, where wgpu normally uses Metal. Driver
   0.2.2209 reports an output memory and granularity of 0, and 0.2.2211 an output memory of 12284.
 

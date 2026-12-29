@@ -2,6 +2,36 @@
 
 use ash::vk;
 
+/// Returns the features for mesh shaders that a device supports, next to its other `features`.
+///
+/// `subgroup_stages` are the stages with subgroup operations, if the device has any. The features for
+/// subgroups allow them in task and mesh shaders, but Vulkan does not require that.
+pub(super) fn mesh_shader_features(
+    supported: &vk::PhysicalDeviceMeshShaderFeaturesEXT,
+    properties: &vk::PhysicalDeviceMeshShaderPropertiesEXT,
+    features: wgt::Features,
+    subgroup_stages: Option<vk::ShaderStageFlags>,
+) -> wgt::Features {
+    use wgt::Features as F;
+
+    let has_subgroups = features.intersects(F::SUBGROUP | F::SUBGROUP_VERTEX);
+    let mesh_stages = vk::ShaderStageFlags::TASK_EXT | vk::ShaderStageFlags::MESH_EXT;
+    if supported.mesh_shader == 0
+        || supported.task_shader == 0
+        || mesh_shader_limits(properties, false).is_none()
+        || has_subgroups && !subgroup_stages.is_some_and(|stages| stages.contains(mesh_stages))
+    {
+        return F::empty();
+    }
+
+    let mut features = F::EXPERIMENTAL_MESH_SHADER | F::EXPERIMENTAL_MESH_SHADER_POINTS;
+    features.set(
+        F::EXPERIMENTAL_MESH_SHADER_MULTIVIEW,
+        supported.multiview_mesh_shader != 0,
+    );
+    features
+}
+
 /// Returns limits in which only those for mesh shaders are set, or `None` if the device misses part
 /// of the baseline that every adapter with [`wgt::Features::EXPERIMENTAL_MESH_SHADER`] supports.
 pub(super) fn mesh_shader_limits(
@@ -513,6 +543,75 @@ mod tests {
         let limits =
             mesh_shader_limits(&vulkan_minimum().max_mesh_output_components(127), false).unwrap();
         assert_eq!(limits.max_mesh_output_locations, 31);
+    }
+
+    /// The features that `mesh_shader_features` returns for a device with task and mesh shaders.
+    fn features(
+        properties: &Properties,
+        features: wgt::Features,
+        subgroup_stages: Option<vk::ShaderStageFlags>,
+    ) -> wgt::Features {
+        let supported = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
+            .mesh_shader(true)
+            .task_shader(true);
+        mesh_shader_features(&supported, properties, features, subgroup_stages)
+    }
+
+    const MESH: wgt::Features = wgt::Features::EXPERIMENTAL_MESH_SHADER
+        .union(wgt::Features::EXPERIMENTAL_MESH_SHADER_POINTS);
+
+    #[test]
+    fn needs_task_and_mesh_shaders() {
+        for mesh in [false, true] {
+            for task in [false, true] {
+                for multiview in [false, true] {
+                    let supported = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
+                        .mesh_shader(mesh)
+                        .task_shader(task)
+                        .multiview_mesh_shader(multiview);
+                    let expected = match (mesh && task, multiview) {
+                        (false, _) => wgt::Features::empty(),
+                        (true, false) => MESH,
+                        (true, true) => MESH | wgt::Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW,
+                    };
+                    let features =
+                        mesh_shader_features(&supported, &baseline(), wgt::Features::empty(), None);
+                    assert_eq!(features, expected, "{mesh} {task} {multiview}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_features_below_the_baseline() {
+        let none = wgt::Features::empty();
+        assert_eq!(features(&baseline(), none, None), MESH);
+        // Some Qualcomm drivers report this size.
+        let small = baseline().max_mesh_work_group_size([128, 128, 64]);
+        assert_eq!(features(&small, none, None), none);
+        assert_eq!(features(&Properties::default(), none, None), none);
+    }
+
+    /// H09. The result is added to the other features, so it can't change `SUBGROUP`.
+    #[test]
+    fn mesh_shaders_need_subgroup_stages_with_subgroups() {
+        use vk::ShaderStageFlags as Stages;
+        use wgt::Features as F;
+
+        let properties = baseline();
+        let base = Stages::COMPUTE | Stages::FRAGMENT;
+        for subgroup in [F::SUBGROUP, F::SUBGROUP_VERTEX] {
+            for (stages, expected) in [
+                (base, F::empty()),
+                (base | Stages::TASK_EXT, F::empty()),
+                (base | Stages::MESH_EXT, F::empty()),
+                (base | Stages::TASK_EXT | Stages::MESH_EXT, MESH),
+            ] {
+                assert_eq!(features(&properties, subgroup, Some(stages)), expected);
+            }
+        }
+        assert_eq!(features(&properties, F::empty(), Some(base)), MESH);
+        assert_eq!(features(&properties, F::empty(), None), MESH);
     }
 
     #[test]
