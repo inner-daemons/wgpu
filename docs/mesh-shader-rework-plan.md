@@ -27,7 +27,7 @@ the step.
 | 0: lavapipe                      | Done        | 1823efe8f | lavapipe 26.2.6 needs no skip, also for a shader that reads the index before a barrier. The validators check mesh snapshots with Vulkan 1.3 rules and with DXC `-O3`                                  | Mesh shader GPU tests pass on lavapipe and an M3. On a Mac, `spirv-as` rejects a literal in six f16 snapshots without mesh shaders                                                                                                                 |
 | 1: base pull requests            | Done        | eedd5d59c | All six pull requests are merged, with the fix for section 1.8. On Metal, count draws read the validated copies through indirect command buffers. Mesh count draws work too, without validation       | Clippy, 496 naga and 69 wgpu-core tests, and the validators for DXC and MSL pass. Mesh, multiview and multi-draw GPU tests pass on an M3 and lavapipe. On KosmicKrisp, 12 new indirect draw tests fail (#9187) and are marked as expected failures |
 | 2: IR, flags, old design removed | Done        | a20c068ae | The five statements, `PerPrimitive` as an interpolation, and the two runtime checks. The old syntax, output variable and backend code are gone. Every backend returns an error for the new statements | Clippy, 512 naga tests (with I08 and I12) and 69 wgpu-core tests pass. The multiview, indirect draw and primitive index GPU tests pass on an M3 (Metal, KosmicKrisp) and lavapipe. Tests with the old syntax are skipped                           |
-| 3: WGSL frontend and backend     | Done        |           | The new syntax, with an error for each case of section 5.3. The WGSL backend writes it, also overrides in `@workgroup_size` and the maximums. S01 to S24 have IR and WGSL output, which parses again  | Clippy, 531 naga tests (with W01, W02, W07, W08, W12, W22, W27, W31, and I14 for S01 to S24) and 69 wgpu-core tests pass. No GPU tests ran, because nothing outside naga changed                                                                   |
+| 3: WGSL frontend and backend     | Done        | 5f27222d3 | The new syntax, with an error for each case of section 5.3. The WGSL backend writes it, also overrides in `@workgroup_size` and the maximums. S01 to S24 have IR and WGSL output, which parses again  | Clippy, 531 naga tests (with W01, W02, W07, W08, W12, W22, W27, W31, and I14 for S01 to S24) and 69 wgpu-core tests pass. No GPU tests ran, because nothing outside naga changed                                                                   |
 | 4: validator                     | Not started |           |                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 4b: check of `view_index`        | Not started |           |                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 5: uniformity                    | Not started |           |                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
@@ -728,7 +728,7 @@ In `front/wgsl/parse/mod.rs` ~1840 to 2190:
 `ast::EntryPoint` gets `mesh: Option<MeshAttributes>`, with the topology, both expressions, both types and their spans.
 
 `@interpolate(per_primitive)` is parsed in `conv::map_interpolation`, which already gets the list of enabled extensions
-for `per_vertex`. `BindingParser::finish` (~243) rejects a sampling next to it.
+for `per_vertex`. A sampling next to it is rejected there too, while parsing `@interpolate`, and not in `BindingParser::finish`.
 
 Without `enable wgpu_mesh_shader;`, each of these gives the usual error that names the extension to enable. The built-in
 functions do too, so a missing `enable` isn't reported as an unknown identifier.
@@ -770,6 +770,7 @@ Frontend errors (`front/wgsl/error.rs`), each with the span in parentheses:
 | `@vertices(0, V)` or a negative constant                  | the maximum number of vertices must be greater than 0 (the expression)                              |
 | `setVertex(-1i, ..)`                                      | the usual error for a wrong argument type, which names `u32` (the argument)                         |
 | `@task` or `@mesh` without `@workgroup_size`              | mesh shader entry points need a `@workgroup_size` attribute (the function's name)                   |
+| `@vertices(5000000000, V)`                                | the maximum number of vertices doesn't fit in a `u32` (the expression)                              |
 | `@vertices(1.5, V)`, or another type that isn't `i32`/`u32` | the maximum number of vertices must be a `u32` or `i32` (the expression)                          |
 | `setPrimitiveIndices(0, vec3(0i))`                        | the usual error for a wrong argument type, which lists `vec3<u32>`, `vec2<u32>` and `u32`           |
 | `@interpolate(per_primitive, center)`                     | `per_primitive` can't be combined with a sampling parameter (the parameter)                         |
@@ -1604,6 +1605,9 @@ if the pass didn't add one. `local_invocation_index` in today's `NestedFunctionI
 
 The WGSL backend writes the new attributes and functions, so a module can be read again. This is the easiest way
 to test the output of the frontend. GLSL returns an error for the stages, statements and `PerPrimitive`.
+
+Maximums, workgroup sizes and initializers of overrides can be override-expressions. The WGSL backend writes those that consist of literals, constants, overrides
+and unary, binary and `select` expressions. It returns an error for a cast, a part of a composite (`vec2(N, 2).x`) or a math function, such as `@vertices(max(N, 2), V)`.
 
 ## 9. wgpu
 
