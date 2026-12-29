@@ -757,6 +757,13 @@ Counting, at the default limit of 8 with 256/256 unless noted:
 | 45  | Points: position, 7 clip distances                               | 9 + 0   | `Locations`                             |
 | 46  | Eight `u32` instead of `vec4`, plus the position                 | 9 + 0   | `Locations`. Small types aren't cheaper |
 
+Location numbers, with 1/1, a position and one user-defined member, so that only the number can be wrong. `max_inter_stage_shader_variables` is raised to 32:
+
+| #   | Outputs                                                          | Counted | Result                                             |
+| --- | ---------------------------------------------------------------- | ------- | -------------------------------------------------- |
+| 47  | `@location(30)` in `V`; the same in `P`                          | 2       | Accepted, also at the default limit of 8           |
+| 48  | `@location(31)` in `V`; the same in `P`                          | 2       | Rejected because of the number, also with limit 31 |
+
 Cases with more than 16 user-defined locations also raise `max_inter_stage_shader_variables`.
 
 ## 9. Adapter limits (H)

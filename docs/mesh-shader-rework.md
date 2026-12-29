@@ -533,7 +533,7 @@ almost the same as D3D12's limits, and most devices in the
 | Output primitives               | 256          | 256                     | 256                      | 256                                     | 256                  |
 | Output memory                   | 32768        | 32768                   | 32768                    | 32768                                   | always met, see 5.2  |
 | Payload + output memory         | 47k          | 48128 (47k)             | 48128                    | payload not counted (M3)                | always met, see 5.2  |
-| Output components, `V` and `P`  | 32 vec4 rows | 128                     | 127                      | 8 vec4 at 256 / 256 outputs             | 8 locations, see 5.2 |
+| Output components, `V` and `P`  | 32 vec4 rows | 128                     | 127                      | 8 vec4 at 256 / 256 outputs             | 124, and 8 locations |
 | Output layers                   | 8            | 8                       | 8                        | texture layers                          | not exposed          |
 
 "Lowest reported" leaves out the broken reports from section 5.1. Other sources are the D3D12 mesh
@@ -704,6 +704,9 @@ These are examples. wgpu computes the value from the driver's formula, with the 
 one. 128 for one and 32 for the other with 65536 bytes gives 27. If not even 8 locations always fit, the device gets no mesh shaders. That happens with 32768 bytes and a granularity that isn't a power of two, such
 as 24, 48 or 192, because it rounds 256 up to more than 256. No device in the database reports one.
 
+**Chosen for now**: the number in `@location` must be below 31 in the outputs of a mesh shader, even if there are only a few locations. Vulkan requires it to be less
+than `maxMeshOutputComponents / 4`, so the baseline includes 124 output components.
+
 The cap of 31 comes from the devices that report 127 output components. Of 539 device names in the
 database, 392 have a driver that allows more than 8 locations. These are names, not market share.
 
@@ -761,7 +764,7 @@ workgroup sizes in the database range from 16 to 1024, so this information is us
 | `maxMeshPayloadAndSharedMemorySize`     | Exposed                 | As above                                                                                                  |
 | `maxMeshOutputMemorySize`               | Exposed                 | Part of `max_mesh_output_locations` and `max_task_payload_size`                                           |
 | `maxMeshPayloadAndOutputMemorySize`     | Exposed                 | Part of `max_task_payload_size`                                                                           |
-| `maxMeshOutputComponents`               | Exposed                 | Part of `max_mesh_output_locations`, 4 per location                                                       |
+| `maxMeshOutputComponents`               | Covered by the baseline | At least 124, which is 31 locations                                                                       |
 | `maxMeshOutputVertices`                 | Covered by the baseline | At least 256                                                                                              |
 | `maxMeshOutputPrimitives`               | Covered by the baseline | At least 256                                                                                              |
 | `maxMeshOutputLayers`                   | Irrelevant              | Layers aren't an output (section 11). With multiview, the view count applies                              |

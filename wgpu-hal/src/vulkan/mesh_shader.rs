@@ -32,7 +32,9 @@ pub(super) fn mesh_shader_limits(
             wgt::MAX_MESH_INVOCATIONS_PER_DIMENSION,
         )
         && p.max_mesh_output_vertices >= wgt::MAX_MESH_OUTPUT_VERTICES
-        && p.max_mesh_output_primitives >= wgt::MAX_MESH_OUTPUT_PRIMITIVES;
+        && p.max_mesh_output_primitives >= wgt::MAX_MESH_OUTPUT_PRIMITIVES
+        // This also bounds the numbers in `@location`, not only how many there are.
+        && p.max_mesh_output_components >= 4 * wgt::MAX_MESH_OUTPUT_LOCATIONS;
     if !supports_fixed_limits {
         return None;
     }
@@ -55,8 +57,7 @@ pub(super) fn mesh_shader_limits(
             p.mesh_output_per_vertex_granularity,
             p.mesh_output_per_primitive_granularity,
             p.max_mesh_output_memory_size,
-        )?
-        .min(p.max_mesh_output_components / 4),
+        )?,
         max_mesh_multiview_view_count: if multiview {
             // The view mask has 32 bits.
             p.max_mesh_multiview_view_count.min(32)
@@ -136,7 +137,7 @@ mod tests {
             .max_mesh_payload_and_shared_memory_size(28656)
             .max_mesh_output_memory_size(32768)
             .max_mesh_payload_and_output_memory_size(32768 + 15344)
-            .max_mesh_output_components(32)
+            .max_mesh_output_components(124)
             .max_mesh_output_vertices(256)
             .max_mesh_output_primitives(256)
             .mesh_output_per_vertex_granularity(256)

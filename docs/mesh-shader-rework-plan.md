@@ -1672,7 +1672,7 @@ Kept or new:
 | `max_task_payload_size`                | 15344    | `min(maxTaskPayloadSize, maxMeshPayloadAndOutputMemorySize - maxMeshOutputMemorySize)` | 15344, see section 1.6         | 16352                                          |
 | `max_task_workgroup_storage_size`, new | 32752    | `min(maxTaskSharedMemorySize, maxTaskPayloadAndSharedMemorySize)`                      | 32752                          | 32752                                          |
 | `max_mesh_workgroup_storage_size`, new | 28656    | `min(maxMeshSharedMemorySize, maxMeshPayloadAndSharedMemorySize)`                      | 28656                          | 28672                                          |
-| `max_mesh_output_locations`, new       | 8        | The formula below, and at most `maxMeshOutputComponents / 4`                           | 31                             | 8, until it is known                           |
+| `max_mesh_output_locations`, new       | 8        | The formula below. Needs `maxMeshOutputComponents` >= 124                             | 31                             | 8, until it is known                           |
 | `max_mesh_multiview_view_count`        | 0        | `maxMeshMultiviewViewCount` with `multiviewMeshShader`, else 0. At most 32             | 4 with view instancing, else 0 | The vertex amplification count, 2, from #10804 |
 
 `max_mesh_output_locations` on Vulkan is computed instead of read from a table (Q8). `gV` is the granularity for vertices and `gP` the one for primitives:
@@ -1702,6 +1702,19 @@ rounded count is the worst one. A unit test compares this with all counts from 1
 
 The loop can also end without a value: with 32768 bytes, a granularity of 24, 48 or 192 rounds 256 up to more
 than 256, so not even 8 locations always fit, and the device gets no mesh shaders. With 65536 bytes, 24 and 48 give 31, and 192 gives 13.
+
+Location numbers: the limit is about how many locations there are, but Vulkan also limits the number in each `@location`. From section "Location Assignment" in the chapter
+[Shader Interfaces](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-iointerfaces-locations): "Each effective `Location` must have a value less
+than the number of `Location` slots available for the given interface". The table below it gives `maxMeshOutputComponents / 4` for "mesh output", and VUID-RuntimeSpirv-Location-06272
+says the same. So a shader with `@location(20)` as its only location would be invalid on a device with 32 components, although it only
+has 2 locations.
+
+- The baseline therefore requires 124 components, which is 31 locations. Vulkan requires 128, and the lowest report is 127. The minimum with `maxMeshOutputComponents / 4` is
+  then not needed in the formula.
+- Step 10 rejects user-defined locations of 31 or higher in the outputs of a mesh shader, `V` and `P` together, whatever `max_mesh_output_locations` is. A type that takes two locations must end
+  below 31 too. Fragment inputs keep their own rule, `max_inter_stage_shader_variables`, which matches Vulkan's row "fragment input".
+- D3D12 has no such rule: the DirectX [mesh shader specification](https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html) only says that all elements "must fit into a single 32-row" signature, and a semantic index isn't a row.
+  In Metal, `[[user(locN)]]` is only a name. This is an inference: no text says that every number is allowed. Both count locations only, but the check applies on every backend.
 
 Multiview: Vulkan multiplies the locations that depend on `ViewIndex` by the number of views. The rule in spec 5.2 multiplies all
 locations, in both conditions. With `LV' = VC * LV` and `LP' = VC * LP` it is the case that the limit was computed for, so it is safe with every driver, and only stricter than
@@ -2003,7 +2016,7 @@ _Done when_ all of H, C28 and C29 pass, and that table exists.
 mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgpu-validation/api/mesh_shader.rs`, whose four draw tests become V11, and the two payload tests of `workgroup_memory_limits.rs`. Apply every limit only after the overrides are resolved: with
 `override O = 0`, naga accepts a maximum of `O - 1u`, and it wraps to 4294967295. The shared location check of step 4 counts a `vec3` or `vec4` of 64-bit
 scalars as one location, but [Vulkan](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-iointerfaces-locations) says that they consume two. Count two, both
-for collisions between `V` and `P` and for the limit. _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
+for collisions between `V` and `P` and for the limit. Reject user-defined locations of 31 (`MAX_MESH_OUTPUT_LOCATIONS`) or higher in the outputs of a mesh shader (section 9.1). _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
 
 **Step 11: GPU tests, example, documentation.** Port `tests/tests/wgpu-gpu/mesh_shader`, the example, and
 `wgpu/src/documentation/extensions/mesh_shading.rs`, and add changelog fragments. `view_index` no longer works in task shaders, so change
