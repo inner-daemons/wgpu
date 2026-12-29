@@ -17,6 +17,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_MULTI_DRAW_INDIRECT,
         MESH_MULTI_DRAW_INDIRECT_COLOR_READBACK,
         MESH_MULTI_DRAW_INDIRECT_COUNT,
+        MESH_DRAW_NUM_WORKGROUPS,
         MESH_PIPELINE_BASIC_MESH_NO_DRAW,
         MESH_PIPELINE_BASIC_TASK_MESH_FRAG_NO_DRAW,
     ]);
@@ -346,6 +347,124 @@ async fn mesh_multi_draw_indirect_color_readback(ctx: TestingContext) {
     );
 }
 
+async fn mesh_draw_num_workgroups(ctx: TestingContext) {
+    let device = &ctx.device;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "
+            enable wgpu_mesh_shader;
+
+            struct VertexOutput {
+                @builtin(position) position: vec4f,
+            }
+            struct PrimitiveOutput {
+                @builtin(triangle_indices) indices: vec3u,
+            }
+            struct MeshOutput {
+                @builtin(vertices) vertices: array<VertexOutput, 3>,
+                @builtin(primitives) primitives: array<PrimitiveOutput, 1>,
+                @builtin(vertex_count) vertex_count: u32,
+                @builtin(primitive_count) primitive_count: u32,
+            }
+
+            var<workgroup> mesh_output: MeshOutput;
+
+            @mesh(mesh_output)
+            @workgroup_size(1)
+            fn ms_main(@builtin(num_workgroups) num_workgroups: vec3u) {
+                mesh_output.vertex_count = 3;
+                mesh_output.primitive_count = u32(all(num_workgroups == vec3u(1, 2, 3)));
+                mesh_output.vertices[0].position = vec4f(-1.0, -1.0, 0.0, 1.0);
+                mesh_output.vertices[1].position = vec4f(3.0, -1.0, 0.0, 1.0);
+                mesh_output.vertices[2].position = vec4f(-1.0, 3.0, 0.0, 1.0);
+                mesh_output.primitives[0].indices = vec3u(0, 1, 2);
+            }
+
+            @fragment
+            fn fs_main() -> @location(0) vec4f {
+                return vec4f(1.0);
+            }
+            "
+            .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        task: None,
+        mesh: wgpu::MeshState {
+            module: &shader,
+            entry_point: Some("ms_main"),
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    });
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let readback = ReadbackBuffers::new(device, &texture);
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &texture_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw_mesh_tasks(1, 2, 3);
+    }
+
+    readback.copy_from(device, &mut encoder, &texture);
+    ctx.queue.submit([encoder.finish()]);
+
+    assert!(
+        !readback.are_zero(&ctx).await,
+        "num_workgroups should match the arguments of draw_mesh_tasks"
+    );
+}
+
 fn default_gpu_test_config(draw_type: DrawType) -> GpuTestConfiguration {
     let params = TestParameters::default();
     // Metal's shader validation layer (MTL_SHADER_VALIDATION=1, which the
@@ -554,3 +673,7 @@ pub static MESH_MULTI_DRAW_INDIRECT_COUNT: GpuTestConfiguration =
             },
         );
     });
+
+#[apply(gpu_test!)]
+pub static MESH_DRAW_NUM_WORKGROUPS: GpuTestConfiguration =
+    default_gpu_test_config(DrawType::Standard).run_async(mesh_draw_num_workgroups);

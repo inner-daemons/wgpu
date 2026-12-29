@@ -47,6 +47,7 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
         MULTI_DRAW_INDEXED_INDIRECT_U16_OFFSET,
         MULTI_DRAW_INDEXED_INDIRECT_POSITIVE_BASE_VERTEX,
         MULTI_DRAW_INDEXED_INDIRECT_NEGATIVE_BASE_VERTEX,
+        DIRECT_DRAW_AFTER_INDIRECT_DRAW,
     ]);
 }
 
@@ -2422,3 +2423,182 @@ static MULTI_DRAW_INDIRECT: GpuTestConfiguration = GpuTestConfiguration::new()
             .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: succeeded")),
     )
     .run_async(|ctx| run_test_inner(ctx, get_draw_test_data(0, 6), false, true));
+
+/// D3D12 resets the root constants which hold `first_vertex` and `first_instance`
+/// after `ExecuteIndirect`, so the next direct draw has to set them again.
+#[apply(gpu_test!)]
+static DIRECT_DRAW_AFTER_INDIRECT_DRAW: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .test_features_limits()
+            .instance_flags(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+            .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+            .features(wgpu::Features::VERTEX_WRITABLE_STORAGE)
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic("assertion `left == right` failed")),
+    )
+    .run_async(direct_draw_after_indirect_draw);
+
+async fn direct_draw_after_indirect_draw(ctx: TestingContext) {
+    const VERTICES_PER_INSTANCE: usize = 16;
+
+    let shader = ctx
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "
+                @group(0) @binding(0)
+                var<storage, read_write> seen: array<u32>;
+
+                @vertex
+                fn vs_main(
+                    @builtin(vertex_index) vertex: u32,
+                    @builtin(instance_index) instance: u32,
+                ) -> @builtin(position) vec4f {
+                    seen[instance * 16u + vertex] = 1u;
+                    return vec4f(0.0, 0.0, 0.0, 1.0);
+                }
+
+                @fragment
+                fn fs_main() -> @location(0) vec4f {
+                    return vec4f(1.0);
+                }
+                "
+                .into(),
+            ),
+        });
+    let pipeline = ctx
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::PointList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+    let size = (2 * VERTICES_PER_INSTANCE * size_of::<u32>()) as u64;
+    let storage_buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let readback_buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: storage_buffer.as_entire_binding(),
+        }],
+    });
+
+    let indices: [u32; VERTICES_PER_INSTANCE] = std::array::from_fn(|i| i as u32);
+    let index_buffer = ctx.device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(&indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    let indirect_buffer = ctx.device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: wgpu::util::DrawIndirectArgs {
+            vertex_count: 1,
+            instance_count: 1,
+            first_vertex: 9,
+            first_instance: 0,
+        }
+        .as_bytes(),
+        usage: wgpu::BufferUsages::INDIRECT,
+    });
+    let indexed_indirect_buffer = ctx.device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: wgpu::util::DrawIndexedIndirectArgs {
+            index_count: 1,
+            instance_count: 1,
+            first_index: 10,
+            base_vertex: 0,
+            first_instance: 0,
+        }
+        .as_bytes(),
+        usage: wgpu::BufferUsages::INDIRECT,
+    });
+
+    let (_, target_view) = create_rgba8_render_target(&ctx, 1, 1);
+
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rpass.set_pipeline(&pipeline);
+        rpass.set_bind_group(0, &bind_group, &[]);
+        rpass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+
+        // The direct draws all have the same `first_vertex` and `first_instance`.
+        rpass.draw(3..4, 1..2);
+        rpass.draw_indirect(&indirect_buffer, 0);
+        rpass.draw(3..6, 1..2);
+        rpass.draw_indexed_indirect(&indexed_indirect_buffer, 0);
+        rpass.draw(3..8, 1..2);
+    }
+    ctx.queue.submit([encoder.finish()]);
+    ctx.async_poll(wgpu::PollType::wait_indefinitely())
+        .await
+        .unwrap();
+
+    // Separate submissions, see https://github.com/gfx-rs/wgpu/issues/4732
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(&storage_buffer, 0, &readback_buffer, 0, size);
+    ctx.queue.submit([encoder.finish()]);
+
+    let slice = readback_buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| ());
+    ctx.async_poll(wgpu::PollType::wait_indefinitely())
+        .await
+        .unwrap();
+    let seen: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
+
+    let mut expected = vec![0; 2 * VERTICES_PER_INSTANCE];
+    expected[9] = 1;
+    expected[10] = 1;
+    expected[VERTICES_PER_INSTANCE + 3..VERTICES_PER_INSTANCE + 8].fill(1);
+    assert_eq!(seen, expected);
+}

@@ -280,6 +280,16 @@ impl super::CommandEncoder {
         self.update_root_elements();
     }
 
+    /// Call after `ExecuteIndirect` with one of the layout's own command signatures.
+    /// D3D12 resets the root constants that such a signature sets, so forget the cached values.
+    fn invalidate_special_constants(&mut self) {
+        if let Some(sc) = self.pass.layout.special_constants.as_ref() {
+            if sc.indirect_cmd_signatures.is_some() {
+                self.pass.root_elements[sc.root_index as usize] = super::RootElement::Empty;
+            }
+        }
+    }
+
     // Note: we have to call this lazily before draw calls. Otherwise, D3D complains
     // about the root parameters being incompatible with root signature.
     fn update_root_elements(&mut self) {
@@ -320,6 +330,7 @@ impl super::CommandEncoder {
                             list.SetGraphicsRoot32BitConstant(index, first_vertex_or_x as u32, 0)
                         };
                         unsafe { list.SetGraphicsRoot32BitConstant(index, first_instance_or_y, 1) };
+                        unsafe { list.SetGraphicsRoot32BitConstant(index, unused_or_z, 2) };
                     }
                     Pk::Compute => {
                         unsafe {
@@ -1593,6 +1604,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 0,
             )
         }
+        self.invalidate_special_constants();
     }
     unsafe fn draw_indexed_indirect(
         &mut self,
@@ -1632,6 +1644,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 0,
             )
         }
+        self.invalidate_special_constants();
     }
     unsafe fn draw_mesh_tasks_indirect(
         &mut self,
@@ -1792,6 +1805,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 0,
             )
         }
+        self.invalidate_special_constants();
     }
 
     unsafe fn build_acceleration_structures<'a, T>(
