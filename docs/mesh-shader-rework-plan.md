@@ -28,7 +28,7 @@ the step.
 | 1: base pull requests            | Done        | eedd5d59c | All six pull requests are merged, with the fix for section 1.8. On Metal, count draws read the validated copies through indirect command buffers. Mesh count draws work too, without validation                        | Clippy, 496 naga and 69 wgpu-core tests, and the validators for DXC and MSL pass. Mesh, multiview and multi-draw GPU tests pass on an M3 and lavapipe. On KosmicKrisp, 12 new indirect draw tests fail (#9187) and are marked as expected failures |
 | 2: IR, flags, old design removed | Done        | a20c068ae | The five statements, `PerPrimitive` as an interpolation, and the two runtime checks. The old syntax, output variable and backend code are gone. Every backend returns an error for the new statements                  | Clippy, 512 naga tests (with I08 and I12) and 69 wgpu-core tests pass. The multiview, indirect draw and primitive index GPU tests pass on an M3 (Metal, KosmicKrisp) and lavapipe. Tests with the old syntax are skipped                           |
 | 3: WGSL frontend and backend     | Done        | 5f27222d3 | The new syntax, with an error for each case of section 5.3. The WGSL backend writes it, also overrides in `@workgroup_size` and the maximums. S01 to S24 have IR and WGSL output, which parses again                   | Clippy, 531 naga tests (with W01, W02, W07, W08, W12, W22, W27, W31, and I14 for S01 to S24) and 69 wgpu-core tests pass. No GPU tests ran, because nothing outside naga changed                                                                   |
-| 4: validator                     | Done        |           | The rules of sections 6.1, 6.2 and 6.4 in `valid/mesh.rs` and `valid/interface.rs`, with a span on the statement at fault. Maximums from expressions are always checked. No quad operations in task and mesh shaders   | Clippy, 565 naga tests (with the rest of W, I01, I02, I03, I19 and V01) and 69 wgpu-core tests pass. Six analysis snapshots changed, only by the new `mesh_setters` field. No GPU tests ran, because nothing outside naga changed                  |
+| 4: validator                     | Done        | a6d32eb40 | The rules of sections 6.1, 6.2 and 6.4 in `valid/mesh.rs` and `valid/interface.rs`, with a span on the statement at fault. Maximums from expressions are always checked. Quad operations only in fragment and compute shaders, so vertex and ray tracing shaders lose them too, as the WGSL spec says   | Clippy, 565 naga tests (with the rest of W, I01, I02, I03, I19 and V01) and 69 wgpu-core tests pass. Six analysis snapshots changed, only by the new `mesh_setters` field. No GPU tests ran, because nothing outside naga changed                  |
 | 4b: check of `view_index`        | Not started |           |                                                                                                                                                                                                                        |                                                                                                                                                                                                                                                    |
 | 5: uniformity                    | Not started |           |                                                                                                                                                                                                                        |                                                                                                                                                                                                                                                    |
 | 6: shared pass and SPIR-V        | Not started |           |                                                                                                                                                                                                                        |                                                                                                                                                                                                                                                    |
@@ -261,7 +261,9 @@ the branch has it, and adds it otherwise. On Metal, test it on the GPU in step 8
 
 **Decided**: quad operations are an error in task and mesh shaders, on all backends, because `quadOperationsInAllStages` is false on several drivers and the
 Vulkan specification is unclear. naga accepts them there today. In `valid/function.rs` (~1742), `QuadBroadcast` and `QuadSwap` limit the stages to fragment and compute, like
-other operations that a stage doesn't have. A helper that uses one can then not be called from these stages either.
+other operations that a stage doesn't have. A helper that uses one can then not be called from these stages either. That also rejects them in vertex and
+ray tracing shaders, which follows [WGSL](https://gpuweb.github.io/gpuweb/wgsl/#quad-builtin-functions): these functions "must only be used in a fragment or
+compute shader stage".
 
 ### 1.14 Indirect draws are unsafe until #9124
 
@@ -1929,13 +1931,17 @@ Go through the 28 Vulkan properties as in spec 5.3, and put the result there as 
 _Done when_ all of H, C28 and C29 pass, and that table exists.
 
 **Step 10: wgpu-core.** Section 9.2 and all of 9.3, because O31 also needs indirect, multi and count draws and bundles. The tests need no GPU: the noop backend is enough if it reports the
-mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgpu-validation/api/mesh_shader.rs`, whose four draw tests become V11, and the two payload tests of `workgroup_memory_limits.rs`. _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
+mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgpu-validation/api/mesh_shader.rs`, whose four draw tests become V11, and the two payload tests of `workgroup_memory_limits.rs`. Apply every limit only after the overrides are resolved: with
+`override O = 0`, naga accepts a maximum of `O - 1u`, and it wraps to 4294967295. The shared location check of step 4 counts a `vec3` or `vec4` of 64-bit
+scalars as one location, but [Vulkan](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-iointerfaces-locations) says that they consume two. Count two, both
+for collisions between `V` and `P` and for the limit. _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
 
 **Step 11: GPU tests, example, documentation.** Port `tests/tests/wgpu-gpu/mesh_shader`, the example, and
 `wgpu/src/documentation/extensions/mesh_shading.rs`, and add changelog fragments. `view_index` no longer works in task shaders, so change
 #10804's `wgpu/src/documentation/extensions/multiview.rs` and the comment of `Features::MULTIVIEW`, which says "vertex, fragment, task and mesh shaders". The first should also
 name the rules of spec 3.6. Port `PRIMITIVE_INDEX_MESH_NOT_FRAGMENT` (`tests/tests/wgpu-gpu/primitive_index.rs`) to expect success (B14). Check the changelog fragments
-`hlsl-msl-mesh-task-nested-inputs.md` and `msl-mesh-clip-distances.md`, because this branch deletes the code that they describe.
+`hlsl-msl-mesh-task-nested-inputs.md` and `msl-mesh-clip-distances.md`, because this branch deletes the code that they describe. One fragment must say that quad
+operations are now an error in every stage but fragment and compute, including vertex and ray tracing (section 1.13).
 _Done when_ B (now with B01), L, O, X and R pass with priority M, and G without its indirect draws, on lavapipe and WARP in CI and on an Apple9 or newer Mac by hand.
 
 V15 to V19 need multiview, so they run on WARP, on a Mac and on a real Vulkan device. lavapipe doesn't support it.
