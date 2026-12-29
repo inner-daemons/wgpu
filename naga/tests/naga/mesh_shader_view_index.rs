@@ -369,7 +369,8 @@ fn control_flow() {
 
 /// V07
 ///
-/// naga doesn't allow pointers to ray queries as arguments, so there is no case for that.
+/// naga doesn't allow `rayQueryInitialize` and `rayQueryProceed` through a parameter, so a
+/// helper can only read a query.
 #[test]
 fn functions() {
     let helpers = "
@@ -388,8 +389,19 @@ fn functions() {
         fn exchange(p: ptr<workgroup, atomic<u32>>, x: u32) { atomicCompareExchangeWeak(p, x, 1u); }
         fn element(p: ptr<function, array<u32, 4>>, x: u32) -> u32 { return (*p)[x]; }
         fn copy(p: ptr<function, u32>, q: ptr<function, u32>) { *p = *q; }
+        fn kind(q: ptr<function, ray_query>) -> u32 {
+            return rayQueryGetCommittedIntersection(q).kind;
+        }
         ";
     let source = |body: &str| source(helpers, body);
+    let query = |ray: &str| {
+        format!(
+            "var rq: ray_query; rayQueryInitialize(&rq, acc, {ray});
+            let more = rayQueryProceed(&rq); setVertex(kind(&rq), V());"
+        )
+    };
+    check_valid(&source(&query(RAY)));
+    check_invalid(&source(&query(VIEW_RAY)), &output_index("setVertex"));
     for body in [
         "setVertex(i, V(position(view), vec4()));",
         "setVertex(offset(i), V());",
