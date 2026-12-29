@@ -1248,25 +1248,30 @@ fn draw_mesh_tasks(
     validate_mesh_draw_multiview(&state.device, state.multiview_mask)?;
 
     let limits = &state.device.limits;
-    let (groups_size_limit, max_groups) = if state.pipeline.as_ref().unwrap().has_task_shader {
-        (
-            limits.max_task_workgroups_per_dimension,
-            limits.max_task_workgroup_total_count,
-        )
-    } else {
-        (
-            limits.max_mesh_workgroups_per_dimension,
-            limits.max_mesh_workgroup_total_count,
-        )
-    };
+    let (groups_size_limit, groups_size_desc, max_groups, max_groups_desc) =
+        if state.pipeline.as_ref().unwrap().has_task_shader {
+            (
+                wgt::MAX_TASK_WORKGROUPS_PER_DIMENSION,
+                "MAX_TASK_WORKGROUPS_PER_DIMENSION",
+                wgt::MAX_TASK_WORKGROUP_TOTAL_COUNT,
+                "MAX_TASK_WORKGROUP_TOTAL_COUNT",
+            )
+        } else {
+            (
+                wgt::MAX_MESH_WORKGROUPS_PER_DIMENSION,
+                "MAX_MESH_WORKGROUPS_PER_DIMENSION",
+                limits.max_mesh_workgroup_total_count,
+                "Limits::max_mesh_workgroup_total_count",
+            )
+        };
 
     let total_count = WorkgroupSizeCheck {
         dimensions: &[group_count_x, group_count_y, group_count_z],
         per_dimension_limits: &[groups_size_limit, groups_size_limit, groups_size_limit],
-        per_dimension_limits_desc: "max_task_mesh_workgroups_per_dimension",
+        per_dimension_limits_desc: groups_size_desc,
 
         total_limit: max_groups,
-        total_limit_desc: "max_task_mesh_workgroup_total_count",
+        total_limit_desc: max_groups_desc,
     }
     .check_and_compute_total_invocations()
     .map_err(|err| RenderBundleErrorInner::Draw(err.into()))?;

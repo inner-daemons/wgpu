@@ -1012,30 +1012,15 @@ features! {
         #[name("wgpu-uniform-buffer-binding-arrays", "uniform-buffer-binding-arrays")]
         const UNIFORM_BUFFER_BINDING_ARRAYS = 1 << 47;
 
-        /// Enables mesh shaders and task shaders in mesh shader pipelines. This extension does NOT imply support for
-        /// compiling mesh shaders at runtime.
+        /// Enables mesh shaders and task shaders in mesh shader pipelines.
         ///
-        /// Supported platforms:
+        /// Supported platforms, if they also support the values of
+        /// [`Limits::using_recommended_minimum_mesh_shader_values`](crate::Limits::using_recommended_minimum_mesh_shader_values):
         /// - Vulkan (with [VK_EXT_mesh_shader](https://registry.khronos.org/vulkan/specs/latest/man/html/VK_EXT_mesh_shader.html))
-        /// - DX12
-        /// - Metal
-        ///
-        /// Naga is only supported on vulkan. On other platforms you will have to use passthrough shaders.
-        ///
-        /// It is recommended to use [`Device::create_shader_module_trusted`] with [`ShaderRuntimeChecks::unchecked()`]
-        /// to avoid workgroup memory zero initialization, which can be expensive due to zero initialization being
-        /// single-threaded currently.
-        ///
-        /// Some Mesa drivers including LLVMPIPE but not RADV fail to run the naga generated code.
-        /// [This may be our bug and will be investigated.](https://github.com/gfx-rs/wgpu/issues/8727)
-        /// However, due to the nature of the failure, the fact that it is unique, and the random changes
-        /// that make it go away, this is believed to be a Mesa bug. See
-        /// [this Mesa issue.](https://gitlab.freedesktop.org/mesa/mesa/-/issues/14376)
+        /// - DX12 (with mesh shader tier 1)
+        /// - Metal (with Apple9+ GPUs)
         ///
         /// This is a native only feature.
-        ///
-        /// [`Device::create_shader_module_trusted`]: https://docs.rs/wgpu/latest/wgpu/struct.Device.html#method.create_shader_module_trusted
-        /// [`ShaderRuntimeChecks::unchecked()`]: crate::ShaderRuntimeChecks::unchecked
         #[name("wgpu-mesh-shader")]
         const EXPERIMENTAL_MESH_SHADER = 1 << 48;
 

@@ -1062,10 +1062,9 @@ impl super::CapabilitiesQuery {
 
         let mesh_shaders = msl_version >= MTLLanguageVersion::Version3_0
                 && family_check
-                && (device.supportsFamily(MTLGPUFamily::Metal3)
-                    || device.supportsFamily(MTLGPUFamily::Apple7)
-                    || device.supportsFamily(MTLGPUFamily::Mac2))
-                    // Mesh shaders don't work on virtual devices even if they should be supported. CI thing
+                // Older GPUs only allow 1024 mesh workgroups for each task workgroup.
+                && device.supportsFamily(MTLGPUFamily::Apple9)
+                // Mesh shaders don't work on virtual devices even if they should be supported. CI thing
                 && !is_virtual;
 
         Some(Self {
@@ -1484,27 +1483,11 @@ impl super::CapabilitiesQuery {
             },
             // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf#page=4
             mesh_shaders,
-            max_task_workgroup_count: if mesh_shaders
-                && (metal4 || device.supportsFamily(MTLGPUFamily::Apple7))
-            {
-                u32::MAX
-            } else if mesh_shaders {
-                1024
+            max_mesh_workgroup_count: if mesh_shaders {
+                max_mesh_workgroup_count(device.supportsFamily(MTLGPUFamily::Apple10))
             } else {
                 0
             },
-            max_mesh_workgroup_count: if mesh_shaders
-                && device.supportsFamily(MTLGPUFamily::Apple10)
-            {
-                2u32.pow(22) - 1
-            } else if mesh_shaders && device.supportsFamily(MTLGPUFamily::Apple9) {
-                2u32.pow(20) - 1
-            } else if mesh_shaders {
-                1024
-            } else {
-                0
-            },
-            max_task_payload_size: if mesh_shaders { 16384 - 32 } else { 0 },
             supports_cooperative_matrix: family_check
                 && (device.supportsFamily(MTLGPUFamily::Apple7)
                     || device.supportsFamily(MTLGPUFamily::Mac2)),
@@ -1774,6 +1757,12 @@ impl super::CapabilitiesQuery {
             0
         };
 
+        let mesh_shader_limits = if self.mesh_shaders {
+            mesh_shader_limits(self.max_mesh_workgroup_count, max_multiview_view_count)
+        } else {
+            wgt::Limits::defaults()
+        };
+
         let max_storage_buffers_per_shader_stage;
         let max_uniform_buffers_per_shader_stage;
         let max_vertex_buffers;
@@ -1882,25 +1871,12 @@ impl super::CapabilitiesQuery {
 
             max_multiview_view_count,
 
-            // Should be not too large
-            max_task_workgroup_total_count: self.max_task_workgroup_count,
-            max_task_workgroups_per_dimension: self.max_task_workgroup_count,
-            max_mesh_workgroup_total_count: self.max_mesh_workgroup_count,
-            max_mesh_workgroups_per_dimension: self.max_mesh_workgroup_count,
-            max_task_invocations_per_workgroup: if self.mesh_shaders { 1024 } else { 0 },
-            max_task_invocations_per_dimension: if self.mesh_shaders { 1024 } else { 0 },
-            max_mesh_invocations_per_workgroup: if self.mesh_shaders { 1024 } else { 0 },
-            max_mesh_invocations_per_dimension: if self.mesh_shaders { 1024 } else { 0 },
-            // Using certain variables or debuggers can reduce the size by 32 bytes
-            max_task_payload_size: self.max_task_payload_size,
-            max_mesh_output_vertices: 256,
-            max_mesh_output_primitives: 256,
-            max_mesh_output_layers: self.max_texture_layers as u32,
-            max_mesh_multiview_view_count: if self.mesh_shaders {
-                max_multiview_view_count
-            } else {
-                0
-            },
+            max_mesh_workgroup_total_count: mesh_shader_limits.max_mesh_workgroup_total_count,
+            max_task_payload_size: mesh_shader_limits.max_task_payload_size,
+            max_task_workgroup_storage_size: mesh_shader_limits.max_task_workgroup_storage_size,
+            max_mesh_workgroup_storage_size: mesh_shader_limits.max_mesh_workgroup_storage_size,
+            max_mesh_output_locations: mesh_shader_limits.max_mesh_output_locations,
+            max_mesh_multiview_view_count: mesh_shader_limits.max_mesh_multiview_view_count,
             // unimplemented
             max_ray_dispatch_count: 0,
             max_ray_recursion_depth: 0,
@@ -2224,6 +2200,46 @@ impl super::OsType {
             Self::Tvos
         } else {
             Self::Ios
+        }
+    }
+}
+
+/// <https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf>, "Maximum threadgroups per mesh shader grid".
+fn max_mesh_workgroup_count(apple10: bool) -> u32 {
+    if apple10 {
+        (1 << 22) - 1
+    } else {
+        (1 << 20) - 1
+    }
+}
+
+/// Returns limits in which only those for mesh shaders are set.
+fn mesh_shader_limits(
+    max_mesh_workgroup_total_count: u32,
+    max_mesh_multiview_view_count: u32,
+) -> wgt::Limits {
+    wgt::Limits {
+        max_mesh_workgroup_total_count,
+        // `threadgroups_per_grid` takes 16 of the 16384 bytes, and Xcode's mesh viewer another 16.
+        max_task_payload_size: 16384 - 32,
+        max_task_workgroup_storage_size: 32752,
+        // Not documented. On an M3, this fits next to 32768 bytes of output.
+        max_mesh_workgroup_storage_size: 28672,
+        max_mesh_output_locations: 8,
+        max_mesh_multiview_view_count,
+        ..wgt::Limits::defaults()
+    }
+}
+
+#[cfg(test)]
+mod mesh_shader_tests {
+    #[test]
+    fn mesh_shader_limits() {
+        let baseline = wgt::Limits::defaults().using_recommended_minimum_mesh_shader_values();
+        for (apple10, expected) in [(false, 1048575), (true, 4194303)] {
+            let limits = super::mesh_shader_limits(super::max_mesh_workgroup_count(apple10), 2);
+            assert_eq!(limits.max_mesh_workgroup_total_count, expected);
+            assert!(baseline.check_limits(&limits));
         }
     }
 }

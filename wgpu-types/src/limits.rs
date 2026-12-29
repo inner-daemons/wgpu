@@ -74,19 +74,12 @@ macro_rules! with_limits {
         $macro_name!(max_immediate_size, Ordering::Less);
         $macro_name!(max_non_sampler_bindings, Ordering::Less);
 
-        $macro_name!(max_task_workgroup_total_count, Ordering::Less);
-        $macro_name!(max_task_workgroups_per_dimension, Ordering::Less);
         $macro_name!(max_mesh_workgroup_total_count, Ordering::Less);
-        $macro_name!(max_mesh_workgroups_per_dimension, Ordering::Less);
-        $macro_name!(max_task_invocations_per_workgroup, Ordering::Less);
-        $macro_name!(max_task_invocations_per_dimension, Ordering::Less);
-        $macro_name!(max_mesh_invocations_per_workgroup, Ordering::Less);
-        $macro_name!(max_mesh_invocations_per_dimension, Ordering::Less);
 
         $macro_name!(max_task_payload_size, Ordering::Less);
-        $macro_name!(max_mesh_output_vertices, Ordering::Less);
-        $macro_name!(max_mesh_output_primitives, Ordering::Less);
-        $macro_name!(max_mesh_output_layers, Ordering::Less);
+        $macro_name!(max_task_workgroup_storage_size, Ordering::Less);
+        $macro_name!(max_mesh_workgroup_storage_size, Ordering::Less);
+        $macro_name!(max_mesh_output_locations, Ordering::Less);
         $macro_name!(max_mesh_multiview_view_count, Ordering::Less);
 
         $macro_name!(max_blas_primitive_count, Ordering::Less);
@@ -104,6 +97,33 @@ macro_rules! with_limits {
         $macro_name!(max_ray_recursion_depth, Ordering::Less);
     };
 }
+
+/// The maximum value for each argument of a `RenderPass::draw_mesh_tasks(x, y, z)` call on a mesh pipeline with a task shader.
+///
+/// This and the other constants for mesh shaders are the same on every device that supports
+/// [`Features::EXPERIMENTAL_MESH_SHADER`], and can't be raised.
+pub const MAX_TASK_WORKGROUPS_PER_DIMENSION: u32 = 65535;
+/// The maximum product of arguments of a `RenderPass::draw_mesh_tasks(x, y, z)` call on a mesh pipeline with a task shader.
+pub const MAX_TASK_WORKGROUP_TOTAL_COUNT: u32 = 1 << 22;
+/// The maximum value for each argument of a `RenderPass::draw_mesh_tasks(x, y, z)` call on a mesh pipeline without a task
+/// shader, and for each dimension of the mesh shader grid that a task shader workgroup emits.
+///
+/// The product is limited by [`Limits::max_mesh_workgroup_total_count`].
+pub const MAX_MESH_WORKGROUPS_PER_DIMENSION: u32 = 65535;
+/// The maximum total number of invocations, or threads, per task shader workgroup.
+pub const MAX_TASK_INVOCATIONS_PER_WORKGROUP: u32 = 128;
+/// The maximum value for each dimension of a task shader's workgroup size.
+pub const MAX_TASK_INVOCATIONS_PER_DIMENSION: u32 = 128;
+/// The maximum total number of invocations, or threads, per mesh shader workgroup.
+pub const MAX_MESH_INVOCATIONS_PER_WORKGROUP: u32 = 128;
+/// The maximum value for each dimension of a mesh shader's workgroup size.
+pub const MAX_MESH_INVOCATIONS_PER_DIMENSION: u32 = 128;
+/// The maximum number of vertices that a mesh shader workgroup may output.
+pub const MAX_MESH_OUTPUT_VERTICES: u32 = 256;
+/// The maximum number of primitives that a mesh shader workgroup may output.
+pub const MAX_MESH_OUTPUT_PRIMITIVES: u32 = 256;
+/// The highest value that a GPU reports for [`Limits::max_mesh_output_locations`].
+pub const MAX_MESH_OUTPUT_LOCATIONS: u32 = 31;
 
 /// Represents the sets of limits an adapter/device supports.
 ///
@@ -299,39 +319,23 @@ pub struct Limits {
     /// to create many bind groups at the cost of a large up-front allocation at device creation.
     pub max_non_sampler_bindings: u32,
 
-    /// The maximum total value for a `RenderPass::draw_mesh_tasks(x, y, z)` call on a mesh pipeline with a task shader.
-    /// Higher is "better".
-    pub max_task_workgroup_total_count: u32,
-    /// The maximum value for each dimension of a `RenderPass::draw_mesh_tasks(x, y, z)` call on a mesh pipeline with a task shader.
-    /// Higher is "better".
-    pub max_task_workgroups_per_dimension: u32,
     /// The maximum product of arguments of a `RenderPass::draw_mesh_tasks(x, y, z)` operation on a mesh shader pipeline
-    /// without task shaders.
-    /// Also for task shader outputs. Higher is "better".
+    /// without task shaders, and of the mesh shader grid that a task shader workgroup emits. Higher is "better".
+    ///
+    /// Each argument is also limited to [`MAX_MESH_WORKGROUPS_PER_DIMENSION`](crate::MAX_MESH_WORKGROUPS_PER_DIMENSION).
     pub max_mesh_workgroup_total_count: u32,
-    /// The maximum value for each dimension of a `RenderPass::draw_mesh_tasks(x, y, z)` operation on a mesh shader pipeline
-    /// without task shaders.
-    /// Also for task shader outputs. Higher is "better".
-    pub max_mesh_workgroups_per_dimension: u32,
-    // These are fundamentally different. It is very common for limits on mesh shaders to be much lower.
-    /// Maximum total number of invocations, or threads, per task shader workgroup. Higher is "better".
-    pub max_task_invocations_per_workgroup: u32,
-    /// The maximum value for each dimension of a task shader's workgroup size. Higher is "better".
-    pub max_task_invocations_per_dimension: u32,
-    /// Maximum total number of invocations, or threads, per mesh shader workgroup. Higher is "better".
-    pub max_mesh_invocations_per_workgroup: u32,
-    /// The maximum value for each dimension of a mesh shader's workgroup size. Higher is "better".
-    pub max_mesh_invocations_per_dimension: u32,
-
-    /// The maximum size of the payload passed from task to mesh shader. Higher is "better".
+    /// The maximum size in bytes of the payload passed from task to mesh shader. Higher is "better".
     pub max_task_payload_size: u32,
-    /// The maximum number of vertices that a mesh shader may output. Higher is "better".
-    pub max_mesh_output_vertices: u32,
-    /// The maximum number of primitives that a mesh shader may output. Higher is "better".
-    pub max_mesh_output_primitives: u32,
-    /// The maximum number of layers that can be output from a mesh shader. Higher is "better".
-    /// See [#8509](https://github.com/gfx-rs/wgpu/issues/8509).
-    pub max_mesh_output_layers: u32,
+    /// The maximum number of bytes of workgroup memory in a task shader, including the task payload.
+    /// Higher is "better".
+    pub max_task_workgroup_storage_size: u32,
+    /// The maximum number of bytes of workgroup memory in a mesh shader, including the task payload.
+    /// Higher is "better".
+    pub max_mesh_workgroup_storage_size: u32,
+    /// The maximum number of locations that a mesh shader may output, per vertex and per primitive added up.
+    /// Built-in outputs such as the position count too. No GPU reports more than
+    /// [`MAX_MESH_OUTPUT_LOCATIONS`](crate::MAX_MESH_OUTPUT_LOCATIONS). Higher is "better".
+    pub max_mesh_output_locations: u32,
     /// The maximum number of views that can be used by a mesh shader in multiview rendering. The
     /// highest bit set in the multiview mask of a mesh draw must be less than this. Requesting more
     /// than 0 during device creation only makes sense if
@@ -428,18 +432,11 @@ impl Limits {
     ///     max_compute_workgroups_per_dimension: 65535,
     ///     max_immediate_size: 0,
     ///     max_non_sampler_bindings: 1_000_000,
-    ///     max_task_workgroup_total_count: 0,
-    ///     max_task_workgroups_per_dimension: 0,
     ///     max_mesh_workgroup_total_count: 0,
-    ///     max_mesh_workgroups_per_dimension: 0,
-    ///     max_task_invocations_per_workgroup: 0,
-    ///     max_task_invocations_per_dimension: 0,
-    ///     max_mesh_invocations_per_workgroup: 0,
-    ///     max_mesh_invocations_per_dimension: 0,
     ///     max_task_payload_size: 0,
-    ///     max_mesh_output_vertices: 0,
-    ///     max_mesh_output_primitives: 0,
-    ///     max_mesh_output_layers: 0,
+    ///     max_task_workgroup_storage_size: 0,
+    ///     max_mesh_workgroup_storage_size: 0,
+    ///     max_mesh_output_locations: 0,
     ///     max_mesh_multiview_view_count: 0,
     ///     max_blas_primitive_count: 0,
     ///     max_blas_geometry_count: 0,
@@ -498,18 +495,11 @@ impl Limits {
             max_immediate_size: 0,
             max_non_sampler_bindings: 1_000_000,
 
-            max_task_workgroup_total_count: 0,
-            max_task_workgroups_per_dimension: 0,
             max_mesh_workgroup_total_count: 0,
-            max_mesh_workgroups_per_dimension: 0,
-            max_task_invocations_per_workgroup: 0,
-            max_task_invocations_per_dimension: 0,
-            max_mesh_invocations_per_workgroup: 0,
-            max_mesh_invocations_per_dimension: 0,
             max_task_payload_size: 0,
-            max_mesh_output_vertices: 0,
-            max_mesh_output_primitives: 0,
-            max_mesh_output_layers: 0,
+            max_task_workgroup_storage_size: 0,
+            max_mesh_workgroup_storage_size: 0,
+            max_mesh_output_locations: 0,
             max_mesh_multiview_view_count: 0,
 
             max_blas_primitive_count: 0,
@@ -572,18 +562,11 @@ impl Limits {
     ///     max_buffer_size: 256 << 20, // (256 MiB)
     ///     max_non_sampler_bindings: 1_000_000,
     ///
-    ///     max_task_workgroup_total_count: 0,
-    ///     max_task_workgroups_per_dimension: 0,
     ///     max_mesh_workgroup_total_count: 0,
-    ///     max_mesh_workgroups_per_dimension: 0,
-    ///     max_task_invocations_per_workgroup: 0,
-    ///     max_task_invocations_per_dimension: 0,
-    ///     max_mesh_invocations_per_workgroup: 0,
-    ///     max_mesh_invocations_per_dimension: 0,
     ///     max_task_payload_size: 0,
-    ///     max_mesh_output_vertices: 0,
-    ///     max_mesh_output_primitives: 0,
-    ///     max_mesh_output_layers: 0,
+    ///     max_task_workgroup_storage_size: 0,
+    ///     max_mesh_workgroup_storage_size: 0,
+    ///     max_mesh_output_locations: 0,
     ///     max_mesh_multiview_view_count: 0,
     ///
     ///     max_blas_primitive_count: 0,
@@ -665,18 +648,11 @@ impl Limits {
     ///     max_buffer_size: 256 << 20, // (256 MiB),
     ///     max_non_sampler_bindings: 1_000_000,
     ///
-    ///     max_task_workgroup_total_count: 0,
-    ///     max_task_workgroups_per_dimension: 0,
     ///     max_mesh_workgroup_total_count: 0,
-    ///     max_mesh_workgroups_per_dimension: 0,
-    ///     max_task_invocations_per_workgroup: 0,
-    ///     max_task_invocations_per_dimension: 0,
-    ///     max_mesh_invocations_per_workgroup: 0,
-    ///     max_mesh_invocations_per_dimension: 0,
     ///     max_task_payload_size: 0,
-    ///     max_mesh_output_vertices: 0,
-    ///     max_mesh_output_primitives: 0,
-    ///     max_mesh_output_layers: 0,
+    ///     max_task_workgroup_storage_size: 0,
+    ///     max_mesh_workgroup_storage_size: 0,
+    ///     max_mesh_output_locations: 0,
     ///     max_mesh_multiview_view_count: 0,
     ///
     ///     max_blas_primitive_count: 0,
@@ -777,18 +753,11 @@ impl Limits {
             max_immediate_size: ALLOC_MAX_U32,
             max_non_sampler_bindings: ALLOC_MAX_U32,
 
-            max_task_workgroup_total_count: ALLOC_MAX_U32,
-            max_task_workgroups_per_dimension: ALLOC_MAX_U32,
             max_mesh_workgroup_total_count: ALLOC_MAX_U32,
-            max_mesh_workgroups_per_dimension: ALLOC_MAX_U32,
-            max_task_invocations_per_workgroup: ALLOC_MAX_U32,
-            max_task_invocations_per_dimension: ALLOC_MAX_U32,
-            max_mesh_invocations_per_workgroup: ALLOC_MAX_U32,
-            max_mesh_invocations_per_dimension: ALLOC_MAX_U32,
             max_task_payload_size: ALLOC_MAX_U32,
-            max_mesh_output_vertices: ALLOC_MAX_U32,
-            max_mesh_output_primitives: ALLOC_MAX_U32,
-            max_mesh_output_layers: ALLOC_MAX_U32,
+            max_task_workgroup_storage_size: ALLOC_MAX_U32,
+            max_mesh_workgroup_storage_size: ALLOC_MAX_U32,
+            max_mesh_output_locations: ALLOC_MAX_U32,
             max_mesh_multiview_view_count: ALLOC_MAX_U32,
 
             max_blas_primitive_count: ALLOC_MAX_U32,
@@ -871,41 +840,23 @@ impl Limits {
         }
     }
 
-    /// The recommended minimum limits for mesh shaders if you enable [`Features::EXPERIMENTAL_MESH_SHADER`]
+    /// The minimum guaranteed limits for mesh shaders if you enable [`Features::EXPERIMENTAL_MESH_SHADER`]
     ///
-    /// These are chosen somewhat arbitrarily. They are small enough that they should cover all physical devices,
-    /// but not necessarily all use cases.
+    /// Every adapter with this feature supports these values.
+    /// These may change in the future (including downwards).
     #[must_use]
     pub const fn using_recommended_minimum_mesh_shader_values(self) -> Self {
         Self {
-            // These are DirectX limitations (both nvidia and AMD match these exactly on vulkan)
-            // Note that Mac2 (newest intel macs) support up to 1024, but this is low enough,
-            // to make use of mesh shaders nonviable in most cases.
-            // We therefore, don't expose mesh shading on these devices.
-            // In contrast, here is no limit for any A-series or M-series chip.
-            max_task_workgroup_total_count: 2u32.pow(22),
-            max_task_workgroups_per_dimension: 65535,
-            // These are metal limitations
-            // M3 ups both of these to 1M
-            max_mesh_workgroup_total_count: 1024,
-            max_mesh_workgroups_per_dimension: 1024,
-            // Nvidia limit on vulkan
-            max_task_invocations_per_workgroup: 128,
-            max_task_invocations_per_dimension: 64,
-
-            // DX12 limitation, revisit for vulkan
-            max_mesh_invocations_per_workgroup: 128,
-            max_mesh_invocations_per_dimension: 128,
-
-            // Metal specifies this as its max
-            max_task_payload_size: 16384 - 32,
-            // DX12 limitation, revisit for vulkan
-            max_mesh_output_vertices: 256,
-            max_mesh_output_primitives: 256,
-            // llvmpipe once again requires this to be 8. An RTX 3060 supports well over 1024.
-            // Also DX12 vaguely suggests going over this is illegal in some cases.
-            max_mesh_output_layers: 8,
-            // llvmpipe reports 0 multiview count, which just means no multiview is allowed
+            // The limit of Apple9 GPUs.
+            max_mesh_workgroup_total_count: (1 << 20) - 1,
+            // D3D12 and Vulkan allow 47 KiB for the payload and the output of a mesh shader together, of which the
+            // output can take 32 KiB. All three memory limits leave 16 bytes for a hidden payload member on D3D12.
+            max_task_payload_size: 15 * 1024 - 16,
+            max_task_workgroup_storage_size: 32 * 1024 - 16,
+            max_mesh_workgroup_storage_size: 28 * 1024 - 16,
+            // This is what fits into 32 KiB of output with 256 vertices and 256 primitives.
+            max_mesh_output_locations: 8,
+            // Multiview is optional.
             max_mesh_multiview_view_count: 0,
             ..self
         }
@@ -1049,18 +1000,11 @@ impl Limits {
             max_binding_array_elements_per_shader_stage,
             max_binding_array_acceleration_structure_elements_per_shader_stage,
             max_binding_array_sampler_elements_per_shader_stage,
-            max_task_workgroup_total_count,
-            max_task_workgroups_per_dimension,
             max_mesh_workgroup_total_count,
-            max_mesh_workgroups_per_dimension,
-            max_task_invocations_per_workgroup,
-            max_task_invocations_per_dimension,
-            max_mesh_invocations_per_workgroup,
-            max_mesh_invocations_per_dimension,
             max_task_payload_size,
-            max_mesh_output_vertices,
-            max_mesh_output_primitives,
-            max_mesh_output_layers,
+            max_task_workgroup_storage_size,
+            max_mesh_workgroup_storage_size,
+            max_mesh_output_locations,
             max_mesh_multiview_view_count,
             max_blas_primitive_count,
             max_blas_geometry_count,
@@ -1074,18 +1018,11 @@ impl Limits {
         *max_binding_array_elements_per_shader_stage = 0;
         *max_binding_array_acceleration_structure_elements_per_shader_stage = 0;
         *max_binding_array_sampler_elements_per_shader_stage = 0;
-        *max_task_workgroup_total_count = 0;
-        *max_task_workgroups_per_dimension = 0;
         *max_mesh_workgroup_total_count = 0;
-        *max_mesh_workgroups_per_dimension = 0;
-        *max_task_invocations_per_workgroup = 0;
-        *max_task_invocations_per_dimension = 0;
-        *max_mesh_invocations_per_workgroup = 0;
-        *max_mesh_invocations_per_dimension = 0;
         *max_task_payload_size = 0;
-        *max_mesh_output_vertices = 0;
-        *max_mesh_output_primitives = 0;
-        *max_mesh_output_layers = 0;
+        *max_task_workgroup_storage_size = 0;
+        *max_mesh_workgroup_storage_size = 0;
+        *max_mesh_output_locations = 0;
         *max_mesh_multiview_view_count = 0;
         *max_blas_primitive_count = 0;
         *max_blas_geometry_count = 0;
@@ -1400,6 +1337,23 @@ mod tests {
                     Limits::unlimited()
                 ),
             )
+        );
+    }
+
+    #[test]
+    fn mesh_shader_baseline() {
+        let limits = Limits::defaults().using_recommended_minimum_mesh_shader_values();
+        assert_eq!(
+            limits,
+            Limits {
+                max_mesh_workgroup_total_count: 1048575,
+                max_task_payload_size: 15344,
+                max_task_workgroup_storage_size: 32752,
+                max_mesh_workgroup_storage_size: 28656,
+                max_mesh_output_locations: 8,
+                max_mesh_multiview_view_count: 0,
+                ..Limits::defaults()
+            }
         );
     }
 

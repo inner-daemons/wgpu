@@ -959,17 +959,10 @@ impl super::Adapter {
             );
         }
 
-        // Source: https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html#dispatchmesh-api
-        let max_task_mesh_workgroup_total_count = if mesh_shader_supported {
-            2u32.pow(22)
+        let mesh_shader_limits = if mesh_shader_supported {
+            mesh_shader_limits(max_multiview_view_count)
         } else {
-            0
-        };
-        // Technically it says "64k" but I highly doubt they want 65536 for compute and exactly 64,000 for task workgroups
-        let max_task_mesh_workgroups_per_dimension = if mesh_shader_supported {
-            Direct3D12::D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION
-        } else {
-            0
+            wgt::Limits::defaults()
         };
 
         let capabilities = crate::Capabilities {
@@ -1056,37 +1049,12 @@ impl super::Adapter {
                 max_binding_array_sampler_elements_per_shader_stage:
                     Direct3D12::D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE,
 
-                max_task_workgroup_total_count: max_task_mesh_workgroup_total_count,
-                max_task_workgroups_per_dimension: max_task_mesh_workgroups_per_dimension,
-                max_mesh_workgroup_total_count: max_task_mesh_workgroup_total_count,
-                max_mesh_workgroups_per_dimension: max_task_mesh_workgroups_per_dimension,
-
-                // Source: https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html#dispatchmesh-api
-                // Assume this inherits from compute shaders
-                max_task_invocations_per_workgroup: if mesh_shader_supported {
-                    Direct3D12::D3D12_CS_4_X_THREAD_GROUP_MAX_THREADS_PER_GROUP
-                } else {
-                    0
-                },
-                max_task_invocations_per_dimension: if mesh_shader_supported {
-                    Direct3D12::D3D12_CS_THREAD_GROUP_MAX_Z
-                } else {
-                    0
-                },
-                // Source: https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html#amplification-shader-and-mesh-shader
-                max_mesh_invocations_per_workgroup: if mesh_shader_supported { 128 } else { 0 },
-                max_mesh_invocations_per_dimension: if mesh_shader_supported { 128 } else { 0 },
-
-                max_task_payload_size: if mesh_shader_supported { 16384 } else { 0 },
-                max_mesh_output_vertices: if mesh_shader_supported { 256 } else { 0 },
-                max_mesh_output_primitives: if mesh_shader_supported { 256 } else { 0 },
-                // Source: https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html#sv_rendertargetarrayindex-limitations-based-on-queryable-capability
-                max_mesh_output_layers: if mesh_shader_supported { 8 } else { 0 },
-                max_mesh_multiview_view_count: if mesh_shader_supported {
-                    max_multiview_view_count
-                } else {
-                    0
-                },
+                max_mesh_workgroup_total_count: mesh_shader_limits.max_mesh_workgroup_total_count,
+                max_task_payload_size: mesh_shader_limits.max_task_payload_size,
+                max_task_workgroup_storage_size: mesh_shader_limits.max_task_workgroup_storage_size,
+                max_mesh_workgroup_storage_size: mesh_shader_limits.max_mesh_workgroup_storage_size,
+                max_mesh_output_locations: mesh_shader_limits.max_mesh_output_locations,
+                max_mesh_multiview_view_count: mesh_shader_limits.max_mesh_multiview_view_count,
 
                 max_blas_primitive_count: if supports_ray_tracing {
                     1 << 29 // 2^29
@@ -1543,4 +1511,37 @@ fn get_adapter_pci_info(vendor_id: u32, device_id: u32) -> String {
     }
 
     String::new()
+}
+
+/// Returns limits in which only those for mesh shaders are set.
+///
+/// Source: <https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html>
+fn mesh_shader_limits(max_mesh_multiview_view_count: u32) -> wgt::Limits {
+    wgt::Limits {
+        max_mesh_workgroup_total_count: 1 << 22,
+        // A mesh shader can output 32 rows of 4 components.
+        max_mesh_output_locations: wgt::MAX_MESH_OUTPUT_LOCATIONS,
+        max_mesh_multiview_view_count,
+        // The limits for memory are D3D12's, minus the hidden payload member.
+        ..wgt::Limits::defaults().using_recommended_minimum_mesh_shader_values()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mesh_shader_limits() {
+        assert_eq!(
+            super::mesh_shader_limits(4),
+            wgt::Limits {
+                max_mesh_workgroup_total_count: 4194304,
+                max_task_payload_size: 15344,
+                max_task_workgroup_storage_size: 32752,
+                max_mesh_workgroup_storage_size: 28656,
+                max_mesh_output_locations: 31,
+                max_mesh_multiview_view_count: 4,
+                ..wgt::Limits::defaults()
+            }
+        );
+    }
 }

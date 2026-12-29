@@ -87,19 +87,20 @@ An example of using mesh shaders to render a single triangle can be seen
 
 ### Limits
 
-> **NOTE**: More limits will be added when support is added to `naga`.
+These are the same on every adapter:
 
-- `Limits::max_task_mesh_workgroup_total_count` - the maximum total number of workgroups from a `draw_mesh_tasks` command or similar. The dimensions passed must be less than or equal to this limit when multiplied together.
-- `Limits::max_task_mesh_workgroups_per_dimension` - the maximum for each of the 3 workgroup dimensions in a `draw_mesh_tasks` command. Each dimension passed must be less than or equal to this limit.
-- `max_task_invocations_per_workgroup` - The maximum total number of threads in a task shader workgroup, given by `workgroupSize.x * workgroupSize.y * workgroupSize.z`.
-- `max_task_invocations_per_dimension` the maximum value for each of `workgroupSize.x`, `workgroupSize.y` and `workgroupSize.z` in task shader workgroups.
-- `max_mesh_invocations_per_workgroup` - The maximum total number of threads in a mesh shader workgroup, given by `workgroupSize.x * workgroupSize.y * workgroupSize.z`.
-- `max_mesh_invocations_per_dimension` the maximum value for each of `workgroupSize.x`, `workgroupSize.y` and `workgroupSize.z` in mesh shader workgroups.
-- `max_task_payload_size` - the size of an `var<task_payload>` variable, in bytes.
-- `max_mesh_output_vertices` - the maximum number of vertices that a single mesh shader workgroup may output.
-- `max_mesh_output_primitives` - the maximum number of primitives that a single mesh shader workgroup may output.
-- `max_mesh_multiview_count` - the maximum number of views used when multiview rendering with a mesh shader pipeline.
-- `max_mesh_output_layers` - the maximum number of output layers for a mesh shader pipeline.
+- [`MAX_TASK_WORKGROUPS_PER_DIMENSION`] and [`MAX_TASK_WORKGROUP_TOTAL_COUNT`] - the maximum for each dimension of a `draw_mesh_tasks` command or similar, and for their product, if the pipeline has a task shader.
+- [`MAX_MESH_WORKGROUPS_PER_DIMENSION`] - the maximum for each dimension of the mesh shader grid that a task shader workgroup dispatches, or of a `draw_mesh_tasks` command or similar if the pipeline has no task shader.
+- [`MAX_TASK_INVOCATIONS_PER_WORKGROUP`], [`MAX_TASK_INVOCATIONS_PER_DIMENSION`], [`MAX_MESH_INVOCATIONS_PER_WORKGROUP`] and [`MAX_MESH_INVOCATIONS_PER_DIMENSION`] - the maximum workgroup sizes.
+- [`MAX_MESH_OUTPUT_VERTICES`] and [`MAX_MESH_OUTPUT_PRIMITIVES`] - the maximum number of vertices and primitives that a single mesh shader workgroup may output.
+
+These have to be requested. [`Limits::using_recommended_minimum_mesh_shader_values`] sets values that every adapter with mesh shaders supports.
+
+- [`Limits::max_mesh_workgroup_total_count`] - the maximum product of the dimensions of a mesh shader grid.
+- [`Limits::max_task_payload_size`] - the size of a `var<task_payload>` variable, in bytes.
+- [`Limits::max_task_workgroup_storage_size`] and [`Limits::max_mesh_workgroup_storage_size`] - the workgroup memory of a task or mesh shader, including the task payload.
+- [`Limits::max_mesh_output_locations`] - the number of locations in the output of a mesh shader.
+- [`Limits::max_mesh_multiview_view_count`] - the maximum number of views used when multiview rendering with a mesh shader pipeline.
 
 ## Naga implementation
 
@@ -140,7 +141,7 @@ A task shader entry point must also have a `@payload(G)` property, where `G` is 
 
 A task shader entry point must return a `vec3<u32>` value decorated with `@builtin(mesh_task_size)`. The return value of each workgroup's first invocation (that is, the one whose `local_invocation_index` is `0`) is taken as the size of a **mesh shader grid** to dispatch, measured in workgroups. (If the task shader entry point returns `vec3(0, 0, 0)`, then no mesh shaders are dispatched.) Mesh shader grids are described in the next section.
 
-The output of a task shader is set to zero if it violates either of the limits `max_task_mesh_workgroup_total_count` or `max_task_mesh_workgroups_per_dimension`.
+The output of a task shader is set to zero if it violates either of the limits [`Limits::max_mesh_workgroup_total_count`] or [`MAX_MESH_WORKGROUPS_PER_DIMENSION`].
 
 Each task shader workgroup dispatches an independent mesh shader grid: in mesh shader invocations, `@builtin` values like `workgroup_id` and `global_invocation_id` describe the position of the workgroup and invocation within that grid;
 and `@builtin(num_workgroups)` matches the task shader workgroup's return value. If this output violates any limits, it may be zeroed or cause undefined behavior, depending on the compilation options. Mesh shaders dispatched for other task shader workgroups are not included in the count. If it is necessary for a mesh shader to know which task shader workgroup dispatched it, the task shader can include its own workgroup id in the task payload.
@@ -283,4 +284,10 @@ fn fs_main(vertex: VertexOutput, primitive: PrimitiveInput) -> @location(0) vec4
 
 */
 
-use crate::{Device, Features, RenderPass};
+use crate::{
+    Device, Features, Limits, RenderPass, MAX_MESH_INVOCATIONS_PER_DIMENSION,
+    MAX_MESH_INVOCATIONS_PER_WORKGROUP, MAX_MESH_OUTPUT_PRIMITIVES, MAX_MESH_OUTPUT_VERTICES,
+    MAX_MESH_WORKGROUPS_PER_DIMENSION, MAX_TASK_INVOCATIONS_PER_DIMENSION,
+    MAX_TASK_INVOCATIONS_PER_WORKGROUP, MAX_TASK_WORKGROUPS_PER_DIMENSION,
+    MAX_TASK_WORKGROUP_TOTAL_COUNT,
+};

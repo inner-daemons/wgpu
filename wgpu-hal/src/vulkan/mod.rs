@@ -32,6 +32,7 @@ mod device;
 mod drm;
 mod instance;
 mod memory;
+mod mesh_shader;
 mod pnext_chain;
 mod sampler;
 mod semaphore_list;

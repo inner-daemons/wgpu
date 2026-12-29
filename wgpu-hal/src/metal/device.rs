@@ -263,9 +263,7 @@ impl super::Device {
                         .runtime_checks
                         .task_shader_dispatch_tracking
                         .then_some(naga::back::TaskDispatchLimits {
-                            max_mesh_workgroups_per_dim: self
-                                .limits
-                                .max_mesh_workgroups_per_dimension,
+                            max_mesh_workgroups_per_dim: wgt::MAX_MESH_WORKGROUPS_PER_DIMENSION,
                             max_mesh_workgroups_total: self.limits.max_mesh_workgroup_total_count,
                         }),
                     mesh_output: naga::back::MeshOutputOptions {

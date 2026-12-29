@@ -23,6 +23,10 @@ pub struct PipelineCompilationOptions<'a> {
     /// This is required by the WebGPU spec, but may have overhead which can be avoided
     /// for cross-platform applications
     ///
+    /// This also covers the task payload in task shaders. It does not cover the output of mesh shaders,
+    /// which only [`ShaderRuntimeChecks::mesh_shader_output_zero_init`](crate::ShaderRuntimeChecks::mesh_shader_output_zero_init)
+    /// controls.
+    ///
     /// The default value is `true`.
     pub zero_initialize_workgroup_memory: bool,
 }

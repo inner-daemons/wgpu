@@ -1675,38 +1675,51 @@ Kept or new:
 | `max_mesh_output_locations`, new       | 8        | The formula below, and at most `maxMeshOutputComponents / 4`                           | 31                             | 8, until it is known                           |
 | `max_mesh_multiview_view_count`        | 0        | `maxMeshMultiviewViewCount` with `multiviewMeshShader`, else 0. At most 32             | 4 with view instancing, else 0 | The vertex amplification count, 2, from #10804 |
 
-`max_mesh_output_locations` on Vulkan is computed instead of read from a table (Q8). `g` is the larger of the vertex and the primitive
-granularity:
+`max_mesh_output_locations` on Vulkan is computed instead of read from a table (Q8). `gV` is the granularity for vertices and `gP` the one for primitives:
 
 ```text
-if g > 256 or memory < 32768: no mesh shaders
+if gV or gP is 0 or more than 256: no mesh shaders
 for limit from 31 down to 8:
     for all LV >= 1, LP >= 0 with LV + LP <= limit, and all NV, NP in 32, 64, .., 256:
-        if NV * LV + NP * LP <= 2048 and (roundUp(g, NV) * LV + roundUp(g, NP) * LP) * 16 > memory: try the next limit
+        if NV * LV + NP * LP <= 2048 and (roundUp(gV, NV) * LV + roundUp(gP, NP) * LP) * 16 > memory: try the next limit
     return limit
 no mesh shaders
 ```
 
-Multiples of 32 are enough, because wgpu's rule rounds to them. For powers of two up to 256, the results are the table in spec 5.2 plus
-the two cases of Q8. For a granularity that isn't a power of two, `g` has to be
-compared for every count from 1 to 256. Then the loop can also end without a value: with 32768 bytes, a granularity of 24, 48 or 192 rounds 256 up to more
-than 256, so not even 8 locations always fit, and the device gets no mesh shaders. With 65536 bytes, 24 and 48 give 31, and 192 gives 13. No report in the
-database has such a granularity.
+This is exactly [Vulkan's formula](https://docs.vulkan.org/spec/latest/chapters/VK_NV_mesh_shader/mesh.html#mesh-output), in which each count has its own
+granularity. An earlier version used the larger granularity for both, which is wrong for two values that aren't powers of two, because rounding with a larger
+one can give a smaller result. Example with `gV = 48`, `gP = 64` and 32768 bytes, for 256 vertices with 8 locations and no locations per primitive:
 
-The subtraction must saturate, because of the drivers that report zeros. The two names for workgroup storage are a
-suggestion.
+- wgpu's rule: 256 * 8 = 2048, which is allowed.
+- With the larger granularity: roundUp(64, 256) = 256, and 256 * 8 * 16 = 32768 bytes, which fits. The adapter would report 8 locations.
+- What Vulkan counts: roundUp(48, 256) = 288, and 288 * 8 * 16 = 36864 bytes, which is too much. No mesh shaders is the right answer.
+
+It also allows more when the two differ: 128 and 32 with 65536 bytes give 27 instead of 22, in either order. No report in the database has different values or one that
+isn't a power of two.
+
+Multiples of 32 are enough for every granularity: wgpu's rule only sees counts rounded up to 32, and `roundUp(g, n)` never gets smaller when `n` grows, so the
+rounded count is the worst one. A unit test compares this with all counts from 1 to 256.
+
+The loop can also end without a value: with 32768 bytes, a granularity of 24, 48 or 192 rounds 256 up to more
+than 256, so not even 8 locations always fit, and the device gets no mesh shaders. With 65536 bytes, 24 and 48 give 31, and 192 gives 13.
+
+Multiview: Vulkan multiplies the locations that depend on `ViewIndex` by the number of views. The rule in spec 5.2 multiplies all
+locations, in both conditions. With `LV' = VC * LV` and `LP' = VC * LP` it is the case that the limit was computed for, so it is safe with every driver, and only stricter than
+needed.
+
+The subtraction must saturate, because of the drivers that report zeros.
 
 D3D12's values leave room for the hidden grid (section 1.5). Metal's 16352 already leaves out the 16 bytes that `threadgroups_per_grid` costs and the
-16 of Xcode's mesh viewer, so it stays. Vulkan passes the view count on even without the feature today, so llvmpipe shows 1.
+16 of Xcode's mesh viewer, so it stays. On Vulkan, the view count is only passed on with the feature.
 
 The defaults stay 0 for devices without mesh shaders, as for other native limits. `using_recommended_minimum_mesh_shader_values`
 is updated to the baseline.
 
 An adapter only gets `EXPERIMENTAL_MESH_SHADER` if it reaches the whole baseline, including the fixed values:
 
-- **Vulkan**: a function `meets_mesh_baseline(&PhysicalDeviceMeshShaderPropertiesEXT) -> bool` next to the limits code (~1665), with every
-  comparison from spec 5, a granularity of at most 256, and a result of at least 8 from the formula above. Compare `max..WorkGroupCount[0..3]` one by one. Unit tests can
-  use the values from the database. The bits for subgroups are in section 1.13.
+- **Vulkan**: `mesh_shader_limits` in `vulkan/mesh_shader.rs` returns the limits, or `None` below the baseline. It has every
+  comparison from spec 5, a granularity of at most 256, and a result of at least 8 from the formula above. The features `meshShader` and `taskShader` are needed too.
+  The bits for subgroups are in section 1.13.
 - **D3D12**: the mesh shader tier is enough. The code currently uses the compute limits for task shaders (~962 to 1090);
   the constants replace them.
 - **Metal**: require `MTLGPUFamily::Apple9` instead of Apple7, Mac2 or Metal3 (~1053).

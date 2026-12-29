@@ -765,9 +765,9 @@ pub enum StageError {
         var: InterfaceVar,
         limit: u32,
     },
-    #[error("Mesh shaders are limited to {limit} output vertices by `Limits::max_mesh_output_vertices`, but the shader has a maximum number of {value}")]
+    #[error("Mesh shaders are limited to {limit} output vertices by `MAX_MESH_OUTPUT_VERTICES`, but the shader has a maximum number of {value}")]
     TooManyMeshVertices { limit: u32, value: u32 },
-    #[error("Mesh shaders are limited to {limit} output primitives by `Limits::max_mesh_output_primitives`, but the shader has a maximum number of {value}")]
+    #[error("Mesh shaders are limited to {limit} output primitives by `MAX_MESH_OUTPUT_PRIMITIVES`, but the shader has a maximum number of {value}")]
     TooManyMeshPrimitives { limit: u32, value: u32 },
     #[error("Mesh or task shaders are limited to {limit} bytes of task payload by `Limits::max_task_payload_size`, but the shader has a task payload of size {value}")]
     TaskPayloadTooLarge { limit: u32, value: u32 },
@@ -1905,26 +1905,26 @@ impl Interface {
                         self.limits.max_compute_workgroup_size_y,
                         self.limits.max_compute_workgroup_size_z,
                     ],
-                    per_dimension_limits_desc: "max_compute_workgroup_size_*",
+                    per_dimension_limits_desc: "Limits::max_compute_workgroup_size_*",
 
                     total_limit: self.limits.max_compute_invocations_per_workgroup,
-                    total_limit_desc: "max_compute_invocations_per_workgroup",
+                    total_limit_desc: "Limits::max_compute_invocations_per_workgroup",
                 },
                 naga::ShaderStage::Task => WorkgroupSizeCheck {
                     dimensions: &entry_point.workgroup_size,
-                    per_dimension_limits: &[self.limits.max_task_invocations_per_dimension; 3],
-                    per_dimension_limits_desc: "max_task_invocations_per_dimension",
+                    per_dimension_limits: &[wgt::MAX_TASK_INVOCATIONS_PER_DIMENSION; 3],
+                    per_dimension_limits_desc: "MAX_TASK_INVOCATIONS_PER_DIMENSION",
 
-                    total_limit: self.limits.max_task_invocations_per_workgroup,
-                    total_limit_desc: "max_task_invocations_per_workgroup",
+                    total_limit: wgt::MAX_TASK_INVOCATIONS_PER_WORKGROUP,
+                    total_limit_desc: "MAX_TASK_INVOCATIONS_PER_WORKGROUP",
                 },
                 naga::ShaderStage::Mesh => WorkgroupSizeCheck {
                     dimensions: &entry_point.workgroup_size,
-                    per_dimension_limits: &[self.limits.max_mesh_invocations_per_dimension; 3],
-                    per_dimension_limits_desc: "max_mesh_invocations_per_dimension",
+                    per_dimension_limits: &[wgt::MAX_MESH_INVOCATIONS_PER_DIMENSION; 3],
+                    per_dimension_limits_desc: "MAX_MESH_INVOCATIONS_PER_DIMENSION",
 
-                    total_limit: self.limits.max_mesh_invocations_per_workgroup,
-                    total_limit_desc: "max_mesh_invocations_per_workgroup",
+                    total_limit: wgt::MAX_MESH_INVOCATIONS_PER_WORKGROUP,
+                    total_limit_desc: "MAX_MESH_INVOCATIONS_PER_WORKGROUP",
                 },
                 _ => unreachable!(),
             };
@@ -2213,15 +2213,15 @@ impl Interface {
         }
 
         if let Some(ref mesh_info) = entry_point.mesh_info {
-            if mesh_info.max_vertices > self.limits.max_mesh_output_vertices {
+            if mesh_info.max_vertices > wgt::MAX_MESH_OUTPUT_VERTICES {
                 return Err(StageError::TooManyMeshVertices {
-                    limit: self.limits.max_mesh_output_vertices,
+                    limit: wgt::MAX_MESH_OUTPUT_VERTICES,
                     value: mesh_info.max_vertices,
                 });
             }
-            if mesh_info.max_primitives > self.limits.max_mesh_output_primitives {
+            if mesh_info.max_primitives > wgt::MAX_MESH_OUTPUT_PRIMITIVES {
                 return Err(StageError::TooManyMeshPrimitives {
-                    limit: self.limits.max_mesh_output_primitives,
+                    limit: wgt::MAX_MESH_OUTPUT_PRIMITIVES,
                     value: mesh_info.max_primitives,
                 });
             }
@@ -2380,8 +2380,8 @@ pub fn validate_color_attachment_bytes_per_sample(
 pub enum InvalidWorkgroupSizeError {
     #[error(
         "Workgroup size {dimensions:?} ({total} total invocations) must be less or equal to \
-        the per-dimension limit `Limits::{per_dimension_limits_desc}` of {per_dimension_limits:?} \
-        and the total invocation limit `Limits::{total_limit_desc}` of {total_limit}"
+        the per-dimension limit `{per_dimension_limits_desc}` of {per_dimension_limits:?} \
+        and the total invocation limit `{total_limit_desc}` of {total_limit}"
     )]
     LimitExceeded {
         dimensions: [u32; 3],

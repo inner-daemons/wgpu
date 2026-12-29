@@ -700,8 +700,8 @@ rule also meets the driver's formula:
 | 128, on Vulkan                  | 131072 or higher | 31                       |
 | More than 256, on Vulkan        | any              | No mesh shaders          |
 
-These are examples. wgpu computes the value from the driver's formula, with the larger of the vertex and the primitive granularity, so every combination has
-one. If not even 8 locations always fit, the device gets no mesh shaders. That happens with 32768 bytes and a granularity that isn't a power of two, such
+These are examples. wgpu computes the value from the driver's formula, with the granularity that the driver reports for each of the two counts, so every combination has
+one. 128 for one and 32 for the other with 65536 bytes gives 27. If not even 8 locations always fit, the device gets no mesh shaders. That happens with 32768 bytes and a granularity that isn't a power of two, such
 as 24, 48 or 192, because it rounds 256 up to more than 256. No device in the database reports one.
 
 The cap of 31 comes from the devices that report 127 output components. Of 539 device names in the
@@ -732,8 +732,6 @@ min(maxTaskPayloadSize, maxMeshPayloadAndOutputMemorySize - maxMeshOutputMemoryS
 
 **Research**
 
-- Go through each of the 28 Vulkan properties and mark it as covered by the baseline, exposed, or
-  irrelevant. This is part of the plan's step 9.
 - Check Metal's output memory on devices with Apple9 or newer other than the M3, because of the 16 KB
   statement.
 - Find out which `maxMeshOutputLocations` to report on Metal.
@@ -742,6 +740,40 @@ min(maxTaskPayloadSize, maxMeshPayloadAndOutputMemorySize - maxMeshOutputMemoryS
 workgroup sizes, whether compact output is preferred, whether an invocation should write the
 vertex matching its own index, and whether `cull_primitive` is a good idea. The preferred mesh
 workgroup sizes in the database range from 16 to 1024, so this information is useful.
+
+**Vulkan's properties.** What happens to each of the 28 members of
+[`VkPhysicalDeviceMeshShaderPropertiesEXT`](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceMeshShaderPropertiesEXT.html):
+
+| Property                                | Result                  | How                                                                                                       |
+| --------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `maxTaskWorkGroupTotalCount`            | Covered by the baseline | At least 2^22                                                                                             |
+| `maxTaskWorkGroupCount`                 | Covered by the baseline | At least 65535 per dimension                                                                              |
+| `maxTaskWorkGroupInvocations`           | Covered by the baseline | At least 128                                                                                              |
+| `maxTaskWorkGroupSize`                  | Covered by the baseline | At least 128 per dimension                                                                                |
+| `maxTaskPayloadSize`                    | Exposed                 | `max_task_payload_size`, together with the two properties for output memory                               |
+| `maxTaskSharedMemorySize`               | Exposed                 | `max_task_workgroup_storage_size`, the smaller of the two                                                 |
+| `maxTaskPayloadAndSharedMemorySize`     | Exposed                 | As above                                                                                                  |
+| `maxMeshWorkGroupTotalCount`            | Exposed                 | `max_mesh_workgroup_total_count`                                                                          |
+| `maxMeshWorkGroupCount`                 | Covered by the baseline | At least 65535 per dimension                                                                              |
+| `maxMeshWorkGroupInvocations`           | Covered by the baseline | At least 128                                                                                              |
+| `maxMeshWorkGroupSize`                  | Covered by the baseline | At least 128 per dimension                                                                                |
+| `maxMeshSharedMemorySize`               | Exposed                 | `max_mesh_workgroup_storage_size`, the smaller of the two                                                 |
+| `maxMeshPayloadAndSharedMemorySize`     | Exposed                 | As above                                                                                                  |
+| `maxMeshOutputMemorySize`               | Exposed                 | Part of `max_mesh_output_locations` and `max_task_payload_size`                                           |
+| `maxMeshPayloadAndOutputMemorySize`     | Exposed                 | Part of `max_task_payload_size`                                                                           |
+| `maxMeshOutputComponents`               | Exposed                 | Part of `max_mesh_output_locations`, 4 per location                                                       |
+| `maxMeshOutputVertices`                 | Covered by the baseline | At least 256                                                                                              |
+| `maxMeshOutputPrimitives`               | Covered by the baseline | At least 256                                                                                              |
+| `maxMeshOutputLayers`                   | Irrelevant              | Layers aren't an output (section 11). With multiview, the view count applies                              |
+| `maxMeshMultiviewViewCount`             | Exposed                 | `max_mesh_multiview_view_count`, 0 without `multiviewMeshShader`                                          |
+| `meshOutputPerVertexGranularity`        | Exposed                 | Part of `max_mesh_output_locations`, and at most 256                                                      |
+| `meshOutputPerPrimitiveGranularity`     | Exposed                 | As above                                                                                                  |
+| `maxPreferredTaskWorkGroupInvocations`  | Exposed                 | A preference in `AdapterInfo`                                                                             |
+| `maxPreferredMeshWorkGroupInvocations`  | Exposed                 | A preference in `AdapterInfo`                                                                             |
+| `prefersLocalInvocationVertexOutput`    | Exposed                 | A preference in `AdapterInfo`                                                                             |
+| `prefersLocalInvocationPrimitiveOutput` | Exposed                 | A preference in `AdapterInfo`                                                                             |
+| `prefersCompactVertexOutput`            | Exposed                 | A preference in `AdapterInfo`                                                                             |
+| `prefersCompactPrimitiveOutput`         | Exposed                 | A preference in `AdapterInfo`. If it is false, `cull_primitive` is the better choice                      |
 
 ## 6. Runtime validation and its cost
 

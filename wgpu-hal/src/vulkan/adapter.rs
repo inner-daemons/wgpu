@@ -6,7 +6,7 @@ use wgpu_sync::Mutex;
 
 use crate::{vulkan::semaphore_list::SemaphoreList, AllocationSizes};
 
-use super::semaphore_list::SemaphoreListMode;
+use super::{mesh_shader::mesh_shader_limits, semaphore_list::SemaphoreListMode};
 
 fn depth_stencil_required_flags() -> vk::FormatFeatureFlags {
     vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
@@ -1191,19 +1191,17 @@ impl PhysicalDeviceFeatures {
             );
         }
 
-        features.set(
-            F::EXPERIMENTAL_MESH_SHADER,
-            caps.supports_extension(ext::mesh_shader::NAME),
-        );
-        features.set(
-            F::EXPERIMENTAL_MESH_SHADER_POINTS,
-            caps.supports_extension(ext::mesh_shader::NAME),
-        );
-        if let Some(ref mesh_shader) = self.mesh_shader {
-            features.set(
-                F::EXPERIMENTAL_MESH_SHADER_MULTIVIEW,
-                mesh_shader.multiview_mesh_shader != 0,
-            );
+        if let (Some(ref supported), Some(ref properties)) = (self.mesh_shader, caps.mesh_shader) {
+            if supported.mesh_shader != 0
+                && supported.task_shader != 0
+                && mesh_shader_limits(properties, false).is_some()
+            {
+                features.insert(F::EXPERIMENTAL_MESH_SHADER | F::EXPERIMENTAL_MESH_SHADER_POINTS);
+                features.set(
+                    F::EXPERIMENTAL_MESH_SHADER_MULTIVIEW,
+                    supported.multiview_mesh_shader != 0,
+                );
+            }
         }
         if let Some(ref subgroup) = caps.subgroup {
             if !mesh_stages_support_subgroups(features, subgroup.supported_stages) {
@@ -1664,46 +1662,20 @@ impl PhysicalDeviceProperties {
         extensions
     }
 
-    fn to_wgpu_limits(&self) -> wgt::Limits {
+    fn to_wgpu_limits(&self, features: wgt::Features) -> wgt::Limits {
         let limits = &self.properties.limits;
 
-        // Default is only implemented for tuples up to a certain size.
-        let (
-            mut max_task_workgroup_total_count,
-            mut max_task_workgroups_per_dimension,
-            mut max_mesh_workgroup_total_count,
-            mut max_mesh_workgroups_per_dimension,
-        ) = Default::default();
-        let (
-            mut max_task_invocations_per_workgroup,
-            mut max_task_invocations_per_dimension,
-            mut max_mesh_invocations_per_workgroup,
-            mut max_mesh_invocations_per_dimension,
-            mut max_task_payload_size,
-            mut max_mesh_output_vertices,
-            mut max_mesh_output_primitives,
-            mut max_mesh_output_layers,
-            mut max_mesh_multiview_view_count,
-        ) = Default::default();
-        if let Some(m) = self.mesh_shader {
-            max_task_workgroup_total_count = m.max_task_work_group_total_count;
-            max_task_workgroups_per_dimension =
-                m.max_task_work_group_count.into_iter().min().unwrap();
-            max_mesh_workgroup_total_count = m.max_mesh_work_group_total_count;
-            max_mesh_workgroups_per_dimension =
-                m.max_mesh_work_group_count.into_iter().min().unwrap();
-            max_task_invocations_per_workgroup = m.max_task_work_group_invocations;
-            max_task_invocations_per_dimension =
-                m.max_task_work_group_size.into_iter().min().unwrap();
-            max_mesh_invocations_per_workgroup = m.max_mesh_work_group_invocations;
-            max_mesh_invocations_per_dimension =
-                m.max_mesh_work_group_size.into_iter().min().unwrap();
-            max_task_payload_size = m.max_task_payload_size;
-            max_mesh_output_vertices = m.max_mesh_output_vertices;
-            max_mesh_output_primitives = m.max_mesh_output_primitives;
-            max_mesh_output_layers = m.max_mesh_output_layers;
-            max_mesh_multiview_view_count = m.max_mesh_multiview_view_count;
-        }
+        let mesh_shader_limits = self
+            .mesh_shader
+            .as_ref()
+            .filter(|_| features.contains(wgt::Features::EXPERIMENTAL_MESH_SHADER))
+            .and_then(|properties| {
+                mesh_shader_limits(
+                    properties,
+                    features.contains(wgt::Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW),
+                )
+            })
+            .unwrap_or_default();
 
         let max_memory_allocation_size = self
             .maintenance_3
@@ -1978,22 +1950,12 @@ impl PhysicalDeviceProperties {
                 0
             },
 
-            max_task_workgroup_total_count,
-            max_task_workgroups_per_dimension,
-            max_mesh_workgroup_total_count,
-            max_mesh_workgroups_per_dimension,
-
-            max_task_invocations_per_workgroup,
-            max_task_invocations_per_dimension,
-
-            max_mesh_invocations_per_workgroup,
-            max_mesh_invocations_per_dimension,
-
-            max_task_payload_size,
-            max_mesh_output_vertices,
-            max_mesh_output_primitives,
-            max_mesh_output_layers,
-            max_mesh_multiview_view_count,
+            max_mesh_workgroup_total_count: mesh_shader_limits.max_mesh_workgroup_total_count,
+            max_task_payload_size: mesh_shader_limits.max_task_payload_size,
+            max_task_workgroup_storage_size: mesh_shader_limits.max_task_workgroup_storage_size,
+            max_mesh_workgroup_storage_size: mesh_shader_limits.max_mesh_workgroup_storage_size,
+            max_mesh_output_locations: mesh_shader_limits.max_mesh_output_locations,
+            max_mesh_multiview_view_count: mesh_shader_limits.max_mesh_multiview_view_count,
 
             max_blas_primitive_count,
             max_blas_geometry_count,
@@ -2818,7 +2780,7 @@ impl super::Instance {
             },
         };
         let capabilities = crate::Capabilities {
-            limits: phd_capabilities.to_wgpu_limits(),
+            limits: phd_capabilities.to_wgpu_limits(available_features),
             alignments,
             downlevel: wgt::DownlevelCapabilities {
                 flags: downlevel_flags,
@@ -3293,7 +3255,7 @@ impl super::Adapter {
                 binding_map: BTreeMap::default(),
                 debug_info: None,
                 task_dispatch_limits: Some(naga::back::TaskDispatchLimits {
-                    max_mesh_workgroups_per_dim: limits.max_mesh_workgroups_per_dimension,
+                    max_mesh_workgroups_per_dim: wgt::MAX_MESH_WORKGROUPS_PER_DIMENSION,
                     max_mesh_workgroups_total: limits.max_mesh_workgroup_total_count,
                 }),
                 mesh_output: Default::default(),
