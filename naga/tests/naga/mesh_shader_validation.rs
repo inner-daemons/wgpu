@@ -6,10 +6,10 @@
 
 use hashbrown::HashMap;
 use naga::{
-    back::pipeline_constants::process_overrides,
+    back::pipeline_constants::{process_overrides, PipelineConstantError},
     front::wgsl::parse_str,
     valid::{
-        Capabilities, EntryPointError, FunctionError, MeshSetterUse, MeshStatementError,
+        Capabilities, EntryPointError, FunctionError, MeshSetterUse, MeshStatementError, TypeError,
         ValidationError, ValidationFlags, Validator, VaryingError,
     },
     Block, BuiltIn, Expression, Handle, Literal, MeshOutputTopology, Module, Span, Statement, Type,
@@ -21,6 +21,7 @@ const EXTENSIONS: &str = "
     enable draw_index;
     enable primitive_index;
     enable wgpu_mesh_shader;
+    enable wgpu_cooperative_matrix;
 ";
 const PRELUDE: &str = "
     struct Payload { n: u32, m: array<u32, 4> }
@@ -171,6 +172,7 @@ const TASK_RETURN: &str =
     "A task shader can't use `return`, because every invocation must reach `emitMeshTasks`";
 const MISSING_SET: &str =
     "A mesh shader must call `setMeshOutputs` exactly once, at the top level of its body";
+const EMPTY_STRUCT: &str = "Structure types must have at least one member";
 const SET_TWICE: &str = "A mesh shader can't call `setMeshOutputs` twice";
 const SET_NESTED: &str =
     "`setMeshOutputs` must be at the top level of the entry point's body, not in a nested block";
@@ -280,6 +282,7 @@ fn payload_type() {
             "struct Empty {{ @size(4) a: u32 }}
             struct Atomic {{ a: u32, b: array<atomic<i32>, 2> }}
             struct Runtime {{ a: u32, b: array<u32> }}
+            struct Matrix {{ a: u32, b: array<coop_mat8x8<f32, A>, 2> }}
             override N: u32 = 4;
             var<task_payload> late: {ty};
             @task @payload(late) @workgroup_size(1) fn main() {{ {EMIT} }}"
@@ -305,24 +308,28 @@ fn payload_type() {
         "array<u32, N>",
         "texture_2d<f32>",
         "sampler",
+        "coop_mat8x8<f32, A>",
+        "array<coop_mat8x8<f32, A>, 2>",
+        "Matrix",
+        "array<Matrix, 2>",
     ] {
         check_invalid(
             &source(ty),
             "The type of a `task_payload` variable must be constructible, so it can't contain \
-                atomics, resources, or arrays without a constant size",
+                atomics, resources, cooperative matrices, or arrays without a constant size",
             &format!("var<task_payload> late: {ty};"),
         );
     }
 
-    // The frontend and the validator reject these structures themselves.
-    for item in ["struct S {}", "struct S { a: texture_2d<f32> }"] {
-        let source = module(&format!("{item} var<task_payload> late: S;"));
-        if let Ok(module) = parse_str(&source) {
-            validator(Capabilities::all())
-                .validate(&module)
-                .unwrap_err();
+    let source = |item: &str| module(&format!("var<task_payload> late: S; {item}"));
+    check_invalid(&source("struct S {}"), EMPTY_STRUCT, "struct S {}");
+    assert!(matches!(
+        invalid(&parse(&source("struct S { a: texture_2d<f32> }"))),
+        ValidationError::Type {
+            source: TypeError::InvalidData(_),
+            ..
         }
-    }
+    ));
 }
 
 /// W10
@@ -475,15 +482,35 @@ fn maximum_counts() {
             "const C = 4; const CI = 4i; override O: u32 = 4; override OI: i32 = 4;
             override F: f32 = 4; override B = true;
             @mesh(triangles) @vertices({vertices}, V) @primitives({primitives}) @workgroup_size(1)
-            fn main() {{ {SET} }}"
+            fn main() {{ let x = 4; {SET} }}"
         ))
     };
     for max in ["C", "CI", "O", "OI", "1", "1u", "O * 2 - 1"] {
         check_valid(&source(max, max));
     }
-    for max in ["0", "-1", "1.5", "un.x", "x", "F", "B", "C - 4"] {
-        parse_str(&source(max, "1")).unwrap_err();
-        parse_str(&source("1", max)).unwrap_err();
+    const POSITIVE: &str = "the maximum number of {} must be greater than 0";
+    const INTEGER: &str = "the maximum number of {} must be a `u32` or `i32`";
+    for (max, message) in [
+        ("0", POSITIVE),
+        ("-1", POSITIVE),
+        ("C - 4", POSITIVE),
+        ("1.5", INTEGER),
+        ("F", INTEGER),
+        ("B", INTEGER),
+        ("un.x", "Unexpected runtime-expression"),
+        ("x", "no definition in scope for identifier: `x`"),
+    ] {
+        for (what, source) in [
+            ("vertices", source(max, "1")),
+            ("primitives", source("1", max)),
+        ] {
+            let error = parse_str(&source).unwrap_err();
+            assert_eq!(error.message(), message.replace("{}", what));
+            let (span, _) = error.labels().next().unwrap();
+            let start = source.find(&format!("@{what}(")).unwrap();
+            let start = start + source[start..].find(max).unwrap();
+            assert_eq!(span.to_range().unwrap().start, start, "{max}");
+        }
     }
 
     // The frontend rejects these, so change the module.
@@ -535,7 +562,7 @@ fn maximum_counts() {
 #[test]
 fn constant_maximum_expressions() {
     let source = module(&entry_point(MESH, SET));
-    for (value, is_valid) in [(7, true), (0, false)] {
+    for value in [7, 0] {
         for other_entry_point in ["", "@compute @workgroup_size(1) fn second() {}"] {
             let mut module = parse(&format!("{source} {other_entry_point}"));
             assert!(module.overrides.is_empty());
@@ -546,25 +573,25 @@ fn constant_maximum_expressions() {
             let mesh_info = module.entry_points[0].mesh_info.as_mut().unwrap();
             mesh_info.max_vertices_override = Some(max);
             mesh_info.max_primitives_override = Some(max);
-            let info = match validator(Capabilities::all()).validate(&module) {
-                Ok(info) => info,
-                // Go on, because `process_overrides` must not trust this.
-                Err(_) => {
-                    assert!(!is_valid);
-                    info
-                }
-            };
+            let result = validator(Capabilities::all()).validate(&module);
+            assert_eq!(result.is_ok(), value != 0);
+            let info = result.unwrap_or(info);
 
             // Only a value that `process_overrides` has resolved may remain.
             validator(Capabilities::all())
                 .validate_resolved_overrides(&module)
                 .unwrap_err();
-            if !is_valid {
-                continue;
-            }
             for entry_point in [None, Some((naga::ShaderStage::Mesh, "main"))] {
-                let (resolved, _) =
-                    process_overrides(&module, &info, entry_point, &HashMap::new()).unwrap();
+                let result = process_overrides(&module, &info, entry_point, &HashMap::new());
+                // `process_overrides` doesn't trust the validator here.
+                if value == 0 {
+                    assert!(matches!(
+                        result.unwrap_err(),
+                        PipelineConstantError::NegativeMeshOutputMax
+                    ));
+                    continue;
+                }
+                let (resolved, _) = result.unwrap();
                 let mesh_info = resolved.entry_points[0].mesh_info.as_ref().unwrap();
                 assert_eq!((mesh_info.max_vertices, mesh_info.max_primitives), (7, 7));
                 assert_eq!(mesh_info.max_vertices_override, None);
@@ -716,11 +743,7 @@ fn primitive_type() {
             &format!("struct T {{ {members} }}"),
         );
     }
-    if let Ok(module) = parse_str(&source("")) {
-        validator(Capabilities::all())
-            .validate(&module)
-            .unwrap_err();
-    }
+    check_invalid(&source(""), EMPTY_STRUCT, "struct T {  }");
 
     check_parse_error(
         &module(&entry_point(
@@ -1186,13 +1209,9 @@ fn old_syntax() {
 #[test]
 fn built_in_inputs() {
     let source = |attributes: &str, name: &str, ty: &str, body: &str| {
-        format!(
-            "enable wgpu_multiview; {}",
-            module(&format!(
-                "{attributes} fn main(@builtin({name}) x: {ty}) {{ {body} }}"
-            ))
-        )
-        .replace("enable wgpu_multiview;", "")
+        module(&format!(
+            "{attributes} fn main(@builtin({name}) x: {ty}) {{ {body} }}"
+        ))
     };
     let mesh_with_payload = format!("{MESH} @payload(pl)");
     let stages = [(TASK, EMIT), (MESH, SET), (&*mesh_with_payload, SET)];
@@ -1290,30 +1309,37 @@ fn fragment_inputs() {
             "@location(0) @interpolate(per_primitive) x: {ty}"
         )));
     }
-    for source in [
-        fragment("@location(0) @interpolate(per_primitive, center) x: f32"),
-        fragment("@builtin(position) @interpolate(per_primitive) x: vec4<f32>"),
-        module(
-            "@vertex fn main(@location(0) @interpolate(per_primitive) x: f32)
+    check_parse_error(
+        &fragment("@location(0) @interpolate(per_primitive, center) x: f32"),
+        "`per_primitive` can't be combined with a sampling parameter",
+        "center",
+    );
+    check_parse_error(
+        &fragment("@builtin(position) @interpolate(per_primitive) x: vec4<f32>"),
+        "input/output binding is not consistent",
+        "@builtin(position) @interpolate(per_primitive)",
+    );
+    for item in [
+        "@vertex fn main(@location(0) @interpolate(per_primitive) x: f32)
             -> @builtin(position) vec4<f32> { return vec4(x); }",
-        ),
-        module(
-            "struct O {
-                @builtin(position) p: vec4<f32>,
-                @location(0) @interpolate(per_primitive) x: f32,
-            }
-            @vertex fn main() -> O { return O(); }",
-        ),
-        module(
-            "@fragment fn main() -> @location(0) @interpolate(per_primitive) vec4<f32> {
-                return vec4();
-            }",
-        ),
-    ] {
-        if let Ok(module) = parse_str(&source) {
-            let result = validator(Capabilities::all()).validate(&module);
-            assert!(result.is_err(), "{source}");
+        "struct O {
+            @builtin(position) p: vec4<f32>,
+            @location(0) @interpolate(per_primitive) x: f32,
         }
+        @vertex fn main() -> O { return O(); }",
+        "@fragment fn main() -> @location(0) @interpolate(per_primitive) vec4<f32> {
+            return vec4();
+        }",
+    ] {
+        let error = validator(Capabilities::all())
+            .validate(&parse(&module(item)))
+            .unwrap_err();
+        assert_eq!(
+            innermost(error.as_inner()),
+            "`@interpolate(per_primitive)` can only be used in fragment shader inputs \
+                or mesh shader primitive outputs",
+            "{item}"
+        );
     }
 }
 
@@ -1482,7 +1508,10 @@ fn placement_in_ir() {
     push(&mut module, Statement::Return { value: None });
     validator(Capabilities::all()).validate(&module).unwrap();
     push(&mut module, set.clone());
-    invalid(&module);
+    assert!(matches!(
+        entry_point_error(&module),
+        EntryPointError::DuplicateSetMeshOutputs
+    ));
 
     let mut module = parse(&mesh(SET));
     let mut dead = Block::new();
@@ -1496,7 +1525,10 @@ fn placement_in_ir() {
             break_if: None,
         },
     );
-    invalid(&module);
+    assert!(matches!(
+        entry_point_error(&module),
+        EntryPointError::SetMeshOutputsNotTopLevel
+    ));
 
     // `Kill` belongs to fragment shaders.
     for source in [task(EMIT), mesh(SET)] {

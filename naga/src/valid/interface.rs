@@ -1,5 +1,6 @@
 use alloc::{
     string::{String, ToString as _},
+    vec,
     vec::Vec,
 };
 
@@ -9,7 +10,7 @@ use super::{
     analyzer::{FunctionInfo, GlobalUse},
     mesh, Capabilities, Disalignment, FunctionError, ImmediateError, MeshCall, ModuleInfo,
 };
-use crate::arena::{Handle, UniqueArena};
+use crate::arena::{Handle, HandleSet, UniqueArena};
 use crate::proc::find_statement;
 use crate::span::{AddSpan as _, MapErrWithSpan as _, SpanProvider as _, WithSpan};
 
@@ -49,7 +50,7 @@ pub enum GlobalVariableError {
     StorageAddressSpaceWriteOnlyNotSupported,
     #[error("Type is not valid for use as a immediate data")]
     InvalidImmediateType(#[source] ImmediateError),
-    #[error("The type of a `task_payload` variable must be constructible, so it can't contain atomics, resources, or arrays without a constant size")]
+    #[error("The type of a `task_payload` variable must be constructible, so it can't contain atomics, resources, cooperative matrices, or arrays without a constant size")]
     InvalidTaskPayloadType,
     #[error("Task payload must not be zero-sized")]
     ZeroSizedTaskPayload,
@@ -265,6 +266,27 @@ fn uses_location(ty: &crate::Type, location: u32) -> bool {
     members.iter().any(|member| {
         matches!(member.binding, Some(crate::Binding::Location { location: l, .. }) if l == location)
     })
+}
+
+/// Return `true` if `ty` is or contains a cooperative matrix.
+fn contains_cooperative_matrix(ty: Handle<crate::Type>, types: &UniqueArena<crate::Type>) -> bool {
+    // Many members can share a type, so visit each type only once.
+    let mut visited = HandleSet::for_arena(types);
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match types[ty].inner {
+            crate::TypeInner::CooperativeMatrix { .. } => return true,
+            crate::TypeInner::Array { base, .. } => pending.push(base),
+            crate::TypeInner::Struct { ref members, .. } => {
+                pending.extend(members.iter().map(|member| member.ty));
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn storage_usage(access: crate::StorageAccess) -> GlobalUse {
@@ -1168,7 +1190,9 @@ impl super::Validator {
                     | TypeFlags::SIZED
                     | TypeFlags::CONSTRUCTIBLE
                     | TypeFlags::CREATION_RESOLVED;
-                if !type_info.flags.contains(required) {
+                if !type_info.flags.contains(required)
+                    || contains_cooperative_matrix(var.ty, gctx.types)
+                {
                     return Err(GlobalVariableError::InvalidTaskPayloadType);
                 }
                 (required, false)

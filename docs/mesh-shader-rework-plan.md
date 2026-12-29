@@ -869,7 +869,7 @@ Rules for the types, in `validate_mesh_output_type`:
 The payload:
 
 - `validate_global_var` requires `CONSTRUCTIBLE` for `TaskPayload`, and also `COPY`. The first flag alone lets
-  ray queries through.
+  ray queries through. Cooperative matrices have both flags, but are rejected too, also inside arrays and structures: only compute shaders can use them.
 - The existing check of `GlobalUse` (~1543 to 1605) already rejects writes in mesh shaders through helpers, and other payload
   variables than the entry point's own. Pointer parameters need care: a function that writes through a
   `ptr<task_payload>` must mark the variable that its caller passes. #10355 does
