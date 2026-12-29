@@ -6,6 +6,9 @@
 //! variable, like `&a[i]`. Naga also permits binding array parameters. Not
 //! every backend can express these, so [`inline`] replaces such calls with the
 //! called function's body.
+//!
+//! The backends also inline every function that sets an output of a mesh shader,
+//! because the outputs belong to the entry point.
 
 mod adjust;
 
@@ -15,7 +18,7 @@ use crate::{
     arena::{Arena, Handle, HandleSet, Range},
     compact::{compact, KeepUnused},
     non_max_u32::NonMaxU32,
-    valid::{Capabilities, ModuleInfo, ValidationError, ValidationFlags, Validator},
+    valid::{Capabilities, FunctionInfo, ModuleInfo, ValidationError, ValidationFlags, Validator},
     AddressSpace, Block, Expression, Function, Literal, LocalVariable, Module, Scalar, Span,
     Statement, SwitchCase, SwitchValue, Type, TypeInner, WithSpan,
 };
@@ -89,7 +92,7 @@ pub fn process(
 /// inlined, or some function must be inlined at every call site and should be
 /// removed even if it is never called.
 pub fn needs_inline(module: &Module, strategy: InlineStrategy) -> bool {
-    let Some(checker) = Checker::new(module, strategy) else {
+    let Some(checker) = Checker::new(module, None, strategy) else {
         return false;
     };
     find_needs_inline_impl(module, &checker).is_some()
@@ -100,7 +103,7 @@ pub fn needs_inline(module: &Module, strategy: InlineStrategy) -> bool {
 /// express.
 #[cfg_attr(not(any(spv_out, msl_out, glsl_out, hlsl_out)), expect(dead_code))]
 pub(crate) fn find_needs_inline(module: &Module, target: InlineTarget) -> Option<String> {
-    let checker = Checker::new(module, InlineStrategy::OnlyNeeded(target))?;
+    let checker = Checker::new(module, None, InlineStrategy::OnlyNeeded(target))?;
     find_needs_inline_impl(module, &checker)
 }
 
@@ -133,7 +136,7 @@ fn find_needs_inline_impl(module: &Module, checker: &Checker) -> Option<String> 
 /// [`compact`]: crate::compact::compact
 /// [`KeepUnused::No`]: crate::compact::KeepUnused::No
 pub fn inline(module: &mut Module, strategy: InlineStrategy) -> bool {
-    match Checker::new(module, strategy) {
+    match Checker::new(module, None, strategy) {
         Some(checker) => inline_with(module, checker),
         None => false,
     }
@@ -168,14 +171,18 @@ fn inline_with(module: &mut Module, checker: Checker) -> bool {
 /// Inline calls in `module` according to `strategy`, for the backend pass
 /// runner. Leave `module` unchanged if nothing needs inlining.
 ///
+/// Also inline every function that sets an output of a mesh shader according to
+/// `info`, whatever the strategy is.
+///
 /// Return whether `module` changed, and the functions that were inlined at
 /// every call site. Compaction must remove them even if it keeps unused
 /// functions, since the backend may not be able to express them.
 pub(crate) fn inline_in_place(
     module: &mut Cow<'_, Module>,
+    info: &ModuleInfo,
     strategy: InlineStrategy,
 ) -> (bool, HandleSet<Function>) {
-    let Some(checker) = Checker::new(module, strategy) else {
+    let Some(checker) = Checker::new(module, Some(info), strategy) else {
         return (false, HandleSet::new());
     };
     if find_needs_inline_impl(module, &checker).is_none() {
@@ -222,6 +229,12 @@ fn function_needs_inline(module: &Module, function: &Function, target: InlineTar
         })
 }
 
+/// Return `true` if every call to a function must be inlined for all backends,
+/// because of what it or its callees do.
+const fn uses_need_inline(info: &FunctionInfo) -> bool {
+    !info.mesh_setters.is_empty()
+}
+
 /// A copy of a function, rewritten so that its body can be copied in place of
 /// a call to it.
 struct Prepared {
@@ -254,22 +267,33 @@ struct Checker {
 }
 
 impl Checker {
-    fn new(module: &Module, strategy: InlineStrategy) -> Option<Self> {
-        let (needs_inline, inline_sub_object_arguments) = match strategy {
-            InlineStrategy::Never => return None,
-            InlineStrategy::OnlyNeeded(target) => (
-                module
-                    .functions
-                    .iter()
-                    .map(|(_, function)| function_needs_inline(module, function, target))
-                    .collect(),
-                matches!(target, InlineTarget::Spirv | InlineTarget::Hlsl),
-            ),
-            InlineStrategy::All => (vec![true; module.functions.len()], false),
-        };
+    /// Return `None` if `strategy` is `Never` and nothing needs inlining anyway.
+    ///
+    /// Without `info`, ignore the conditions that depend on what a function does.
+    fn new(module: &Module, info: Option<&ModuleInfo>, strategy: InlineStrategy) -> Option<Self> {
+        let needs_inline = module
+            .functions
+            .iter()
+            .map(|(handle, function)| {
+                info.is_some_and(|info| uses_need_inline(&info[handle]))
+                    || match strategy {
+                        InlineStrategy::Never => false,
+                        InlineStrategy::OnlyNeeded(target) => {
+                            function_needs_inline(module, function, target)
+                        }
+                        InlineStrategy::All => true,
+                    }
+            })
+            .collect::<Vec<_>>();
+        if strategy == InlineStrategy::Never && !needs_inline.contains(&true) {
+            return None;
+        }
         Some(Self {
             needs_inline,
-            inline_sub_object_arguments,
+            inline_sub_object_arguments: matches!(
+                strategy,
+                InlineStrategy::OnlyNeeded(InlineTarget::Spirv | InlineTarget::Hlsl)
+            ),
         })
     }
 
@@ -952,5 +976,133 @@ mod tests {
         Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(&module)
             .expect("inlined module should be valid");
+    }
+
+    #[cfg(feature = "wgsl-in")]
+    const SETTER_HELPERS: &str = "
+        enable wgpu_mesh_shader;
+
+        struct V { @builtin(position) position: vec4<f32> }
+        struct P { @builtin(cull_primitive) cull: bool }
+
+        @group(0) @binding(0) var<uniform> flags: vec4<u32>;
+
+        fn plain(i: u32) -> u32 { return i % 3; }
+        fn unused(i: u32) { setVertex(i, V()); }
+
+        fn leaf(i: u32) {
+            if i == flags.x { return; }
+            setVertex(i, V());
+        }
+        fn middle(i: u32) {
+            for (var j = 0u; j < 4; j++) {
+                if j == flags.y { return; }
+                leaf(i + j);
+            }
+        }
+        fn outer(i: u32) -> u32 {
+            middle(i);
+            middle(plain(i));
+            setPrimitive(i, P(true));
+            return i + 1;
+        }
+
+        @mesh(triangles) @vertices(64, V) @primitives(64, P) @workgroup_size(4)
+        fn first(@builtin(local_invocation_index) id: u32) {
+            setMeshOutputs(3, 1);
+            var i = outer(id);
+            loop {
+                if i == 5 { continue; }
+                leaf(i);
+                continuing {
+                    i = outer(i);
+                    break if i > 9;
+                }
+            }
+        }
+        @mesh(lines) @vertices(8, V) @primitives(8, P) @workgroup_size(1)
+        fn second() {
+            setMeshOutputs(3, 1);
+            switch outer(plain(1)) {
+                case 1: { leaf(0); }
+                default: { middle(1); }
+            }
+        }
+        @compute @workgroup_size(1)
+        fn third() { _ = plain(1); }
+    ";
+
+    /// Functions that set mesh shader outputs are inlined with every strategy,
+    /// and only those are with `Never`.
+    #[cfg(feature = "wgsl-in")]
+    #[test]
+    fn mesh_setters() {
+        use alloc::borrow::Cow;
+
+        use super::{inline_in_place, needs_inline, InlineTarget};
+        use crate::compact::{try_compact, Dropped};
+
+        let module = crate::front::wgsl::parse_str(SETTER_HELPERS).unwrap();
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        for strategy in [
+            InlineStrategy::Never,
+            InlineStrategy::OnlyNeeded(InlineTarget::Spirv),
+            InlineStrategy::OnlyNeeded(InlineTarget::Hlsl),
+            InlineStrategy::OnlyNeeded(InlineTarget::Msl),
+            InlineStrategy::OnlyNeeded(InlineTarget::Glsl),
+        ] {
+            assert!(!needs_inline(&module, strategy));
+            let mut inlined = Cow::Borrowed(&module);
+            let (changed, functions) = inline_in_place(&mut inlined, &info, strategy);
+            assert!(changed);
+            let mut inlined = inlined.into_owned();
+            let dropped = Dropped {
+                functions,
+                ..Default::default()
+            };
+            try_compact(&mut inlined, KeepUnused::Yes, &dropped).unwrap();
+            let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+                .validate(&inlined)
+                .unwrap();
+
+            let names: Vec<_> = inlined
+                .functions
+                .iter()
+                .map(|(_, function)| function.name.as_deref().unwrap())
+                .collect();
+            assert_eq!(names, ["plain"]);
+            for index in 0..2 {
+                assert!(!info.get_entry_point(index).mesh_setters.is_empty());
+            }
+        }
+    }
+
+    #[cfg(feature = "wgsl-in")]
+    #[test]
+    fn nothing_to_inline() {
+        use alloc::borrow::Cow;
+
+        let module = crate::front::wgsl::parse_str(
+            "
+            enable wgpu_mesh_shader;
+            struct V { @builtin(position) position: vec4<f32> }
+            fn helper() -> V { return V(); }
+            @mesh(points) @vertices(1, V) @primitives(1) @workgroup_size(1)
+            fn main() {
+                setMeshOutputs(1, 1);
+                setVertex(0, helper());
+            }
+            ",
+        )
+        .unwrap();
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let mut inlined = Cow::Borrowed(&module);
+        let (changed, _) = super::inline_in_place(&mut inlined, &info, InlineStrategy::Never);
+        assert!(!changed);
+        assert!(matches!(inlined, Cow::Borrowed(_)));
     }
 }

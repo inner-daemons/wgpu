@@ -747,14 +747,17 @@ fn spv_options() -> naga::back::spv::Options<'static> {
 
 /// Write `module` with every backend but WGSL, which supports the statements.
 fn write(module: &Module, stage: ShaderStage) -> BackendResults {
-    let info = validate(module).unwrap();
+    write_with_info(module, &validate(module).unwrap(), stage)
+}
+
+fn write_with_info(module: &Module, info: &ModuleInfo, stage: ShaderStage) -> BackendResults {
     #[allow(unused_mut)]
     let mut results = BackendResults::new();
 
     #[cfg(spv_out)]
     results.push((
         "spv",
-        naga::back::spv::write_vec(Cow::Borrowed(module), &info, &spv_options(), None)
+        naga::back::spv::write_vec(Cow::Borrowed(module), info, &spv_options(), None)
             .map(|words| {
                 use rspirv::binary::Disassemble as _;
                 rspirv::dr::load_words(words).unwrap().disassemble()
@@ -771,7 +774,7 @@ fn write(module: &Module, stage: ShaderStage) -> BackendResults {
         let pipeline_options = Default::default();
         let mut output = String::new();
         let result = naga::back::hlsl::Writer::new(&mut output, &options, &pipeline_options)
-            .write(Cow::Borrowed(module), &info, None)
+            .write(Cow::Borrowed(module), info, None)
             .map(|_| ());
         results.push((
             "hlsl",
@@ -784,7 +787,7 @@ fn write(module: &Module, stage: ShaderStage) -> BackendResults {
         "msl",
         naga::back::msl::write_string(
             Cow::Borrowed(module),
-            &info,
+            info,
             &naga::back::msl::Options {
                 lang_version: (3, 0),
                 ..Default::default()
@@ -813,7 +816,7 @@ fn write(module: &Module, stage: ShaderStage) -> BackendResults {
             &pipeline_options,
             Default::default(),
         )
-        .write(Cow::Borrowed(module), &info)
+        .write(Cow::Borrowed(module), info)
         .map(|_| ());
         results.push((
             "glsl",
@@ -833,22 +836,55 @@ fn backends_reject_task_and_mesh_shaders() {
     }
 }
 
+/// A module whose entry point for `stage` calls a function with one of the setters if `is_used`.
+fn module_with_setter(setter: usize, stage: ShaderStage, is_used: bool) -> Module {
+    let mut module = naga::front::wgsl::parse_str(SOURCE).unwrap();
+    let mut helper = Function::default();
+    let statement = statements(&module, &mut helper)[setter].clone();
+    push(&mut helper, statement);
+    let helper = module.functions.append(helper, Span::UNDEFINED);
+
+    let mut function = Function::default();
+    if stage == ShaderStage::Mesh {
+        let set_outputs = statements(&module, &mut function)[1].clone();
+        push(&mut function, set_outputs);
+    }
+    if is_used {
+        push(
+            &mut function,
+            Statement::Call {
+                function: helper,
+                arguments: Vec::new(),
+                result: None,
+            },
+        );
+    }
+    let entry_point = entry_point(&module, stage, function);
+    module.entry_points.push(entry_point);
+    module
+}
+
 #[test]
-fn backends_reject_mesh_statements_in_functions() {
-    // The validator rejects the first two in a function.
-    for i in 2..5 {
-        let mut module = naga::front::wgsl::parse_str(SOURCE).unwrap();
-        let mut function = Function::default();
-        let statement = statements(&module, &mut function)[i].clone();
-        push(&mut function, statement);
-        module.functions.append(function, Span::UNDEFINED);
-        let entry_point = entry_point(&module, ShaderStage::Compute, Function::default());
-        module.entry_points.push(entry_point);
+fn backends_drop_unused_functions_with_setters() {
+    for setter in 2..5 {
+        let module = module_with_setter(setter, ShaderStage::Compute, false);
         for (backend, result) in write(&module, ShaderStage::Compute) {
-            // GLSL leaves out functions that the stage can't use.
-            if backend == "glsl" {
-                result.unwrap();
-            } else {
+            assert!(result.is_ok(), "{backend}: {result:?}");
+        }
+    }
+}
+
+/// I10. Without `ValidationFlags::BLOCKS`, the module info doesn't say which functions have setters,
+/// so the backends don't inline them.
+#[test]
+fn backends_reject_setters_in_functions() {
+    for setter in 2..5 {
+        for (stage, is_used) in [(ShaderStage::Compute, false), (ShaderStage::Mesh, true)] {
+            let module = module_with_setter(setter, stage, is_used);
+            let info = Validator::new(!ValidationFlags::BLOCKS, Capabilities::all())
+                .validate(&module)
+                .unwrap();
+            for (backend, result) in write_with_info(&module, &info, stage) {
                 assert!(result.is_err(), "{backend}: {result:?}");
             }
         }

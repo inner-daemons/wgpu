@@ -1100,8 +1100,10 @@ sets them from `ShaderRuntimeChecks`. With both off, the pass only inlines.
 1. **Inlining**, once for both reasons: what the backend can't express, and every function with a non-empty `MeshSetterUse`. The
    `Checker` in `inline/mod.rs` gets a second condition. `MeshSetterUse` already includes callees, so a chain
    `ms_main -> a -> b -> setVertex` is inlined completely. It must apply with `InlineStrategy::Never` too, which needs more than a
-   condition: `Checker::new` returns `None` for `Never`, and gets only the module. Pass it the `ModuleInfo`, which has `MeshSetterUse`, and
-   return `None` only if no function has a setter or (HLSL) receives a payload either.
+   condition: `Checker::new` returned `None` for `Never`, and got only the module. The runner now passes it the `ModuleInfo`, which has `MeshSetterUse`, and
+   it returns `None` only if no function has a setter either. HLSL's condition for payloads (section 8.2) goes into `function_needs_inline`. The public
+   functions of `naga::inline` have no `ModuleInfo` and don't inline setters. The backends do it later anyway. A `ModuleInfo` from a validation without `ValidationFlags::BLOCKS`
+   doesn't record setters, so the runner returns an error if a function outside the entry points still has one at the end.
 2. **Mesh outputs**, for every mesh entry point.
 3. Later passes, such as workgroup zero-initialization or a uniform layout pass.
 4. **Compaction and validation**, once at the end, in `finish`. Without the uniformity flag (section 1.8).

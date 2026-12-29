@@ -30,7 +30,7 @@ mod mesh_output;
 
 pub use mesh_output::MeshOutputOptions;
 
-use alloc::{borrow::Cow, boxed::Box};
+use alloc::{borrow::Cow, boxed::Box, string::String};
 
 use crate::{
     compact::{try_compact, Dropped, KeepUnused, ReorderError},
@@ -46,6 +46,10 @@ pub enum PassError {
     Reorder(#[from] ReorderError),
     #[error("module failed revalidation after backend passes")]
     Validation(#[from] Box<WithSpan<ValidationError>>),
+    #[error(
+        "function `{0}` sets mesh shader outputs, but the module's validation didn't record it"
+    )]
+    SetterOutsideEntryPoint(String),
 }
 
 /// Options for the IR passes a backend runs before writing a module.
@@ -69,7 +73,8 @@ pub struct PassOptions {
 pub(crate) struct Passes {
     /// See [`PassOptions::compact`].
     pub compact: bool,
-    /// Which calls to inline. This runs before the other passes.
+    /// Which calls to inline, next to those of functions that set mesh shader
+    /// outputs. This runs before the other passes.
     pub inline: InlineStrategy,
 }
 
@@ -102,9 +107,20 @@ pub(crate) fn run<'a>(
     // Inlining runs before the other passes.
     let mut module = module;
     let mut dropped = Dropped::default();
-    let (changed, inlined) = crate::inline::inline_in_place(&mut module, inline);
+    let (changed, inlined) = crate::inline::inline_in_place(&mut module, info, inline);
     dropped.functions = inlined;
-    finish(module, info, changed, compact, &dropped)
+    let (module, info) = finish(module, info, changed, compact, &dropped)?;
+
+    // Possible if `info` comes from a validation without `ValidationFlags::BLOCKS`.
+    if let Some((_, function)) = module
+        .functions
+        .iter()
+        .find(|&(handle, _)| !info[handle].mesh_setters.is_empty())
+    {
+        let name = function.name.clone().unwrap_or_default();
+        return Err(PassError::SetterOutsideEntryPoint(name));
+    }
+    Ok((module, info))
 }
 
 /// Compact `module` if a pass `changed` it or `compact` is set, and validate
