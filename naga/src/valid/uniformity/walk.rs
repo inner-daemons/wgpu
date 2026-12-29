@@ -1065,23 +1065,42 @@ impl<'a> Analyzer<'a> {
         }
 
         if self.has_mesh_stages {
-            for slot in self.aliased_slots(function, &pointees) {
+            if let Some(index) = self.aliased_argument(function, &pointees) {
                 let cause = NonUniformCause::AliasedPointers {
                     function: name.clone(),
                 };
                 let source = self.source(cause, span);
-                state.slots[slot] = source;
                 result_targets.push(source);
+                let info = &self.functions[function.index()];
+                for (i, pointee) in pointees.iter().enumerate() {
+                    if let Some((slot, _, _)) = *pointee {
+                        if info.writes_argument(i) {
+                            state.slots[slot] = source;
+                        }
+                    }
+                }
+                // Every requirement of a function reaches its call site, so this
+                // covers those that depend on an aliased variable only after
+                // the function has overwritten it.
+                if let Some(requirement) = summary.call_site {
+                    let target = RequirementTarget::ArgumentContents(index as u32);
+                    self.require(requirement, &op, target, span, None, source);
+                }
             }
         }
 
         for (i, param) in summary.params.iter().enumerate().take(arguments.len()) {
-            if let (Some(requirement), Some((slot, _, _))) = (param.contents_required, pointees[i])
+            if let (Some(requirement), Some((slot, _, before))) =
+                (param.contents_required, pointees[i])
             {
-                // The spec requires `Vout(call)` to be uniform. This might not
-                // be right: the callee reads the contents from before the call.
                 let target = RequirementTarget::ArgumentContents(i as u32);
-                self.require(requirement, &op, target, span, None, state.slots[slot]);
+                // The spec requires `Vout(call)` to be uniform. That isn't
+                // enough: the callee reads the contents from before the call.
+                let after = state.slots[slot];
+                if self.has_mesh_stages && before != after {
+                    self.require(requirement, &op, target.clone(), span, None, before);
+                }
+                self.require(requirement, &op, target, span, None, after);
             }
         }
 
@@ -1090,30 +1109,27 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// Return the variables that a call to `function` writes to, and that
-    /// several of its arguments point to.
+    /// Return the index of an argument that points to the same variable as
+    /// another one, if the call to `function` writes to that variable.
     ///
     /// WGSL forbids such a call, but Naga doesn't check that. The summary of
-    /// the function assumes that no two parameters point to the same variable.
-    fn aliased_slots(
+    /// the function assumes that no two parameters point to the same variable,
+    /// so nothing in it holds for this call.
+    fn aliased_argument(
         &self,
         function: Handle<Function>,
         pointees: &[Option<(usize, bool, NodeId)>],
-    ) -> Vec<usize> {
-        let Some(info) = self.functions.get(function.index()) else {
-            return Vec::new();
-        };
-        let mut slots: Vec<(usize, bool)> = pointees
+    ) -> Option<usize> {
+        let info = self.functions.get(function.index())?;
+        let mut uses: Vec<(usize, usize)> = pointees
             .iter()
             .enumerate()
-            .filter_map(|(i, pointee)| pointee.map(|(slot, _, _)| (slot, info.writes_argument(i))))
+            .filter_map(|(i, pointee)| pointee.map(|(slot, _, _)| (slot, i)))
             .collect();
-        slots.sort_unstable();
-        slots
-            .chunk_by(|a, b| a.0 == b.0)
-            .filter(|uses| uses.len() > 1 && uses.iter().any(|&(_, is_written)| is_written))
-            .map(|uses| uses[0].0)
-            .collect()
+        uses.sort_unstable();
+        uses.chunk_by(|a, b| a.0 == b.0)
+            .find(|uses| uses.len() > 1 && uses.iter().any(|&(_, i)| info.writes_argument(i)))
+            .map(|uses| uses[0].1)
     }
 }
 

@@ -114,6 +114,13 @@ fn check_invalid(source: &str, message: &str) {
     assert_eq!(innermost(error.as_inner()), message, "{text}");
 }
 
+fn contents_message(function: &str, cause: &str) -> String {
+    format!(
+        "The value that argument 0 of a call to `{function}` points to must be uniform, \
+            but it may be non-uniform because of {cause}"
+    )
+}
+
 /// U01
 #[test]
 fn simple_sources() {
@@ -135,6 +142,22 @@ fn simple_sources() {
     ] {
         Case { argument, ..CASE }.rejected_in_both(cause);
     }
+    let items = "
+        @group(0) @binding(6) var<storage, read> ro_items: array<u32>;
+        @group(0) @binding(7) var<storage, read_write> rw_items: array<u32>;
+    ";
+    Case {
+        items,
+        argument: "arrayLength(&ro_items)",
+        ..CASE
+    }
+    .accepted_in_both();
+    Case {
+        items,
+        argument: "arrayLength(&rw_items)",
+        ..CASE
+    }
+    .rejected_in_both(GLOBAL);
 }
 
 /// U02
@@ -518,6 +541,251 @@ fn aliased_pointers() {
             "a call to `{function}` with several pointers to a variable that it writes to"
         ));
     }
+}
+
+/// If two pointers alias, what the function writes to a third variable, and
+/// what it requires, can depend on the aliased one.
+#[test]
+fn aliased_pointers_and_other_variables() {
+    let items = "
+        struct Pair { a: u32, b: u32 }
+        alias Ptr = ptr<function, u32>;
+        fn copy(a: Ptr, b: Ptr, c: Ptr, v: u32) { *a = v; *c = *b; }
+        fn copy_const(a: Ptr, b: Ptr, c: Ptr, v: u32) { *b = 1; *a = v; *c = *b; }
+        fn copy_pair(a: ptr<function, Pair>, b: Ptr, c: Ptr, v: u32) { (*a).b = v; *c = *b; }
+        fn copy_outer(a: Ptr, b: Ptr, c: Ptr, v: u32) { copy(a, b, c, v); }
+        fn copy_twice(a: Ptr, c: Ptr, v: u32) { copy(a, a, c, v); }
+        fn copy_local(v: u32) -> u32 { var x = 1u; var y = 1u; copy(&x, &x, &y, v); return y; }
+        fn add(a: Ptr, b: Ptr, c: Ptr) { *c = *a + *b; }
+        fn read_third(a: Ptr, b: Ptr, c: Ptr, v: u32) { *a = v; *b = *c; }
+        fn barrier(a: Ptr, b: Ptr, v: u32) { *a = v; if *b == 1 { workgroupBarrier(); } }
+        fn barrier_const(a: Ptr, b: Ptr, v: u32) { *b = 1; *a = v; if *b == 1 { workgroupBarrier(); } }
+        fn uniform_load(a: Ptr, b: Ptr, v: u32) -> u32 {
+            *b = 1;
+            *a = v;
+            return workgroupUniformLoad(&wgs[*b]);
+        }
+        fn barrier_outer(a: Ptr, b: Ptr, v: u32) { barrier_const(a, b, v); }
+    ";
+    let vars = "var x = 1u; var y = 1u; var z = 1u; var s = Pair(1, 1);";
+    for (before, argument) in [
+        ("copy(&x, &y, &z, lid);", "z"),
+        ("copy_const(&x, &y, &z, lid);", "y + z"),
+        ("copy_pair(&s, &y, &z, lid);", "z"),
+        ("copy_outer(&x, &y, &z, lid);", "z"),
+        ("add(&x, &x, &z);", "x + z"),
+        // Variables that the call can't write to stay uniform.
+        ("read_third(&x, &x, &z, lid);", "z"),
+        ("copy(&x, &x, &z, lid);", "y"),
+        ("copy(&x, &x, &z, lid); x = 1; z = 2;", "x + z"),
+        ("barrier(&x, &y, lid);", "y"),
+        ("barrier_const(&x, &y, lid);", "y"),
+        ("barrier_outer(&x, &y, lid);", "y"),
+        ("", "uniform_load(&x, &y, lid)"),
+    ] {
+        let before = &format!("{vars} {before}");
+        Case {
+            items,
+            before,
+            argument,
+            ..CASE
+        }
+        .accepted_in_both();
+    }
+    for (before, argument, function) in [
+        ("copy(&x, &x, &y, lid);", "y", "copy"),
+        ("copy_const(&x, &x, &y, lid);", "y", "copy_const"),
+        ("copy_pair(&s, &s.b, &y, lid);", "y", "copy_pair"),
+        ("copy(&s.b, &s.b, &y, lid);", "y", "copy"),
+        ("copy_outer(&x, &x, &y, lid);", "y", "copy_outer"),
+        (
+            "for (var i = 0; i < 2; i++) { copy(&x, &x, &y, lid); }",
+            "y",
+            "copy",
+        ),
+    ] {
+        let before = &format!("{vars} {before}");
+        Case {
+            items,
+            before,
+            argument,
+            ..CASE
+        }
+        .rejected_in_both(&format!(
+            "a call to `{function}` with several pointers to a variable that it writes to"
+        ));
+    }
+    // Here the helper passes its own parameter or variable twice.
+    Case {
+        items,
+        before: &format!("{vars} copy_twice(&x, &y, lid);"),
+        argument: "y",
+        ..CASE
+    }
+    .rejected_in_both("the value that `copy_twice` stores through its argument 1");
+    Case {
+        items,
+        argument: "copy_local(lid)",
+        ..CASE
+    }
+    .rejected_in_both("the result of a call to `copy_local`");
+
+    for (attributes, end) in [(TASK, EMIT), (MESH, SET)] {
+        for (call, function) in [
+            ("barrier(&x, &x, lid);", "barrier"),
+            ("barrier_const(&x, &x, lid);", "barrier_const"),
+            ("barrier_outer(&x, &x, lid);", "barrier_outer"),
+            ("let n = uniform_load(&x, &x, lid);", "uniform_load"),
+        ] {
+            check_invalid(
+                &source(attributes, items, INPUTS, &format!("{vars} {call} {end}")),
+                &contents_message(
+                    function,
+                    &format!(
+                        "a call to `{function}` with several pointers to a variable that it writes to"
+                    ),
+                ),
+            );
+        }
+    }
+}
+
+/// A function reads what its pointer parameters point to before it overwrites it.
+#[test]
+fn overwritten_contents() {
+    let items = "
+        alias Ptr = ptr<function, u32>;
+        fn load(p: Ptr) -> u32 { let n = workgroupUniformLoad(&wgs[*p]); *p = 0; return n; }
+        fn load_outer(p: Ptr) -> u32 { return load(p); }
+        fn barrier(p: Ptr) { if *p == 0 { workgroupBarrier(); } *p = 0; }
+        fn barrier_after(p: Ptr) { *p = un.x; if *p == 0 { workgroupBarrier(); } }
+        fn next(p: Ptr) -> u32 { let n = workgroupUniformLoad(&wgs[*p]); *p += 1; return n; }
+    ";
+    for (before, argument) in [
+        ("var x = 1u;", "load(&x)"),
+        ("var x = lid; x = un.x;", "load(&x)"),
+        ("var x = 1u;", "load_outer(&x) + x"),
+        ("var x = 1u; barrier(&x);", "x"),
+        ("var x = lid; barrier_after(&x);", "x"),
+        ("var x = 0u;", "next(&x) + next(&x)"),
+        (
+            "var x = 0u; var n = 0u; loop { n += next(&x); if n > un.x { break; } }",
+            "n",
+        ),
+    ] {
+        Case {
+            items,
+            before,
+            argument,
+            ..CASE
+        }
+        .accepted_in_both();
+    }
+    for (attributes, end) in [(TASK, EMIT), (MESH, SET)] {
+        for (call, function) in [
+            ("let n = load(&x);", "load"),
+            ("let n = load_outer(&x);", "load_outer"),
+            ("barrier(&x);", "barrier"),
+            ("let n = next(&x);", "next"),
+        ] {
+            let body = format!("var x = lid; {call} {end}");
+            check_invalid(
+                &source(attributes, items, INPUTS, &body),
+                &contents_message(function, LID),
+            );
+            // Other modules are analyzed as before. `next` doesn't overwrite the
+            // whole value, so it was an error already.
+            if function != "next" {
+                let body = format!("var x = lid; {call}");
+                check_valid(&source("@compute @workgroup_size(4)", items, INPUTS, &body));
+            }
+        }
+    }
+}
+
+/// Pointers to workgroup and private memory, atomics, and ray queries as arguments.
+#[test]
+fn other_pointer_arguments() {
+    let items = "
+        alias Ptr = ptr<function, u32>;
+        fn load(p: ptr<workgroup, u32>, x: u32) -> u32 {
+            let n = workgroupUniformLoad(p);
+            *p = x;
+            return n;
+        }
+        fn plain_load(p: ptr<workgroup, u32>) -> u32 { return *p; }
+        fn private_copy(p: ptr<private, u32>, q: Ptr, x: u32) { *p = x; *q = private_u32; }
+        fn wg_copy(p: ptr<workgroup, u32>, q: Ptr, x: u32) { *p = x; *q = wg; }
+        fn atomic_load(p: ptr<workgroup, atomic<u32>>, q: Ptr) { *q = atomicLoad(p); }
+        fn atomic_add(p: ptr<workgroup, atomic<u32>>, q: Ptr) { *q = atomicAdd(p, 1); }
+        fn kind(q: ptr<function, ray_query>) -> u32 {
+            return rayQueryGetCommittedIntersection(q).kind;
+        }
+        fn t_max(q: ptr<function, ray_query>, p: Ptr) { *p = u32(rayQueryGetCurrentTMax(q)); }
+        fn copy(p: ptr<function, array<u32, 2>>, q: Ptr, i: u32) { *q = (*p)[i]; }
+    ";
+    let vars = "var x = 1u; var a = array(1u, 2u); var rq: ray_query;";
+    for (before, argument) in [
+        ("", "load(&wg, lid)"),
+        ("", "load(&wgs[un.x], lid)"),
+        ("copy(&a, &x, un.x);", "x"),
+    ] {
+        Case {
+            items,
+            before: &format!("{vars} {before}"),
+            argument,
+            ..CASE
+        }
+        .accepted_in_both();
+    }
+    for (before, argument) in [
+        ("", "plain_load(&wg)"),
+        ("private_copy(&private_u32, &x, lid);", "x"),
+        ("wg_copy(&wg, &x, lid);", "x"),
+        ("atomic_load(&counter, &x);", "x"),
+        ("atomic_add(&counter, &x);", "x"),
+        ("", "kind(&rq)"),
+        ("t_max(&rq, &x);", "x"),
+    ] {
+        let cause = before
+            .split('(')
+            .next()
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("the value that `{name}` stores through its argument 1"))
+            .unwrap_or_else(|| {
+                format!(
+                    "the result of a call to `{}`",
+                    argument.split('(').next().unwrap()
+                )
+            });
+        Case {
+            items,
+            before: &format!("{vars} {before}"),
+            argument,
+            ..CASE
+        }
+        .rejected_in_both(&cause);
+    }
+    for (before, argument) in [
+        ("copy(&a, &x, lid);", "x"),
+        ("a[lid] = 3; copy(&a, &x, 0);", "x"),
+    ] {
+        Case {
+            items,
+            before: &format!("{vars} {before}"),
+            argument,
+            ..CASE
+        }
+        .rejected_in_both(LID);
+    }
+    let body = format!("let n = load(&wgs[lid], 1); {SET}");
+    check_invalid(
+        &source(MESH, items, INPUTS, &body),
+        &format!(
+            "Argument 0 of a call to `load` must be a uniform value, \
+                but it may be non-uniform because of {LID}"
+        ),
+    );
 }
 
 /// The code after a loop without a `break` counts as reachable.
