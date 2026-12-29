@@ -159,9 +159,13 @@ struct Args {
     #[argh(option, default = "TaskDispatchLimitsArg(None)")]
     task_limits: TaskDispatchLimitsArg,
 
-    /// whether or not the mesh shader output should be validated.
+    /// whether to check that the output of mesh shaders is in range
     #[argh(option, default = "true")]
     validate_mesh_output: bool,
+
+    /// whether to zero the output of mesh shaders before they write it
+    #[argh(option, default = "true")]
+    zero_init_mesh_output: bool,
 }
 
 /// Newtype so we can implement [`FromStr`] for `Option<TaskDispatchLimits>`.
@@ -575,11 +579,15 @@ fn run() -> anyhow::Result<()> {
     params.compact = args.compact;
     params.capabilities = args.capabilities.0;
 
-    params.spv_out.mesh_shader_primitive_indices_clamp = args.validate_mesh_output;
+    let mesh_output = naga::back::MeshOutputOptions {
+        checks: args.validate_mesh_output,
+        zero_init: args.zero_init_mesh_output,
+    };
+    params.spv_out.mesh_output = mesh_output;
     params.spv_out.task_dispatch_limits = args.task_limits.0;
-    params.msl.mesh_shader_primitive_indices_clamp = args.validate_mesh_output;
+    params.msl.mesh_output = mesh_output;
     params.msl.task_dispatch_limits = args.task_limits.0;
-    params.hlsl.mesh_shader_primitive_indices_clamp = args.validate_mesh_output;
+    params.hlsl.mesh_output = mesh_output;
     params.hlsl.task_dispatch_limits = args.task_limits.0;
     let passes = naga::back::PassOptions {
         compact: args.compact,

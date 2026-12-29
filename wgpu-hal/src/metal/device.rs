@@ -268,10 +268,10 @@ impl super::Device {
                                 .max_mesh_workgroups_per_dimension,
                             max_mesh_workgroups_total: self.limits.max_mesh_workgroup_total_count,
                         }),
-                    mesh_shader_primitive_indices_clamp: stage
-                        .module
-                        .runtime_checks
-                        .mesh_shader_primitive_indices_clamp,
+                    mesh_output: naga::back::MeshOutputOptions {
+                        checks: stage.module.runtime_checks.mesh_shader_output_checks,
+                        zero_init: stage.module.runtime_checks.mesh_shader_output_zero_init,
+                    },
                     emit_int_div_checks: stage.module.runtime_checks.int_div_checks,
                     ray_query_initialization_tracking: stage
                         .module

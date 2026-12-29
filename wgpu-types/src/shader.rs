@@ -47,9 +47,15 @@ pub struct ShaderRuntimeChecks {
     /// If false, task shaders will not validate that the mesh shader grid they dispatch is within legal limits.
     pub task_shader_dispatch_tracking: bool,
 
-    /// If false, mesh shaders won't clamp the output primitives' vertex indices, which can lead to
-    /// undefined behavior and arbitrary memory access.
-    pub mesh_shader_primitive_indices_clamp: bool,
+    /// If false, mesh shaders won't check that the counts, output indices and vertex indices they
+    /// output are in range. The caller **MUST** ensure that they are. Otherwise, the behavior is
+    /// undefined, including arbitrary memory access.
+    pub mesh_shader_output_checks: bool,
+
+    /// If false, the vertices, primitives and vertex indices that mesh shaders output don't start
+    /// zeroed. The caller **MUST** ensure that the shader writes all of them, up to the counts it
+    /// sets. Otherwise, the behavior is undefined, including arbitrary memory access.
+    pub mesh_shader_output_zero_init: bool,
 
     /// If false, integer division and modulo operations will use raw instructions
     /// without guards against division by zero or signed integer overflow
@@ -96,7 +102,8 @@ impl ShaderRuntimeChecks {
             force_loop_bounding: all_checks,
             ray_query_initialization_tracking: all_checks,
             task_shader_dispatch_tracking: all_checks,
-            mesh_shader_primitive_indices_clamp: all_checks,
+            mesh_shader_output_checks: all_checks,
+            mesh_shader_output_zero_init: all_checks,
             int_div_checks: all_checks,
             uniformity_analysis: all_checks,
         }

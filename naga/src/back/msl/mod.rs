@@ -327,8 +327,8 @@ pub struct Options {
     /// Whether and how checks in the task shader should verify the dispatched
     /// mesh grid size.
     pub task_dispatch_limits: Option<TaskDispatchLimits>,
-    /// Whether to validate the output of a mesh shader workgroup.
-    pub mesh_shader_primitive_indices_clamp: bool,
+    /// Checks and zero-initialization of mesh shader outputs.
+    pub mesh_output: crate::back::MeshOutputOptions,
     /// If true (the default), integer division and modulo operations use
     /// wrapper functions that guard against division by zero and signed
     /// overflow. Set to false to emit raw division for faster compute shaders
@@ -352,7 +352,7 @@ impl Default for Options {
             zero_initialize_workgroup_memory: true,
             force_loop_bounding: true,
             task_dispatch_limits: None,
-            mesh_shader_primitive_indices_clamp: true,
+            mesh_output: Default::default(),
             ray_query_initialization_tracking: true,
             emit_int_div_checks: true,
             passes: Default::default(),

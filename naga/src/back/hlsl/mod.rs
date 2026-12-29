@@ -568,10 +568,8 @@ pub struct Options {
     /// undefined behavior, so this would validate that to dispatch zero workgroups.
     pub task_dispatch_limits: Option<TaskDispatchLimits>,
 
-    /// If true, naga may generate checks that the primitive indices are valid in the output.
-    ///
-    /// Currently this validation is unimplemented.
-    pub mesh_shader_primitive_indices_clamp: bool,
+    /// Checks and zero-initialization of mesh shader outputs.
+    pub mesh_output: back::MeshOutputOptions,
     /// if set, ray queries will get a variable to track their state to prevent
     /// misuse.
     pub ray_query_initialization_tracking: bool,
@@ -595,7 +593,7 @@ impl Default for Options {
             restrict_indexing: true,
             force_loop_bounding: true,
             task_dispatch_limits: None,
-            mesh_shader_primitive_indices_clamp: true,
+            mesh_output: Default::default(),
             ray_query_initialization_tracking: true,
             passes: Default::default(),
         }

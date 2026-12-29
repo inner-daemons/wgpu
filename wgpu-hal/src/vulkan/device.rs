@@ -1411,7 +1411,8 @@ impl super::Device {
                     || naga_shader.debug_source.is_some()
                     || !stage.zero_initialize_workgroup_memory
                     || !runtime_checks.task_shader_dispatch_tracking
-                    || !runtime_checks.mesh_shader_primitive_indices_clamp
+                    || !runtime_checks.mesh_shader_output_checks
+                    || !runtime_checks.mesh_shader_output_zero_init
                     || !runtime_checks.int_div_checks;
 
                 let mut temp_options;
@@ -1452,8 +1453,10 @@ impl super::Device {
                     if !runtime_checks.task_shader_dispatch_tracking {
                         temp_options.task_dispatch_limits = None;
                     }
-                    temp_options.mesh_shader_primitive_indices_clamp =
-                        runtime_checks.mesh_shader_primitive_indices_clamp;
+                    temp_options.mesh_output = naga::back::MeshOutputOptions {
+                        checks: runtime_checks.mesh_shader_output_checks,
+                        zero_init: runtime_checks.mesh_shader_output_zero_init,
+                    };
                     temp_options.emit_int_div_checks = runtime_checks.int_div_checks;
 
                     &temp_options

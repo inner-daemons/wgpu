@@ -81,7 +81,7 @@ where
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct WriterSharedOptions {
-    pub mesh_output_validation: bool,
+    pub mesh_output: naga::back::MeshOutputOptions,
     pub task_limits: Option<naga::back::TaskDispatchLimits>,
     pub bounds_checks_policies: naga::proc::BoundsCheckPolicies,
 }
@@ -185,7 +185,7 @@ impl SpirvOutParameters {
             debug_info,
             use_storage_input_output_16: self.use_storage_input_output_16,
             task_dispatch_limits: shared_info.task_limits,
-            mesh_shader_primitive_indices_clamp: shared_info.mesh_output_validation,
+            mesh_output: shared_info.mesh_output,
             trace_ray_argument_validation: true,
             emit_int_div_checks: self.emit_int_div_checks,
             passes: Default::default(),
@@ -260,7 +260,7 @@ pub struct Parameters {
     pub bounds_check_policies: naga::proc::BoundsCheckPolicies,
     pub pipeline_constants: naga::back::PipelineConstants,
 
-    pub mesh_output_validation: bool,
+    pub mesh_output: naga::back::MeshOutputOptions,
     #[serde(default = "default_task_limits")]
     pub task_limits: Option<naga::back::TaskDispatchLimits>,
 }

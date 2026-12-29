@@ -26,6 +26,9 @@ and removes everything the entry points don't use.
 )]
 
 mod emit;
+mod mesh_output;
+
+pub use mesh_output::MeshOutputOptions;
 
 use alloc::{borrow::Cow, boxed::Box};
 

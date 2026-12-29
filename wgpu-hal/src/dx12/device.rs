@@ -292,10 +292,8 @@ impl super::Device {
             != layout.naga_options.zero_initialize_workgroup_memory
             || stage.module.runtime_checks.bounds_checks != layout.naga_options.restrict_indexing
             || !stage.module.runtime_checks.task_shader_dispatch_tracking
-            || !stage
-                .module
-                .runtime_checks
-                .mesh_shader_primitive_indices_clamp
+            || !stage.module.runtime_checks.mesh_shader_output_checks
+            || !stage.module.runtime_checks.mesh_shader_output_zero_init
             || stage.module.runtime_checks.force_loop_bounding
                 != layout.naga_options.force_loop_bounding
             || stage
@@ -312,10 +310,10 @@ impl super::Device {
             if !stage.module.runtime_checks.task_shader_dispatch_tracking {
                 temp_options.task_dispatch_limits = None;
             }
-            temp_options.mesh_shader_primitive_indices_clamp = stage
-                .module
-                .runtime_checks
-                .mesh_shader_primitive_indices_clamp;
+            temp_options.mesh_output = naga::back::MeshOutputOptions {
+                checks: stage.module.runtime_checks.mesh_shader_output_checks,
+                zero_init: stage.module.runtime_checks.mesh_shader_output_zero_init,
+            };
             temp_options.ray_query_initialization_tracking = stage
                 .module
                 .runtime_checks
@@ -1576,7 +1574,7 @@ impl crate::Device for super::Device {
                     max_mesh_workgroups_per_dim: self.limits.max_mesh_workgroups_per_dimension,
                     max_mesh_workgroups_total: self.limits.max_mesh_workgroup_total_count,
                 }),
-                mesh_shader_primitive_indices_clamp: true,
+                mesh_output: Default::default(),
                 ray_query_initialization_tracking: true,
                 passes: Default::default(),
             },

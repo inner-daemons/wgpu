@@ -367,7 +367,7 @@ pub fn backends(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
         let mut writer = naga::back::spv::Writer::new(&Default::default()).unwrap();
         for input in &inputs.inner {
             let shared_info = WriterSharedOptions {
-                mesh_output_validation: input.options.mesh_output_validation,
+                mesh_output: input.options.mesh_output,
                 task_limits: input.options.task_limits,
                 bounds_checks_policies: input.options.bounds_check_policies,
             };

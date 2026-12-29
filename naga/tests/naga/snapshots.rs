@@ -99,7 +99,7 @@ Note: this is an issue with snapshot configuration, not code. If you added a new
     };
 
     let shared_info = WriterSharedOptions {
-        mesh_output_validation: params.mesh_output_validation,
+        mesh_output: params.mesh_output,
         task_limits: params.task_limits,
         bounds_checks_policies: params.bounds_check_policies,
     };
@@ -416,7 +416,7 @@ fn write_output_msl(
 
     let mut options = options.clone();
     options.bounds_check_policies = shared_options.bounds_checks_policies;
-    options.mesh_shader_primitive_indices_clamp = shared_options.mesh_output_validation;
+    options.mesh_output = shared_options.mesh_output;
     options.task_dispatch_limits = shared_options.task_limits;
     let (string, tr_info) =
         msl::write_string(Cow::Borrowed(&module), &info, &options, pipeline_options)
@@ -487,7 +487,7 @@ fn write_output_hlsl(
             .expect("override evaluation failed");
 
     let mut options = options.clone();
-    options.mesh_shader_primitive_indices_clamp = shared_info.mesh_output_validation;
+    options.mesh_output = shared_info.mesh_output;
     options.task_dispatch_limits = shared_info.task_limits;
 
     let mut buffer = String::new();

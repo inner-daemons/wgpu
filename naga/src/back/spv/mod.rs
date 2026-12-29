@@ -1132,7 +1132,7 @@ pub struct Writer {
     /// See docs in [`Options`]
     task_dispatch_limits: Option<TaskDispatchLimits>,
     /// See docs in [`Options`]
-    mesh_shader_primitive_indices_clamp: bool,
+    mesh_output: crate::back::MeshOutputOptions,
 }
 
 bitflags::bitflags! {
@@ -1253,10 +1253,8 @@ pub struct Options<'a> {
     /// undefined behavior, so this would validate that to dispatch zero workgroups.
     pub task_dispatch_limits: Option<TaskDispatchLimits>,
 
-    /// If true, naga may generate checks that the primitive indices are valid in the output.
-    ///
-    /// Currently this validation is unimplemented.
-    pub mesh_shader_primitive_indices_clamp: bool,
+    /// Checks and zero-initialization of mesh shader outputs.
+    pub mesh_output: crate::back::MeshOutputOptions,
 
     /// If true (the default), integer division and modulo operations emit
     /// wrapper functions that replace a zero divisor with one, and for signed
@@ -1295,7 +1293,7 @@ impl Default for Options<'_> {
             use_storage_input_output_16: true,
             debug_info: None,
             task_dispatch_limits: None,
-            mesh_shader_primitive_indices_clamp: true,
+            mesh_output: Default::default(),
             emit_int_div_checks: true,
             passes: Default::default(),
         }
