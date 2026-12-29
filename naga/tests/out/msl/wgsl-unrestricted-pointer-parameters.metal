@@ -144,9 +144,12 @@ kernel void main_(
   uint index [[thread_index_in_threadgroup]]
 , device S& buf [[user(fake0)]]
 , device type_2& arr [[user(fake0)]]
-, threadgroup type_7& wg
 , constant _mslBufferSizes& _buffer_sizes [[user(fake0)]]
 ) {
+    threadgroup struct {
+        type_7 wg;
+    } nagaWorkgroupMemory;
+    threadgroup type_7& wg = nagaWorkgroupMemory.wg;
     type_1 private_arr = {};
     if (index == 0u) {
         wg = {};
