@@ -1486,9 +1486,9 @@ impl super::CapabilitiesQuery {
             max_mesh_workgroup_count: if mesh_shaders
                 && device.supportsFamily(MTLGPUFamily::Apple10)
             {
-                2u32.pow(22)
+                2u32.pow(22) - 1
             } else if mesh_shaders && device.supportsFamily(MTLGPUFamily::Apple9) {
-                2u32.pow(20)
+                2u32.pow(20) - 1
             } else if mesh_shaders {
                 1024
             } else {
