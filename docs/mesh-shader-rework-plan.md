@@ -208,8 +208,10 @@ fn ms_main() { setMeshOutputs(count(&payload), 1); }   // must be accepted
 fn ts_main() { emitMeshTasks(count(&payload), 1, 1); } // must be rejected
 ```
 
-#11056 treats every pointer parameter outside the `function` address space as non-uniform
-(`Root::PrivateArgument`), and has no way to say "depends on the stage".
+#11056 treated every pointer parameter outside the `function` address space as non-uniform, which rejected valid WGSL
+together with #10355. A follow-up to step 1 fixed that for read-only parameters (`uniform`, `immediate` and read-only `storage`): a load
+through them depends only on the control flow, the pointer and the indices. Parameters in writable address spaces stay non-uniform, and so does
+`task_payload` (`Root::Argument`), because the analysis still has no way to say "depends on the stage". Step 5 changes that.
 
 **Recommendation**: treat the payload's contents as a hidden parameter of every function, resolved in the entry
 point. Section 6.3 has the design. An entry point has only one payload, so one hidden parameter is enough, and pointer

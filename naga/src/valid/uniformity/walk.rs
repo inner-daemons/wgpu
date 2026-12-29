@@ -53,7 +53,8 @@ struct Exits {
 enum Root {
     Slot(usize),
     Global(Handle<crate::GlobalVariable>),
-    PrivateArgument,
+    /// A pointer parameter outside the `function` address space.
+    Argument(crate::AddressSpace),
     Unknown,
 }
 
@@ -401,7 +402,13 @@ impl<'a> Analyzer<'a> {
                 Expression::FunctionArgument(index) => {
                     let root = match self.arg_slots.get(index as usize) {
                         Some(&Some(slot)) => Root::Slot(slot),
-                        _ => Root::PrivateArgument,
+                        _ => {
+                            let ty = self.fun.arguments[index as usize].ty;
+                            match self.module.types[ty].inner.pointer_space() {
+                                Some(space) => Root::Argument(space),
+                                None => Root::Unknown,
+                            }
+                        }
                     };
                     return (root, full);
                 }
@@ -418,23 +425,15 @@ impl<'a> Analyzer<'a> {
         let cause = match self.root(pointer).0 {
             Root::Slot(slot) => return Some(state.slots[slot]),
             Root::Global(global) => {
-                use crate::AddressSpace as As;
-                let read_only = match self.module.global_variables[global].space {
-                    As::Uniform | As::Handle | As::Immediate => true,
-                    As::Storage { access } => !access.contains(crate::StorageAccess::STORE),
-                    As::Function
-                    | As::Private
-                    | As::WorkGroup
-                    | As::TaskPayload
-                    | As::RayPayload
-                    | As::IncomingRayPayload => false,
-                };
-                if read_only {
+                if is_read_only(self.module.global_variables[global].space) {
                     return None;
                 }
                 NonUniformCause::MutableGlobal
             }
-            Root::PrivateArgument => NonUniformCause::PrivatePointerArgument,
+            // The load still depends on the pointer itself, so a non-uniform
+            // index in the caller is not lost.
+            Root::Argument(space) if is_read_only(space) => return None,
+            Root::Argument(space) => NonUniformCause::PointerArgumentLoad(space),
             Root::Unknown => NonUniformCause::MutableGlobal,
         };
         Some(self.source(cause, span))
@@ -954,6 +953,20 @@ impl<'a> Analyzer<'a> {
         if let Some(result) = result {
             self.expr_nodes[result.index()] = Some(self.graph.join(&result_targets));
         }
+    }
+}
+
+const fn is_read_only(space: crate::AddressSpace) -> bool {
+    use crate::AddressSpace as As;
+    match space {
+        As::Uniform | As::Handle | As::Immediate => true,
+        As::Storage { access } => !access.contains(crate::StorageAccess::STORE),
+        As::Function
+        | As::Private
+        | As::WorkGroup
+        | As::TaskPayload
+        | As::RayPayload
+        | As::IncomingRayPayload => false,
     }
 }
 

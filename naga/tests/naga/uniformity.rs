@@ -413,6 +413,106 @@ fn pointer_parameters() {
 }
 
 #[test]
+fn read_only_pointer_parameters() {
+    let source = |space: &str, helper_index: &str, caller_index: &str| {
+        let (pointer, variable) = match space {
+            "uniform" => ("uniform, S", "@group(1) @binding(0) var<uniform>"),
+            "storage" => (
+                "storage, S, read",
+                "@group(1) @binding(0) var<storage, read>",
+            ),
+            _ => unreachable!(),
+        };
+        format!(
+            "struct S {{ a: array<vec4u, 4> }}
+            struct Outer {{ s: array<S, 2> }}
+            {variable} v: Outer;
+            fn sync(s: ptr<{pointer}>, i: u32) {{
+                if (*s).a[{helper_index}].x > 0u {{ workgroupBarrier(); }}
+            }}
+            fn forward(s: ptr<{pointer}>, i: u32) {{ sync(s, i); }}
+            @compute @workgroup_size(64)
+            fn main(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3u) {{
+                forward(&v.s[{caller_index}], lid);
+            }}"
+        )
+    };
+    for space in ["uniform", "storage"] {
+        valid(&source(space, "1", "1"));
+        valid(&source(space, "1", "wid.x % 2u"));
+        invalid(
+            &source(space, "1", "lid % 2u"),
+            "Argument 0 of a call to `forward` must be a uniform value",
+        );
+        invalid(
+            &source(space, "i % 4u", "1"),
+            "Argument 1 of a call to `forward` must be a uniform value",
+        );
+    }
+    // Immediates can't contain arrays, so there is nothing to index.
+    valid(
+        "var<immediate> v: u32;
+        fn sync(p: ptr<immediate, u32>) { if *p > 0u { workgroupBarrier(); } }
+        @compute @workgroup_size(64)
+        fn main() { sync(&v); }",
+    );
+    // The control flow around the call still counts.
+    invalid(
+        &source("uniform", "1", "1").replace("forward(&v", "if lid > 3u { return; } forward(&v"),
+        "Uniform control flow is required for a call to `forward`",
+    );
+}
+
+#[test]
+fn read_only_pointer_parameter_results() {
+    let source = |index: &str| {
+        format!(
+            "@group(1) @binding(0) var<uniform> v: array<vec4u, 4>;
+            fn fetch(p: ptr<uniform, vec4u>) -> u32 {{ return (*p).x; }}
+            {}",
+            compute(&format!(
+                "if fetch(&v[{index}]) > 0u {{ workgroupBarrier(); }}"
+            ))
+        )
+    };
+    valid(&source("wid.x % 4u"));
+    invalid(&source("lid % 4u"), BARRIER_REQUIRES);
+}
+
+#[test]
+fn writable_pointer_parameters() {
+    for (space, pointer) in [
+        ("private", "ptr<private, u32>"),
+        ("workgroup", "ptr<workgroup, u32>"),
+        ("storage", "ptr<storage, u32, read_write>"),
+    ] {
+        invalid(
+            &format!("fn sync(v: {pointer}) {{ if *v > 0u {{ workgroupBarrier(); }} }}"),
+            &format!("a load through a pointer argument in the `{space}` address space"),
+        );
+    }
+}
+
+#[test]
+fn workgroup_uniform_load_through_parameter() {
+    let source = |index: &str| {
+        format!(
+            "var<workgroup> values: array<u32, 4>;
+            fn fetch(v: ptr<workgroup, u32>) -> u32 {{ return workgroupUniformLoad(v); }}
+            {}",
+            compute(&format!(
+                "if fetch(&values[{index}]) > 0u {{ workgroupBarrier(); }}"
+            ))
+        )
+    };
+    valid(&source("wid.x % 4u"));
+    invalid(
+        &source("lid % 4u"),
+        "Argument 0 of a call to `fetch` must be a uniform value",
+    );
+}
+
+#[test]
 fn entry_point_inputs() {
     let source = |input: &str| {
         format!(

@@ -98,11 +98,15 @@ impl fmt::Display for Operation {
 #[cfg_attr(test, derive(PartialEq))]
 pub enum NonUniformCause {
     MutableGlobal,
-    PrivatePointerArgument,
+    /// A load through a pointer argument in a mutable address space.
+    PointerArgumentLoad(crate::AddressSpace),
     BuiltIn(crate::BuiltIn),
     UserDefinedInput,
     Result(Operation),
-    PointerArgument { function: String, index: u32 },
+    PointerArgument {
+        function: String,
+        index: u32,
+    },
     Unknown,
 }
 
@@ -111,8 +115,12 @@ impl fmt::Display for NonUniformCause {
         use crate::common::wgsl::TryToWgsl;
         match *self {
             Self::MutableGlobal => f.write_str("a load from a mutable module-scope variable"),
-            Self::PrivatePointerArgument => {
-                f.write_str("a load through a pointer argument in the `private` address space")
+            Self::PointerArgumentLoad(space) => {
+                f.write_str("a load through a pointer argument")?;
+                match crate::common::wgsl::address_space_str(space).0 {
+                    Some(space) => write!(f, " in the `{space}` address space"),
+                    None => Ok(()),
+                }
             }
             Self::BuiltIn(builtin) => {
                 write!(
