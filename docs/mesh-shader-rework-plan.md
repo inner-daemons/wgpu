@@ -1749,8 +1749,9 @@ wgpu-hal reads both where it reads `task_shader_dispatch_tracking`:
 
 `PipelineCompilationOptions::zero_initialize_workgroup_memory` gets the sentence from spec 6.4, and one about the payload.
 
-`AdapterInfo` gets an `Option<MeshShaderPreferences>` with the values from spec 5.3. On Vulkan they are properties; what the other
-backends report has to be decided, so use `None` for unknown values.
+`AdapterInfo::mesh_shader_preferences` is an `Option<MeshShaderPreferences>` with the six values from spec 5.3, on Vulkan from the properties. It is `None`
+where they are unknown: on the other backends, and without the feature. Limit bucketing always sets it to `None`, because it tells devices apart.
+The preferred workgroup sizes can be higher than wgpu's 128.
 
 Everything that lists all fields breaks at compile time: the macros and the destructuring in `limits.rs`, `wgpu-info`, the
 WebGPU backend's conversion, `ShaderRuntimeChecks::all`, and the trace format through serde. The compiler finds them all. Old

@@ -69,6 +69,20 @@ pub(super) fn mesh_shader_limits(
     baseline.check_limits(&limits).then_some(limits)
 }
 
+pub(super) fn mesh_shader_preferences(
+    properties: &vk::PhysicalDeviceMeshShaderPropertiesEXT,
+) -> wgt::MeshShaderPreferences {
+    let p = properties;
+    wgt::MeshShaderPreferences {
+        max_preferred_task_invocations_per_workgroup: p.max_preferred_task_work_group_invocations,
+        max_preferred_mesh_invocations_per_workgroup: p.max_preferred_mesh_work_group_invocations,
+        prefers_local_invocation_vertex_output: p.prefers_local_invocation_vertex_output != 0,
+        prefers_local_invocation_primitive_output: p.prefers_local_invocation_primitive_output != 0,
+        prefers_compact_vertex_output: p.prefers_compact_vertex_output != 0,
+        prefers_compact_primitive_output: p.prefers_compact_primitive_output != 0,
+    }
+}
+
 /// Returns the highest `max_mesh_output_locations` for which every shader that meets
 /// `roundUp(32, vertices) * vertex_locations + roundUp(32, primitives) * primitive_locations <= 2048`
 /// also fits into the driver's output memory, or `None` if that isn't even true for 8.
@@ -499,6 +513,34 @@ mod tests {
         let limits =
             mesh_shader_limits(&vulkan_minimum().max_mesh_output_components(127), false).unwrap();
         assert_eq!(limits.max_mesh_output_locations, 31);
+    }
+
+    #[test]
+    fn preferences() {
+        let mut properties = vulkan_minimum()
+            .max_preferred_task_work_group_invocations(64)
+            .max_preferred_mesh_work_group_invocations(256);
+        let mut expected = wgt::MeshShaderPreferences {
+            max_preferred_task_invocations_per_workgroup: 64,
+            max_preferred_mesh_invocations_per_workgroup: 256,
+            prefers_local_invocation_vertex_output: false,
+            prefers_local_invocation_primitive_output: false,
+            prefers_compact_vertex_output: false,
+            prefers_compact_primitive_output: false,
+        };
+        assert_eq!(mesh_shader_preferences(&properties), expected);
+        properties.prefers_local_invocation_vertex_output = vk::TRUE;
+        expected.prefers_local_invocation_vertex_output = true;
+        assert_eq!(mesh_shader_preferences(&properties), expected);
+        properties.prefers_local_invocation_primitive_output = vk::TRUE;
+        expected.prefers_local_invocation_primitive_output = true;
+        assert_eq!(mesh_shader_preferences(&properties), expected);
+        properties.prefers_compact_vertex_output = vk::TRUE;
+        expected.prefers_compact_vertex_output = true;
+        assert_eq!(mesh_shader_preferences(&properties), expected);
+        properties.prefers_compact_primitive_output = vk::TRUE;
+        expected.prefers_compact_primitive_output = true;
+        assert_eq!(mesh_shader_preferences(&properties), expected);
     }
 
     #[test]

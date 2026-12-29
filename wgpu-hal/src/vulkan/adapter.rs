@@ -6,7 +6,10 @@ use wgpu_sync::Mutex;
 
 use crate::{vulkan::semaphore_list::SemaphoreList, AllocationSizes};
 
-use super::{mesh_shader::mesh_shader_limits, semaphore_list::SemaphoreListMode};
+use super::{
+    mesh_shader::{mesh_shader_limits, mesh_shader_preferences},
+    semaphore_list::SemaphoreListMode,
+};
 
 fn depth_stencil_required_flags() -> vk::FormatFeatureFlags {
     vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
@@ -2627,6 +2630,12 @@ impl super::Instance {
             &phd_capabilities,
             queue_family_properties,
         );
+
+        info.mesh_shader_preferences = phd_capabilities
+            .mesh_shader
+            .as_ref()
+            .filter(|_| available_features.contains(wgt::Features::EXPERIMENTAL_MESH_SHADER))
+            .map(mesh_shader_preferences);
 
         downlevel_flags.set(
             wgt::DownlevelFlags::TEXTURE_COMPRESSION,

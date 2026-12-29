@@ -192,6 +192,7 @@ impl Bucket {
             bucket_subgroup_max_size,
         );
 
+        adapter.info.mesh_shader_preferences = None;
         adapter.info.limit_bucket = Some(AdapterLimitBucketInfo {
             name: Cow::Borrowed(self.name),
             raw_limits,
@@ -588,6 +589,40 @@ mod tests {
             difference.is_empty(),
             "New WebGPU features should be assigned to appropriate limit buckets; missing {difference:?}"
         );
+    }
+
+    #[cfg(feature = "noop")]
+    #[test]
+    fn mesh_shader_preferences_are_hidden() {
+        use hal::Instance as _;
+
+        let instance = unsafe {
+            hal::noop::Context::init(&hal::InstanceDescriptor {
+                name: "test",
+                flags: wgt::InstanceFlags::empty(),
+                memory_budget_thresholds: wgt::MemoryBudgetThresholds::default(),
+                backend_options: wgt::BackendOptions {
+                    noop: wgt::NoopBackendOptions::enabled(),
+                    ..Default::default()
+                },
+                telemetry: None,
+                display: None,
+            })
+        }
+        .unwrap();
+        let mut adapter = unsafe { instance.enumerate_adapters(None, None) }.remove(0);
+        adapter.info.mesh_shader_preferences = Some(wgt::MeshShaderPreferences {
+            max_preferred_task_invocations_per_workgroup: 64,
+            max_preferred_mesh_invocations_per_workgroup: 128,
+            prefers_local_invocation_vertex_output: true,
+            prefers_local_invocation_primitive_output: true,
+            prefers_compact_vertex_output: true,
+            prefers_compact_primitive_output: false,
+        });
+
+        let bucketed = apply_limit_buckets(adapter.into()).unwrap();
+        assert!(bucketed.info.limit_bucket.is_some());
+        assert_eq!(bucketed.info.mesh_shader_preferences, None);
     }
 
     #[test]

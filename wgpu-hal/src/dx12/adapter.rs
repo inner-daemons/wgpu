@@ -300,6 +300,7 @@ impl super::Adapter {
             subgroup_min_size: features1.WaveLaneCountMin,
             subgroup_max_size: features1.WaveLaneCountMax,
             transient_saves_memory: Some(false),
+            mesh_shader_preferences: None,
             queue_families: vec![wgt::QueueFamilyInfo {
                 capabilities: wgt::QueueFlags::all(),
                 num_queues: 1,

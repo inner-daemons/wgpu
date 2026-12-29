@@ -103,6 +103,7 @@ fn print_adapter(output: &mut impl io::Write, report: &AdapterReport, idx: usize
         subgroup_min_size,
         subgroup_max_size,
         transient_saves_memory,
+        mesh_shader_preferences,
         queue_families,
         limit_bucket,
     } = info;
@@ -124,6 +125,23 @@ fn print_adapter(output: &mut impl io::Write, report: &AdapterReport, idx: usize
     writeln!(output, "\t     Subgroup Min Size: {subgroup_min_size}")?;
     writeln!(output, "\t     Subgroup Max Size: {subgroup_max_size}")?;
     writeln!(output, "\tTransient Saves Memory: {transient_saves_memory:?}")?;
+    if let Some(preferences) = mesh_shader_preferences {
+        let wgpu::MeshShaderPreferences {
+            max_preferred_task_invocations_per_workgroup,
+            max_preferred_mesh_invocations_per_workgroup,
+            prefers_local_invocation_vertex_output,
+            prefers_local_invocation_primitive_output,
+            prefers_compact_vertex_output,
+            prefers_compact_primitive_output,
+        } = preferences;
+        writeln!(output, "\tMesh Shader Preferences:")?;
+        writeln!(output, "\t\t Max Preferred Task Invocations Per Workgroup: {max_preferred_task_invocations_per_workgroup}")?;
+        writeln!(output, "\t\t Max Preferred Mesh Invocations Per Workgroup: {max_preferred_mesh_invocations_per_workgroup}")?;
+        writeln!(output, "\t\t       Prefers Local Invocation Vertex Output: {prefers_local_invocation_vertex_output}")?;
+        writeln!(output, "\t\t    Prefers Local Invocation Primitive Output: {prefers_local_invocation_primitive_output}")?;
+        writeln!(output, "\t\t                Prefers Compact Vertex Output: {prefers_compact_vertex_output}")?;
+        writeln!(output, "\t\t             Prefers Compact Primitive Output: {prefers_compact_primitive_output}")?;
+    }
     writeln!(output, "\t        Queue Families:")?;
     for (i, family) in queue_families.iter().enumerate() {
         writeln!(output, "\t\t[{i}] {:?} x{}", family.capabilities, family.num_queues)?;

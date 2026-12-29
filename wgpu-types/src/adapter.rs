@@ -171,6 +171,40 @@ pub struct AdapterLimitBucketInfo {
     pub raw_subgroup_max_size: u32,
 }
 
+/// What a device prefers in mesh and task shaders.
+///
+/// These are hints for performance only. Every shader that meets the limits works, whatever they say.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MeshShaderPreferences {
+    /// The largest number of invocations in a task shader workgroup that still runs at full speed.
+    ///
+    /// This can be higher than [`MAX_TASK_INVOCATIONS_PER_WORKGROUP`](crate::MAX_TASK_INVOCATIONS_PER_WORKGROUP).
+    pub max_preferred_task_invocations_per_workgroup: u32,
+    /// The largest number of invocations in a mesh shader workgroup that still runs at full speed.
+    /// With a lower number, let each invocation write several vertices and primitives.
+    ///
+    /// This can be higher than [`MAX_MESH_INVOCATIONS_PER_WORKGROUP`](crate::MAX_MESH_INVOCATIONS_PER_WORKGROUP).
+    pub max_preferred_mesh_invocations_per_workgroup: u32,
+    /// Whether it is fastest if each invocation writes the vertex whose index is its own
+    /// `local_invocation_index`.
+    pub prefers_local_invocation_vertex_output: bool,
+    /// Whether it is fastest if each invocation writes the primitive whose index is its own
+    /// `local_invocation_index`.
+    pub prefers_local_invocation_primitive_output: bool,
+    /// What to do with vertices that no visible primitive uses, in a mesh shader that culls.
+    ///
+    /// If `true`, it is fastest to leave them out, move the others together, and output a lower
+    /// vertex count. If `false`, leaving all vertices where they are may be faster.
+    pub prefers_compact_vertex_output: bool,
+    /// How a mesh shader should cull primitives.
+    ///
+    /// If `true`, it is fastest to leave culled primitives out, move the others together, and
+    /// output a lower primitive count. If `false`, leaving them in place and setting
+    /// `@builtin(cull_primitive)` may be faster.
+    pub prefers_compact_primitive_output: bool,
+}
+
 //TODO: convert `vendor` and `device` to `u32`
 
 /// Information about an adapter.
@@ -247,6 +281,13 @@ pub struct AdapterInfo {
     /// This is None on web, which means it is unknown from the adapter.
     pub transient_saves_memory: Option<bool>,
 
+    /// What the device prefers in mesh and task shaders.
+    ///
+    /// This is `None` if it is unknown, which is always the case on backends other than Vulkan, without
+    /// [`Features::EXPERIMENTAL_MESH_SHADER`](crate::Features::EXPERIMENTAL_MESH_SHADER), and if
+    /// limit bucketing was requested.
+    pub mesh_shader_preferences: Option<MeshShaderPreferences>,
+
     /// The queue families of this adapter. Family zero always supports graphics.
     pub queue_families: Vec<QueueFamilyInfo>,
 
@@ -272,6 +313,7 @@ impl AdapterInfo {
             subgroup_min_size: crate::MINIMUM_SUBGROUP_MIN_SIZE,
             subgroup_max_size: crate::MAXIMUM_SUBGROUP_MAX_SIZE,
             transient_saves_memory: None,
+            mesh_shader_preferences: None,
             queue_families: Vec::new(),
             limit_bucket: None,
         }
