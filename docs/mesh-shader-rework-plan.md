@@ -1,0 +1,1942 @@
+# Mesh shader rework: implementation plan
+
+Status: plan for the prototype. Nothing here is implemented, built or run. The design is in
+[mesh-shader-rework.md](mesh-shader-rework.md), called "the spec" here, and "spec 5.2" means its section 5.2. Tests are designed in
+[mesh-shader-rework-tests.md](mesh-shader-rework-tests.md), called "the test plan". IDs such as W03 or O14 are its
+tests, and Q1 to Q19 are the spec problems in its section 1. This plan only says what has to pass.
+
+File and line numbers refer to trunk at a0c9d51b7. Lines in the base pull requests (section 2) are named with their branch, at the
+commits in section 2.1. They move once everything is merged, so search for the function name first.
+
+Labels:
+
+- **Hole**: the spec was open, contradictory or wrong. Section 1 has the decision or a recommendation for each. A
+  recommendation is not a decision.
+- **Decided**: the user chose it.
+- **Chosen for now**: used in the prototype. The user will check it later.
+- **Handed over**: can land on trunk without the rework, so the wgpu manager does it. The prototype only builds on the result (section 9.4).
+- **Unverified**: not confirmed in code, documentation or a tool. Section 12 lists all of them.
+
+## Progress
+
+All work happens on `mesh-shader-rework-master` (section 2). Update the row when a step starts, and when it is done. "Commit" is the last commit of
+the step.
+
+| Step                             | State       | Commit | What works | Test results |
+| -------------------------------- | ----------- | ------ | ---------- | ------------ |
+| 0: lavapipe                      | Not started |        |            |              |
+| 1: base pull requests            | Not started |        |            |              |
+| 2: IR, flags, old design removed | Not started |        |            |              |
+| 3: WGSL frontend and backend     | Not started |        |            |              |
+| 4: validator                     | Not started |        |            |              |
+| 4b: check of `view_index`        | Not started |        |            |              |
+| 5: uniformity                    | Not started |        |            |              |
+| 6: shared pass and SPIR-V        | Not started |        |            |              |
+| 7: HLSL                          | Not started |        |            |              |
+| 8: MSL                           | Not started |        |            |              |
+| 8b: early benchmark              | Not started |        |            |              |
+| 9: limits and features           | Not started |        |            |              |
+| 10: wgpu-core validation         | Not started |        |            |              |
+| 11: GPU tests, example, docs     | Not started |        |            |              |
+| 12: indirect draws               | Not started |        |            |              |
+| 13: benchmarks                   | Not started |        |            |              |
+| 14: removing checks and zeroing  | Not started |        |            |              |
+
+## 1. Holes in the spec
+
+Most are decided by now, and the spec has the results. What is left here is the decision, its reason, and what
+the code has to do.
+
+The test plan found some of the same problems independently. Where it did, the entry here is short and only adds to
+its Q entry. Section 1.25 goes through all of Q1 to Q19. Number 4 was dropped.
+
+| #   | Hole                                                                     | Spec     | State                   | Needed before step |
+| --- | ------------------------------------------------------------------------ | -------- | ----------------------- | ------------------ |
+| 1   | Equal payload sizes aren't enough (Q2)                                   | 3.3, 4   | Decided                 | 10                 |
+| 2   | `setMeshOutputs(0, 0)` doesn't compile on D3D12                          | 3.3, 7.4 | Confirmed, fix tested   | 7                  |
+| 3   | Code that never finishes before a placement-checked call                 | 3.2, 3.3 | Decided: no error       | none               |
+| 5   | `num_workgroups` in a mesh shader after a task shader on D3D12 (Q1)      | 3.5, 7.4 | Decided                 | 7                  |
+| 6   | The payload limit on D3D12 breaks the 47k rule                           | 5.2      | Decided                 | 9                  |
+| 7   | `bool` is counted as one byte (Q3)                                       | 3.1, 5   | Decided, separate fix   | 10                 |
+| 8   | Base pull requests conflict in meaning: passes rerun uniformity analysis | 7.3, 8   | Recommendation          | 1                  |
+| 9   | Copies of the payload in HLSL                                            | 3.1, 7.4 | Decided                 | 7                  |
+| 10  | Payload uniformity through functions and pointers                        | 3.1, 7.2 | Recommendation          | 5                  |
+| 11  | `draw_index` is non-uniform (Q6)                                         | 3.5      | Decided                 | 5                  |
+| 12  | `primitive_index` and unread outputs on D3D12 (Q12)                      | 3.4, 4   | Decided                 | 2                  |
+| 13  | Subgroup operations                                                      | 3, 4     | Decided, handed over    | 9                  |
+| 14  | Indirect draws are unsafe until #9124 (Q15)                              | 4        | Decided, handed over    | 12                 |
+| 15  | Multiview (Q16)                                                          | 3.6, 5.2 | Chosen for now          | 4b, 9, 10          |
+| 16  | Metal behavior that isn't documented                                     | 6.4, 7.4 | Partly tested           | 8                  |
+| 17  | `cull_distance` and `point_size` in `V`                                  | 5.2      | Recommendation          | 4                  |
+| 18  | Pipelines that mix passthrough and WGSL stages                           | 4        | Out of scope            | none               |
+| 19  | Resolved override values                                                 | 3.3      | Recommendation          | 2                  |
+| 20  | 16-bit outputs on Vulkan                                                 | 3.3      | Recommendation          | 6                  |
+| 21  | The payload isn't zeroed if the safe flag is off                         | 3.1, 6.4 | Recommendation          | none               |
+| 22  | Small WGSL questions                                                     | 3        | Recommendation          | 3                  |
+| 23  | Constant primitive indices don't compile in HLSL                         | 3.3      | Fix tested              | 7                  |
+| 24  | Barriers and the payload in SPIR-V                                       | 6.4      | Assumption, with a test | 11                 |
+
+### 1.1 Equal payload sizes aren't enough
+
+**Decided**: the payload types on both sides must be the same, ignoring names. One declaration for both stages, or a copy in two
+modules, still works. Two reasons, which also rule out zeroing all padding instead:
+
+- On Vulkan, both stages must end up with the same payload type in SPIR-V. naga does write `Offset` decorations on payload structures
+  without a `bool`, but Mesa's drivers ignore them and compute their own. RADV aligns a `vec4` to 4 bytes (`radv_shader.c:320`,
+  `shared_var_info`), so `b` below is at offset 4 there, and Intel's driver places it differently again. Vulkan's only rule is that there is "a
+  matching variable" (VUID-RuntimeSpirv-MeshEXT-12380).
+
+  ```wgsl
+  // Both are 32 bytes in WGSL.
+  struct TaskSide { a: f32, b: vec4<f32> }
+  var<task_payload> p: TaskSide;           // Module 1, task shader
+  var<task_payload> q: array<u32, 8>;      // Module 2, mesh shader
+  ```
+
+- The sizes in the generated code can differ although naga's are equal, as with `array<bool, 4>` and `u32` (section 1.7).
+
+Section 9.2 has the comparison. It could be relaxed to "the same size" later, by lowering payloads to `u32` words in a naga pass. Nothing
+here may count on that.
+
+### 1.2 `setMeshOutputs(0, 0)` doesn't compile on D3D12
+
+DXC's validator requires a store to every system-value vertex output, such as `SV_Position`, somewhere in
+the shader (`ValidateUninitializedOutput`). **Confirmed** with DXC 1.9.0.5512, with the same results for `-Od` and `-O3`:
+
+- It fails for constant zero counts, with or without zeroing loops: "Not all elements of output SV_Position were written".
+- It also fails for counts from a buffer if there is no setter call and zero-initialization is off.
+- Only vertex outputs are checked. Primitive outputs need no store.
+
+**Fix**, which compiles in all these cases, also with a workgroup size of 1. The HLSL backend always writes one vertex store that never
+runs, right after `SetMeshOutputCounts`, whatever the flags are:
+
+```hlsl
+if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+```
+
+Don't use a `groupshared` variable for the comparison: it takes 4 bytes, which breaks a shader with full workgroup memory. S02 and S18
+test this.
+
+### 1.3 Code that never finishes before a placement-checked call
+
+```wgsl
+fn ts_main(@builtin(local_invocation_index) i: u32) {
+    loop {}
+    emitMeshTasks(i, 1, 1);     // accepted, although it isn't uniform
+}
+```
+
+**Decided**: this is not an error, and there is no check for it. Loop bounding, which is on for all untrusted shaders, ends every loop
+after 2^64 iterations, so the call is formally reached and DXC accepts the shader. In practice the system stops it long before, like any
+shader that hangs. The uniformity analysis of #11056 skips statements after such a loop, which is fine for the same reason.
+
+W33 and S20 check that the shader compiles. Never run it. Timeouts were researched as well: nothing specific to mesh shaders was
+found. The gaps in how wgpu-hal reports a lost device are handled elsewhere (`.manager/device-loss-gaps.md`).
+
+### 1.5 `num_workgroups` in a mesh shader after a task shader on D3D12
+
+HLSL has no input for it. naga reads a root constant, which `prepare_dispatch` in `wgpu-hal/src/dx12/command.rs` sets to the arguments of the
+draw, so the mesh shader would see the task grid.
+
+**Decided**: naga passes the emitted grid in a hidden payload member, and the limits leave 16 bytes for it. Section 8.2 has the
+layout and code. It was compiled with DXC next to 256/256 outputs with 8 `vec4`: a payload of 15344 bytes passes in both stages, and
+15352 fails in the mesh shader. The member is only added if the mesh shader uses `num_workgroups`. The limits don't depend on that.
+
+Vulkan's `NumWorkgroups` is allowed in mesh shaders. Its text speaks of "the workgroup count parameters passed into the dispatching commands", which
+doesn't clearly cover `OpEmitMeshTasksEXT`. Metal has `threadgroups_per_grid`. G14 must confirm both.
+
+Indirect draws read zeros in the first stage, whether it is a task or a mesh shader. Direct mesh draws are
+wrong too: `update_root_elements` writes only two of the three constants in a render pass, so `num_workgroups.z` is never set. Both fixes are
+handed over (section 9.4).
+
+### 1.6 The payload limit on D3D12 breaks the 47k rule
+
+D3D12 has the same combined limit of 47k (48128 bytes) for payload and outputs as Vulkan's minimum, and DXC checks it. A payload of 16384 bytes
+next to full outputs would meet every rule of the spec and still be rejected.
+
+**Decided**: 48128 - 32768 = 15360, minus the 16 bytes from section 1.5, gives 15344. That is the default on every backend, and the
+only value on D3D12.
+
+### 1.7 `bool` is counted as one byte
+
+**Decided**: 4 bytes for all limits, in compute shaders too. The wgpu manager makes that fix separately
+(`.manager/bool-workgroup-size.md`). Step 10 depends on it: C25 can't pass before. Offsets and strides are affected as well, because a
+`struct { a: bool, b: bool, c: u32 }` has 8 bytes in naga and 12 in WGSL and HLSL. `BOOL_WIDTH` itself doesn't change.
+
+### 1.8 Passes rerun the uniformity analysis
+
+#10355 validates the module again after its passes, with `ValidationFlags::all()`
+(`naga/src/back/passes/mod.rs`, `finish`, and `inline::process`). #11056 adds the flag
+`CONTROL_FLOW_UNIFORMITY`, which is part of `all()`. Textually the branches merge. Afterwards:
+
+- A module that a user accepted with `ShaderRuntimeChecks::uniformity_analysis: false` fails in the backend.
+- Inlining replaces parameters and results by local variables and turns `return` into `break`, so the analysis can
+  give a different answer for the same shader. That would be an internal error for a valid shader.
+- The analysis runs twice.
+
+#11056 already solved this for overrides: `pipeline_constants::revalidate` removes the flag.
+
+**Recommendation**: remove the flag in both places in step 1, and tell the owners of the two PRs, since
+whichever lands second needs the change. This is a wgpu decision, not a spec one.
+
+### 1.9 Copies of the payload in HLSL
+
+Two problems with one solution:
+
+- **Stale values.** The HLSL backend passes the payload to a function as an `in` parameter if the function only reads it
+  (`writer.rs` ~1852 to 1870 and ~2271 to 2280). In a task shader, that copies the `groupshared` variable at the call, so a read after a barrier in
+  the function gets the value from before it. This is a bug on trunk today.
+- **A crash in DXC.** Copying a payload as a whole fails with "cast<X>() argument of incompatible type!" if it contains an array of vectors
+  or matrices, an array of structures with vectors, or a nested structure of two or more members with a vector or matrix. It happens without any
+  function call, for a plain `let p = payload;`, in both stages, at `-Od` and `-O3`, and in shader model 6.9. naga's own `in` parameter for
+  the nested entry point is such a copy. The evidence is in `/Volumes/ExternalSSD/tmp/dxc-payload-crash`.
+
+**Decided**: never copy a payload as a whole, and never pass it as an argument. Inline helpers that receive it, and load and store it piece
+by piece, down to each scalar, vector or matrix. Copying one structure at a time still crashes. Loops over arrays are fine.
+
+This was compiled for a payload with all of these types, inside the hidden structure of section 8.2, in both stages, at `-Od` and `-O3`, with shader
+models 6.5 and 6.9. Passing the local copy to a function by value works too.
+
+### 1.10 Payload uniformity through functions and pointers
+
+The spec decides that payload loads are non-uniform in task shaders and uniform in mesh shaders, and says that the
+analysis of a function depends on its caller. It leaves open how that works for helpers and pointers:
+
+```wgsl
+fn count(p: ptr<task_payload, Payload>) -> u32 { return (*p).n; }
+fn ms_main() { setMeshOutputs(count(&payload), 1); }   // must be accepted
+fn ts_main() { emitMeshTasks(count(&payload), 1, 1); } // must be rejected
+```
+
+#11056 treats every pointer parameter outside the `function` address space as non-uniform
+(`Root::PrivateArgument`), and has no way to say "depends on the stage".
+
+**Recommendation**: treat the payload's contents as a hidden parameter of every function, resolved in the entry
+point. Section 6.3 has the design. An entry point has only one payload, so one hidden parameter is enough, and pointer
+parameters into `task_payload` can use it too.
+
+Also: a payload load is only uniform if all of a mesh shader's invocations see the same data, which is true because
+it is read-only there.
+
+### 1.11 `draw_index` is non-uniform
+
+**Decided**: `draw_index` is uniform in task and mesh shaders. A structure parameter still counts as one value.
+
+`setMeshOutputs(meshlets[draw].vertex_count, ..)` and structures with several inputs are both common in mesh
+shaders, so the error message should suggest separate parameters when the value comes from a structure parameter.
+
+### 1.12 `primitive_index` and unread outputs on D3D12
+
+**Decided**: a mesh shader may write `primitive_index` without the fragment shader reading it, so that one mesh shader works with normal and
+debug fragment shaders. `MissingPrimitiveIndex` goes away. Reading it still requires that the mesh shader writes it
+(`InvalidPrimitiveIndex`).
+
+D3D12's mesh shader specification allows this. With mesh shaders, "Elements must no longer be linked by the packed location", so signatures match
+by semantic name and index. Outputs that the pixel shader doesn't read are allowed, and `SV_PrimitiveID` is only needed if it is
+read. So the HLSL backend doesn't strip outputs, unlike for vertex shaders.
+
+That is from the specification, not from a run. B14 checks it on WARP, Vulkan and Metal, with a fragment shader that reads only location 1. If D3D12
+rejects it, the fallback is to leave unread outputs out in HLSL. `write_ep_output_struct` has the code for vertex shaders, and `load_shader` already
+gets the fragment stage (`wgpu-hal/src/dx12/device.rs` ~2249).
+
+### 1.13 Subgroup operations
+
+The spec says that mesh and task shaders may use everything that compute shaders may.
+
+- Vulkan: wgpu-hal enables `SUBGROUP` if `supportedStages` has compute and fragment
+  (`vulkan/adapter.rs` ~1043). It doesn't check the task and mesh bits, so a shader can use an operation that the
+  driver doesn't support there.
+- Metal: the Metal Shading Language specification describes the SIMD-group functions as for kernel and fragment functions. It lists
+  the SIMD-group inputs for object and mesh functions, so they probably work, but this isn't documented.
+
+**Decided**: on a Vulkan device with `SUBGROUP`, mesh shaders are only offered if `supportedStages` has the task and mesh bits. Only 82 of 15029 gpuinfo
+reports with `VK_EXT_mesh_shader` lack them (0.5%), so there is no separate feature. This is part of the work that was handed over. Step 9 checks that
+the branch has it, and adds it otherwise. On Metal, test it on the GPU in step 8.
+
+**Chosen for now**: quad operations are an error in task and mesh shaders, on all backends, because `quadOperationsInAllStages` is false on several drivers and the
+Vulkan specification is unclear. naga accepts them there today. In `valid/function.rs` (~1742), `QuadBroadcast` and `QuadSwap` limit the stages to fragment and compute, like
+other operations that a stage doesn't have. A helper that uses one can then not be called from these stages either.
+
+### 1.14 Indirect draws are unsafe until #9124
+
+wgpu-core skips the validation for `DrawMeshTasks` (`command/render.rs` ~3253).
+
+**Decided**: they are validated on the GPU. The wgpu manager does this on trunk, and the prototype's base includes it (section 9.4). In a multi-draw,
+only the grid over the limit becomes empty (Q15).
+
+### 1.15 Multiview
+
+**Chosen for now**: multiview is part of the prototype, with the rules in spec 3.6 and 5.2. `EXPERIMENTAL_MESH_SHADER_MULTIVIEW` and
+`max_mesh_multiview_view_count` stay. Only `max_mesh_output_layers` is removed.
+
+It comes in two stages. After the first, multiview works, but nothing checks how a shader uses `view_index`. The second adds the check
+(section 6.5). The gap in between is only acceptable because mesh shaders need the unsafe experimental opt-in. No tool catches a violation:
+DXC, glslang and `spirv-val` accept all of them.
+
+### 1.16 Metal behavior that isn't documented
+
+- The order of primitives. An M3 kept it at every level in all tests, also in very large draws that were split into partial renders. Apple only documents
+  it between draws and between the triangles of a draw. The spec promises it, marked as "tested on an M3, waiting for Apple".
+- How often a workgroup runs. On the M3 it was once without multiview, and once per view for mesh workgroups with it.
+- `set_primitive_count`: whether one thread may call it, and whether it may come before `set_vertex` and `set_index`.
+  Today naga calls it last, from the first invocation. With zero-initialization on, a barrier follows it, so the
+  order is fixed. With it off, another invocation can write an output first.
+- Two invocations that write the same element, which the spec allows with a "mix of the written values".
+- The mesh grid limit in a pipeline without a task shader, and any limit per dimension.
+- `maxMeshOutputLocations` (already **Research** in spec 5.3).
+- `set_index` takes a `uchar`. 256 vertices fit exactly (0 to 255). With `mesh_shader_output_checks` off, a larger
+  index is silently cut off, which is allowed there.
+
+**Recommendation**: no change to the spec. Test each on an M3 in step 8, and report 8 output locations on Metal
+until it is known. If the order of `set_primitive_count` turns out to matter, call it at the end of the entry
+point instead; the counts are immutable values, so this only needs `return` statements to go through one exit.
+
+### 1.17 `cull_distance` and `point_size` in `V`
+
+`V` "meets the requirements for a structure returned by a vertex shader". naga's IR also allows
+`BuiltIn::CullDistance` and `BuiltIn::PointSize` there (`valid/interface.rs` ~309 and ~322). WGSL has no name for them,
+but SPIR-V input and code that builds IR do. The location rule only mentions `clip_distances`.
+
+**Recommendation**: count `cull_distance` like `clip_distances`, one location per element. Reject `PointSize` in `V`:
+naga adds its own for points, and a second one is invalid.
+
+### 1.18 Pipelines that mix passthrough and WGSL stages
+
+Out of scope. Such pipelines will probably not be allowed any more, so nothing here handles them.
+
+### 1.19 Resolved override values
+
+`max_vertices` can come from an override, so its value is only known at pipeline creation. Today
+`process_mesh_shader_overrides` (`back/pipeline_constants.rs` ~336):
+
+- leaves `max_vertices_override` set, with a handle into the old arena,
+- accepts 0 and reports any other problem as `NegativeMeshOutputMax`.
+
+**Recommendation**: set the override fields to `None`, and add an error for 0. The spec says when the errors appear: a constant is a shader-creation error if it is 0 or negative, and everything else is a pipeline-creation error.
+
+### 1.20 16-bit outputs on Vulkan
+
+`V` and `P` allow every type for user-defined IO, including `f16`. Without `storageInputOutput16`, naga converts
+such inputs and outputs to `f32` (`back/spv/f16_polyfill.rs`). The current mesh shader code creates its output variables without
+the conversion (`write_mesh_return_global_variable`), so it writes invalid SPIR-V on such devices.
+
+**Recommendation**: use the conversion for mesh outputs too. The spec needs no change.
+
+### 1.21 The payload isn't zeroed if the safe flag is off
+
+Spec 3.1 says that the payload starts zeroed. `zero_initialize_workgroup_memory`, which safe code can turn off, covers
+it. This is less serious than for mesh outputs: it only gives a shader garbage values, and all indices computed from
+them are still checked. Workgroup variables work the same way.
+
+**Recommendation**: keep it, and mention the payload in the documentation of the flag next to the new sentence about
+mesh outputs.
+
+### 1.22 Small WGSL questions
+
+| Question                                                                 | Recommendation                                                                                          |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `{ emitMeshTasks(1, 1, 1); }` as the last statement                      | Error, since a nested block isn't the top level                                                         |
+| `emitMeshTasks(..)` followed by `const_assert` or `;`                    | Accepted, since neither is a statement at run time                                                      |
+| `let x = emitMeshTasks(..)`                                              | Error, the functions return nothing                                                                     |
+| `setVertex(0, value)` where `value` is a different structure, same shape | Error. WGSL compares structures by declaration                                                          |
+| `setPrimitiveIndices(0, vec3(0, 1, 2))`                                  | Accepted: abstract integers convert to `u32`                                                            |
+| `setPrimitiveIndices(0, vec3<i32>(..))`                                  | Error, like an `i32` index                                                                              |
+| `setPrimitiveIndices(0, vec3(0, 1, 2))` in a helper used for lines       | The type `vec3` fixes the topology to triangles, so calling it from a line shader is an error           |
+| `setPrimitiveIndices(0, 0)`                                              | `u32`, so points                                                                                        |
+| A user function called `setVertex`                                       | Hides the built-in function, as usual in WGSL                                                           |
+| `@payload` on a mesh shader that never reads it                          | Accepted, and still has to match the task shader                                                        |
+| An unused `V`, `P` or payload type with invalid attributes               | Only checked where an entry point uses it as `V` or `P`                                                 |
+| Two `task_payload` variables in one module                               | Accepted. The rule is per entry point                                                                   |
+| `workgroupUniformLoad(&payload.n)`                                       | Error, it needs the `workgroup` address space. A task count needs its own workgroup variable            |
+| Atomics in the payload                                                   | Error, atomics aren't constructible. naga accepts them today                                            |
+| A constant index or count that is out of range                           | Accepted. The rules for run time apply (**decided**)                                                    |
+| `P` without members                                                      | Error, WGSL has no empty structures                                                                     |
+| `@interpolate(per_primitive)` in `V`, or on a vertex output              | Error                                                                                                   |
+| `max_inter_stage_shader_variables`                                       | Every location in `V` and `P` must be below it, as for vertex outputs. wgpu-core doesn't check it today |
+
+### 1.23 Constant primitive indices don't compile in HLSL
+
+Constant out-of-range arguments are accepted, but DXC rejects them for the indices array, even in code that never runs:
+
+```hlsl
+if (300u < np) { triangleIndices[300u] = ...; }   // error: array index 300 is out of bounds
+```
+
+A `const uint` fails too. The arrays for vertices and primitives accept it. **Fix**: the backend writes the index through a plain local variable, which
+compiles. S22 tests it.
+
+### 1.24 Barriers and the payload in SPIR-V
+
+naga emits `AcquireRelease | WorkgroupMemory` for a `workgroupBarrier` (`back/spv/writer.rs` ~3123). Does that order writes to the payload in a
+task shader?
+
+- `SPV_EXT_mesh_shader` changes the definition of `WorkgroupMemory` to "Apply the memory-ordering constraints to Workgroup or TaskPayloadWorkgroupEXT
+  Storage Class memory". So by the SPIR-V extension, it does.
+- The memory model in Vulkan's specification still limits it to the `Workgroup` storage class, and never mentions the payload. That
+  looks like a gap in the wording.
+- Mesa follows neither: `vtn_mem_semantics_to_nir_var_modes` (`spirv_to_nir.c`) orders the payload only for `OutputMemory`, in task shaders. Whether
+  that has an effect in practice is **unverified**. `OutputMemory` isn't a quick fix, because spirv-val rejects it without
+  `VulkanMemoryModelKHR`.
+
+Keep the barrier as it is, as for the outputs (spec 6.4). O34 tests it on the GPU.
+
+### 1.25 The test plan's list
+
+| Entry | Result                                                                                                                                                    |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1    | Decided: a hidden payload member, see 1.5                                                                                                                 |
+| Q2    | Decided: the same type, see 1.1                                                                                                                           |
+| Q3    | Decided: 4 bytes, see 1.7                                                                                                                                 |
+| Q4    | Decided: the vertex and clipper counters are errors, fragment and compute counters stay. Section 9.3                                                      |
+| Q5    | Agree on both. Section 9.3 uses the device's limits, and section 6.3 covers the flag                                                                      |
+| Q6    | Decided, see 1.11                                                                                                                                         |
+| Q7    | Agree: accept 7 `clip_distances` by default, and use the rules for vertex outputs. Section 9.2 does. `cull_distance` must count as well, see 1.17         |
+| Q8    | Agree, checked by trying all combinations again: 16 for (256, 65536) and 31 for (128, 131072). Prefer the formula over a longer table. Section 9.1 has it |
+| Q9    | Agree. It needs no code                                                                                                                                   |
+| Q10   | Decided: the order is promised, except between mesh workgroups of one task workgroup. Metal is tested on an M3, waiting for Apple                         |
+| Q11   | Decided: once, and with multiview at least once and at most once per view. D3D12 doesn't firmly promise it                                                |
+| Q12   | Decided: no error, see 1.12                                                                                                                               |
+| Q13   | Decided: no error for setter arguments and counts. `@vertices(0, V)` and negative constants stay errors. HLSL needs 1.23                                  |
+| Q14   | Agree, also with the error for a function that nothing calls. Section 6.2 does this. Spec 3.3 has the rule now                                            |
+| Q15   | Decided and handed over, see 9.4                                                                                                                          |
+| Q16   | Chosen for now: multiview is supported, see 1.15                                                                                                          |
+| Q17   | Agree. Section 9.2 compares the payload limit without rounding                                                                                            |
+| Q18   | Agree, see 1.22                                                                                                                                           |
+| Q19   | Agree: 2 bytes is the smallest payload                                                                                                                    |
+
+## 2. Base and branch
+
+### 2.1 Merging the base pull requests
+
+**Decided**: all prototype work lands on `mesh-shader-rework-master`, these pull requests included. There is no separate base branch. Short-lived local
+branches are fine for parallel work. The branch is never rewritten.
+
+The prototype needs these open pull requests, at exactly these commits. The first four are based on the trunk commit that the branch is
+based on (a0c9d51b7), the last two on older ones. The work that was handed over (section 9.4) comes on top. It has no branches yet.
+
+| Branch                     | PR                    | Commit    | Commits | Why                                                                                                                      |
+| -------------------------- | --------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `naga-inline`              | #10355 (+ #10409)     | 909785609 | 16      | Pass runner, `Emitting`, inliner, compaction that sorts expressions                                                      |
+| `wgsl-uniformity-analysis` | #11056                | 010c708ea | 1       | Uniform arguments                                                                                                        |
+| `fix-10736`                | #10800                | 45dfd7af7 | 6       | Workgroup memory in MSL as one structure declared in the entry point                                                     |
+| `multiview-fixes`          | #10804                | e5a8b7fcf | 13      | Views on Metal, `view_index` for masks with gaps, checks at pipeline creation. **Chosen for now**                        |
+| Another contributor's      | #11379                | 8053baedd | 2       | Validation of draws with a count buffer. Based on trunk from 2026-12-10 (866211c60)                                      |
+| The same contributor's     | #9679                 | 42e9bb5cd | 4       | Count draws on Metal, mesh draws included, and a check of the count's offset. Based on trunk from 2026-12-09 (e75495c3d) |
+| Not known yet              | From the wgpu manager |           |         | The rows of the table in section 9.4                                                                                     |
+
+1. Fetch what is missing. 8053baedd and 42e9bb5cd weren't in the local repository when this was written: `git fetch upstream pull/11379/head` and
+   `git fetch upstream pull/9679/head`. If a pull request has moved on, fetch the commit itself.
+2. Merge the commits into `mesh-shader-rework-master` in this order: `naga-inline`, `wgsl-uniformity-analysis`, `fix-10736`, `multiview-fixes`,
+   #11379, #9679. One merge commit for each of the first four. Every pushed commit must have the user's signature, which the commits of the last two, by another
+   contributor, can't have. Add each with `git merge --squash` as one signed commit that names the pull request, the commit and the author.
+3. Resolve the three small textual conflicts. For `multi_draw_indirect_dawn.rs`, which #11379 and #9679 both add, take the version from #11379 with
+   #9679's condition in `assert_icb_used`. In the others, keep both sides.
+4. Fix the conflict in meaning from section 1.8 in a separate commit. How #9679 draws the validated copies of #11379 on Metal was not checked.
+5. Run the naga tests. Snapshots that both sides changed may differ from both, so regenerate them, and check
+   that every change is explained by one of the merged pull requests.
+
+### 2.2 Following changes
+
+**Decided**: the pull requests stay at these commits as long as they do what the prototype needs, even if they are changed or land. Newer versions only matter when
+somebody tries to land the prototype. The exception is a single fix that the prototype needs: cherry-pick it, and name its source in the message.
+
+The wgpu manager's branches are merged once, when they are ready. The prototype can start before: only steps 7, 9, 11 and 12 use them. Steps 7 and 9 can
+start without them and adapt later.
+
+### 2.3 The zero-initialization pass (#11046)
+
+Not needed, and best left out. Its branch (`naga-zero-init`, a53e6d5b0, 23 commits on trunk including the #10409 part)
+moves the zeroing of workgroup memory from each backend into a pass. Mesh outputs aren't workgroup memory, so the pass
+can't zero them, and leaving it out keeps the prototype smaller.
+
+Two parts of its `workgroup_zero_init.rs` are worth copying, with a note in the code:
+
+- `local_invocation_index()` (~523): finds the built-in among the entry point's arguments or structure members, or adds
+  an argument.
+- The pattern of `write_distributed()` (~354): a loop over the invocations.
+
+When both have landed, they should share these helpers. In the order of passes, workgroup zero-initialization
+goes to the start of the entry point, and mesh output zero-initialization directly after `SetMeshOutputs`. They don't
+depend on each other.
+
+## 3. What exists today
+
+What happens to each part: **remove**, **rewrite** (same purpose, new code), **change** (small edit) or **keep**.
+
+### 3.1 naga: IR and shared code
+
+| Place                                            | What                                                             | Action  |
+| ------------------------------------------------ | ---------------------------------------------------------------- | ------- |
+| `src/ir/mod.rs` ~368                             | `AddressSpace::TaskPayload`                                      | keep    |
+| `src/ir/mod.rs` ~449 to 465                      | Mesh built-ins, of which only `CullPrimitive` stays              | remove  |
+| `src/ir/mod.rs` ~630                             | `Interpolation`: add `PerPrimitive`                              | change  |
+| `src/ir/mod.rs` ~1130 to 1170                    | `Binding::Location::per_primitive`                               | remove  |
+| `src/ir/mod.rs` ~2120                            | `Statement`: five new variants                                   | change  |
+| `src/ir/mod.rs` ~2636 to 2665, ~2847 to 2880     | `EntryPoint`, `MeshOutputTopology`, `MeshStageInfo`              | change  |
+| `src/proc/mod.rs` ~747 to 917                    | `analyze_mesh_shader_info`                                       | remove  |
+| `src/proc/mod.rs` ~920 to 980                    | `uses_mesh_shaders`                                              | rewrite |
+| `src/proc/mod.rs` ~1109                          | Topology to index built-in                                       | remove  |
+| `src/proc/terminator.rs`, `src/back/mod.rs` ~357 | `ensure_block_returns`, `is_terminator`                          | change  |
+| `src/front/interpolator.rs` ~40                  | `apply_default_interpolation`: leave `PerPrimitive` alone        | change  |
+| `src/valid/interface.rs` ~49, ~118 to 189        | Errors for the output variable and small payloads                | rewrite |
+| `src/valid/interface.rs` ~302 to 680             | Table of built-ins. `ViewIndex` (~347) no longer in task shaders | change  |
+| `src/valid/interface.rs` ~690 to 830             | Locations and interpolation                                      | change  |
+| `src/valid/interface.rs` ~1108, ~1159            | Payload variables: require constructible                         | change  |
+| `src/valid/interface.rs` ~1214                   | `validate_mesh_output_type`                                      | rewrite |
+| `src/valid/interface.rs` ~1335 to 1375           | Payload of an entry point                                        | keep    |
+| `src/valid/interface.rs` ~1536                   | `TaskPayloadTooSmall`                                            | remove  |
+| `src/valid/interface.rs` ~1616 to 1672           | Checks of `mesh_info`                                            | rewrite |
+| `src/valid/function.rs` ~235 to 242              | Unused errors from an older design                               | remove  |
+| `src/valid/analyzer.rs` ~693                     | Payload loads are uniform                                        | change  |
+| `src/valid/handles.rs` ~240 to 251               | Handles in `MeshStageInfo`                                       | change  |
+| `src/valid/mod.rs` ~201, ~299, ~393              | Capabilities and stages                                          | keep    |
+| `src/compact/mod.rs` ~135 to 168, ~386           | Keeps output types and `u32` alive                               | change  |
+| `src/back/pipeline_constants.rs` ~48, ~282, ~336 | Overrides (section 1.19)                                         | change  |
+| `src/common/wgsl/to_wgsl.rs` ~188                | Names of built-ins                                               | change  |
+
+### 3.2 naga: frontends and backends
+
+| Place                                                                        | What                                                                                                                           | Action  |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `front/wgsl/parse/mod.rs` ~232                                               | `@per_primitive`                                                                                                               | remove  |
+| `front/wgsl/parse/mod.rs` ~1840 to 2190                                      | `@task`, `@mesh`, `@payload`                                                                                                   | rewrite |
+| `front/wgsl/parse/ast.rs` ~216                                               | `EntryPoint`                                                                                                                   | change  |
+| `front/wgsl/parse/conv.rs` ~123 to 169                                       | Names of built-ins                                                                                                             | change  |
+| `front/wgsl/lower/mod.rs` ~1698 to 1742                                      | Lowering of `mesh_info` and the payload                                                                                        | rewrite |
+| `front/spv/mod.rs` ~1618, ~1937, `front/glsl`                                | Decoration to interpolation; no mesh stage                                                                                     | change  |
+| `back/spv/mesh_shader.rs`                                                    | Output variables: keep the layout. Wrappers: remove                                                                            | rewrite |
+| `back/spv/writer.rs` ~1753 to 1787, ~2067, ~2186 to 2220, ~3455 to 3530      | Entry point setup, wrapper call, execution modes, decorations                                                                  | change  |
+| `back/spv/writer.rs` ~3198                                                   | Zeroing the payload in task shaders                                                                                            | keep    |
+| `back/hlsl/mesh_shader.rs`                                                   | Wrappers and copy loops                                                                                                        | rewrite |
+| `back/hlsl/writer.rs` ~567, ~624 to 735, ~998 to 1025, ~1231                 | Attributes, modifiers, interface structures, payload                                                                           | change  |
+| `back/hlsl/writer.rs` ~1765 to 1945, ~2038                                   | The nested entry point                                                                                                         | remove  |
+| `back/hlsl/writer.rs` ~1852 to 1870, ~2271                                   | Payload passed to functions (section 1.9)                                                                                      | remove  |
+| `back/hlsl/conv.rs` ~201, ~228                                               | Names of built-ins, interpolation (section 4.3)                                                                                | change  |
+| `back/msl/mod.rs` ~523 to 575, ~768                                          | Interpolation of locations. `from_binding` ends in `_ => unreachable!()` (section 4.3)                                         | change  |
+| `back/glsl/conv.rs` ~183                                                     | Interpolation: an error for `PerPrimitive`                                                                                     | change  |
+| `back/msl/mesh_shader.rs`                                                    | `write_mesh_output_types`: keep the idea. Wrapper: remove                                                                      | rewrite |
+| `back/msl/writer.rs` ~733 to 768, ~7871 to 8318, ~8741, ~8882                | `object_data`, entry point arguments, wrapper call                                                                             | change  |
+| `back/{spv,hlsl,msl}/mod.rs`                                                 | `task_dispatch_limits` stays. Rename the clamp option and add those of section 7.1. HLSL: `mesh_grid_in_payload` (section 8.2) | change  |
+| `back/wgsl/writer.rs` ~36, ~220 to 325, ~465, ~623 to 664, ~2332 to 2433     | Attributes and built-ins                                                                                                       | rewrite |
+| `back/glsl`                                                                  | Rejects mesh shaders                                                                                                           | keep    |
+| `back/dot/mod.rs` ~94                                                        | Statement names                                                                                                                | change  |
+| `naga-types/src/lib.rs` ~22                                                  | `TaskDispatchLimits`                                                                                                           | keep    |
+| `naga-test/src/lib.rs` ~84, ~188, ~262, `tests/naga/snapshots.rs` ~409, ~479 | `mesh_output_validation`                                                                                                       | change  |
+| `naga-cli/src/bin/naga.rs` ~160, ~576                                        | Options for the checks                                                                                                         | change  |
+
+### 3.3 wgpu crates
+
+| Place                                                                    | What                                                                         | Action  |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------- | ------- |
+| `wgpu-types/src/limits.rs` ~77, ~302 to 337, ~866, ~1049                 | Limits, the recommended values, zeroing for native-only limits               | change  |
+| `wgpu-types/src/shader.rs` ~47                                           | `ShaderRuntimeChecks`                                                        | change  |
+| `wgpu-types/src/features.rs` ~1003 to 1120, ~1639                        | Features and their outdated documentation                                    | change  |
+| `wgpu-types/src/adapter.rs` ~179                                         | `AdapterInfo`: preferences                                                   | change  |
+| `wgpu-naga-bridge/src/lib.rs` ~151                                       | Features to capabilities                                                     | keep    |
+| `wgpu-core/src/validation.rs` ~128, ~207, ~292, ~576, ~697 to 766        | Interface types and errors                                                   | change  |
+| `wgpu-core/src/validation.rs` ~1535 to 1610                              | Collects mesh information and workgroup memory                               | rewrite |
+| `wgpu-core/src/validation.rs` ~1845 to 1880                              | Workgroup size and memory                                                    | change  |
+| `wgpu-core/src/validation.rs` ~2143 to 2262                              | Mesh checks                                                                  | rewrite |
+| `wgpu-core/src/validation.rs` ~382 to 460                                | `RayTracingPayloadType`, reused for task payloads (section 9.2)              | change  |
+| `wgpu-core/src/validation/shader_io_deductions.rs` ~92 to 103            | Matches built-ins that are removed                                           | change  |
+| `wgpu-core/src/device/stage_compiler.rs` ~134 to 240                     | Order of the steps                                                           | keep    |
+| `wgpu-core/src/device/resource.rs` ~5179 to 5210                         | Pipeline creation                                                            | change  |
+| `wgpu-core/src/command/render.rs` ~701, ~3151 to 3289, `bundle.rs` ~1240 | Draw calls and grid limits                                                   | change  |
+| `wgpu-core/src/command/draw.rs` ~60, ~176                                | Errors and grid limits. Remove `validate_mesh_draw_multiview`                | change  |
+| `wgpu-core/src/indirect_validation/`                                     | Indirect draws. Handed over (section 9.4)                                    | keep    |
+| `wgpu-hal/src/vulkan/adapter.rs` ~675, ~1043, ~1195, ~1665, ~1974        | Features and limits                                                          | change  |
+| `wgpu-hal/src/dx12/adapter.rs` ~789 to 838, ~962 to 1090                 | Features and limits                                                          | change  |
+| `wgpu-hal/src/metal/adapter.rs` ~1053, ~1476 to 1497, ~1685, ~1872       | Features and limits                                                          | change  |
+| `wgpu-hal/src/{vulkan,dx12,metal}/device.rs`                             | Pipeline creation, naga options. Vulkan reads the flag twice (~1408 to 1450) | change  |
+| `wgpu-hal/src/{vulkan,dx12}/command.rs`                                  | Root constants and indirect draws. Handed over (section 9.4)                 | keep    |
+| `wgpu-hal/src/gles/adapter.rs` ~927                                      | Lists the removed limits                                                     | change  |
+| `wgpu/src/documentation/extensions/mesh_shading.rs`                      | User documentation                                                           | rewrite |
+| `wgpu/src/api`                                                           | API. Only documentation changes                                              | change  |
+| `wgpu/src/backend/webgpu.rs` ~836 to 852                                 | Lists every removed limit                                                    | change  |
+| `wgpu-info/src/human.rs`                                                 | Prints limits                                                                | change  |
+| `examples/features/src/mesh_shader/`                                     | Example                                                                      | rewrite |
+
+`wgpu-core-remote`, `wgpu-core-remote-types` and `deno_webgpu` have no code for mesh shaders. They pass on `wgt::Limits`
+as a whole. These files have such code but probably need no change: `player/src/lib.rs`, `wgpu-core/src/device/trace/record.rs`,
+`wgpu-hal/src/metal/icb.rs`, `naga/src/valid/type.rs` and `naga/src/proc/namer.rs`.
+
+### 3.4 Tests
+
+- naga input: `naga/tests/in/wgsl/mesh-shader*.wgsl` (six files) and `primitive-index-mesh-shader.wgsl`, with output
+  for each backend. All get rewritten to the new syntax.
+- naga: `naga/tests/naga/{wgsl_errors,validation}.rs`.
+- GPU: `tests/tests/wgpu-gpu/mesh_shader/`, `draw_index.rs`, `primitive_index.rs`, `bind_groups.rs`.
+- API: `tests/tests/wgpu-validation/api/{mesh_shader,experimental}.rs`.
+- #10355 adds `mesh_shader/task_payload_pointer.wgsl`, and #10800 adds tests of its own.
+
+## 4. IR
+
+### 4.1 Definitions
+
+```rust
+pub enum Interpolation {
+    Perspective,
+    Linear,
+    Flat,
+    PerVertex,
+    /// The value belongs to a primitive and is not interpolated.
+    /// Only for members of a mesh shader's primitive type, and fragment inputs.
+    /// Can't be combined with a [`Sampling`].
+    PerPrimitive,
+}
+
+pub enum Statement {
+    // ...
+    /// Dispatch a grid of mesh shader workgroups, and end the task shader.
+    ///
+    /// A terminator. Must be the last statement of a task entry point's body.
+    EmitMeshTasks {
+        /// Three uniform `u32` values.
+        group_count: [Handle<Expression>; 3],
+    },
+    /// Set how many vertices and primitives the workgroup outputs.
+    SetMeshOutputs {
+        /// A uniform `u32`.
+        vertex_count: Handle<Expression>,
+        /// A uniform `u32`.
+        primitive_count: Handle<Expression>,
+    },
+    /// Write an output vertex.
+    SetMeshVertex {
+        /// A `u32`.
+        index: Handle<Expression>,
+        /// A value of [`MeshStageInfo::vertex_output_type`].
+        value: Handle<Expression>,
+    },
+    /// Write the attributes of an output primitive.
+    SetMeshPrimitive {
+        index: Handle<Expression>,
+        /// A value of [`MeshStageInfo::primitive_output_type`].
+        value: Handle<Expression>,
+    },
+    /// Write the vertex indices of an output primitive.
+    SetMeshPrimitiveIndices {
+        index: Handle<Expression>,
+        /// `vec3<u32>`, `vec2<u32>` or `u32`, depending on the topology.
+        value: Handle<Expression>,
+    },
+}
+
+pub struct MeshStageInfo {
+    pub topology: MeshOutputTopology,
+    /// 0 while `max_vertices_override` is set.
+    pub max_vertices: u32,
+    /// A global expression, or `None` once overrides are resolved.
+    pub max_vertices_override: Option<Handle<Expression>>,
+    pub max_primitives: u32,
+    pub max_primitives_override: Option<Handle<Expression>>,
+    pub vertex_output_type: Handle<Type>,
+    pub primitive_output_type: Option<Handle<Type>>,
+}
+```
+
+`Binding::Location` loses `per_primitive`. Of the mesh built-ins only `CullPrimitive` stays, and `PrimitiveIndex` is used for
+both the output and the fragment input. A `ShaderStage::Task` entry point has no result type any more.
+
+### 4.2 Invariants
+
+The validator checks all of these, so backends can rely on them. Backends must return an error, not panic, for a setter
+outside an entry point.
+
+1. `EmitMeshTasks` occurs exactly once in every task entry point, as the last statement of its body, and nowhere else.
+2. `SetMeshOutputs` occurs exactly once in every mesh entry point, directly in its body, and nowhere else.
+3. No setter and no call to a function that uses one comes before `SetMeshOutputs`.
+4. The entry point has no `Return` before the call in 1 or 2. For task shaders, that means none at all.
+5. All operands are expressions of the types above, evaluated before the statement.
+6. All setters that an entry point reaches match its `V`, `P` and topology.
+7. After overrides are resolved, both maximums are greater than 0 and both override fields are `None`.
+
+After the shared pass (section 7), two more hold for a written module:
+
+8. Setters only occur in entry points.
+9. With `mesh_shader_output_checks`, every operand is in range.
+
+### 4.3 Every match over statements
+
+| Place                                                        | What it must do                                                                     |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| `valid/handles.rs` ~897 to 961                               | Check all operand handles                                                           |
+| `valid/function.rs` ~1120                                    | Section 6.1 and 6.2                                                                 |
+| `valid/analyzer.rs` ~975                                     | `add_ref` for every operand. `EmitMeshTasks` exits like `Return`. Record setter use |
+| `valid/uniformity/{tags,walk}.rs` (#11056)                   | Section 6.3. `EmitMeshTasks` has no `NEXT` behavior                                 |
+| `compact/statements.rs` ~185 and ~481                        | Trace and adjust all operands                                                       |
+| `compact/reorder.rs` ~203 (#10355)                           | Same                                                                                |
+| `inline/adjust.rs` (#10355)                                  | Adjust all operands. `EmitMeshTasks` can't occur in a callee                        |
+| `inline/mod.rs` (#10355)                                     | Walks blocks with `_` arms, so nothing has to change                                |
+| `proc/terminator.rs`                                         | `EmitMeshTasks` ends a block: don't add a `Return`                                  |
+| `back/mod.rs` ~357, `is_terminator`                          | `EmitMeshTasks` is one                                                              |
+| `back/pipeline_constants.rs` ~973                            | Adjust all operands                                                                 |
+| `back/msl/hoist.rs` ~163                                     | No nested blocks                                                                    |
+| `back/dot/mod.rs` ~94                                        | Names and edges                                                                     |
+| `back/spv/block.rs` ~3940 to 4391, `hlsl` ~2537, `msl` ~4473 | Section 8                                                                           |
+| `back/wgsl/writer.rs` ~847                                   | Write the built-in function                                                         |
+| `back/glsl/writer.rs` ~2057                                  | Return an error                                                                     |
+| `front/spv/mod.rs` ~1618                                     | Never produced: list with the others that have no blocks                            |
+
+The compiler finds these, because the matches are exhaustive. Matches with a `_` arm need a search:
+`grep -rn "Statement::" naga/src` and check every `_ =>` nearby.
+
+**The same for `Interpolation::PerPrimitive`.** Today `per_primitive` is a flag next to an interpolation, so the places below have to be found by hand or
+look at the flag. `grep -rn "Interpolation::\|I::\|per_primitive" naga/src wgpu-core/src` lists them.
+
+| Place                                  | Found by the compiler                 | What it must do                                                                                                               |
+| -------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `back/msl/mod.rs` ~768, `from_binding` | No: `_ => unreachable!()` would panic | Return `Flat` for `PerPrimitive`. List the remaining combinations instead of `_`                                              |
+| `valid/interface.rs` ~790 to 832       | No: `!=` and booleans                 | Per-primitive inputs need no other interpolation, and integers no `flat`                                                      |
+| `valid/interface.rs` ~767 to 782       | No, but correct                       | `(_, Some(sampling))` rejects a sampling next to it                                                                           |
+| `back/hlsl/conv.rs` ~228               | Yes                                   | `nointerpolation`                                                                                                             |
+| `back/hlsl/writer.rs` ~684 to 732      | Through the removed field             | Remove `: primitive` (section 8.2)                                                                                            |
+| `back/glsl/conv.rs` ~183               | Yes                                   | Return an error. The arm next to it is `unreachable!()`, so don't copy that                                                   |
+| `back/spv/writer.rs` ~3479, ~3517      | Yes                                   | `PerPrimitiveEXT`, and `Flat` for integers (section 8.1). Only fragment inputs get it here                                    |
+| `back/wgsl/writer.rs` ~640             | No, but correct                       | Writes any interpolation other than `perspective`                                                                             |
+| `wgpu-core/src/validation.rs` ~1909    | No: compares interpolations first     | Check for `PerPrimitive` on one side only before that, or the error is `InterpolationMismatch` instead of `WrongPerPrimitive` |
+
+`compact/mod.rs` must keep `vertex_output_type`, `primitive_output_type` and the override expressions of every entry point it
+keeps, even if no setter uses them. It must also keep `u32`, `vec2<u32>` and `vec3<u32>`, but no longer has to add
+them: the pass inserts what it needs.
+
+## 5. WGSL frontend
+
+### 5.1 Parsing
+
+In `front/wgsl/parse/mod.rs` ~1840 to 2190:
+
+| Attribute               | Parsing                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `@task`                 | As today                                                                                           |
+| `@mesh(topology)`       | An identifier: `triangles`, `lines` or `points`. It is a context-dependent name, not a variable    |
+| `@vertices(max, V)`     | An expression like in `@workgroup_size`, a comma, and a type like the type of a parameter          |
+| `@primitives(max[, P])` | The same, with an optional second part. A trailing comma is allowed, as elsewhere in WGSL          |
+| `@payload(name)`        | An identifier, added to the dependencies of the declaration, so that the variable is lowered first |
+
+`ast::EntryPoint` gets `mesh: Option<MeshAttributes>`, with the topology, both expressions, both types and their spans.
+
+`@interpolate(per_primitive)` is parsed in `conv::map_interpolation`, which already gets the list of enabled extensions
+for `per_vertex`. `BindingParser::finish` (~243) rejects a sampling next to it.
+
+Without `enable wgpu_mesh_shader;`, each of these gives the usual error that names the extension to enable. The built-in
+functions do too, so a missing `enable` isn't reported as an unknown identifier.
+
+### 5.2 Lowering
+
+In `front/wgsl/lower/mod.rs`, function lowering (~1563 to 1790):
+
+1. Evaluate both maximums like a workgroup size: `const_u32` for a constant, else `workgroup_size_override` for an
+   override-expression.
+2. Resolve `V` and `P` to types.
+3. Fill in `MeshStageInfo`.
+4. After the body, `ensure_block_returns` runs as today. It must not add a `Return` after `EmitMeshTasks`.
+
+The built-in functions become statements, next to other functions without a result (`textureStore`, ~3932):
+
+| Function              | Conversion of arguments                                                                                                |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `emitMeshTasks`       | Three `u32`                                                                                                            |
+| `setMeshOutputs`      | Two `u32`                                                                                                              |
+| `setVertex`           | Index to `u32`. The value is concretized, and its type isn't checked here                                              |
+| `setPrimitive`        | Same                                                                                                                   |
+| `setPrimitiveIndices` | Index to `u32`. An abstract value converts to `u32`, `vec2<u32>` or `vec3<u32>`, depending on its number of components |
+
+The frontend doesn't know the entry point when it lowers a helper, so it can't check that a value matches `V`. That is the
+validator's task.
+
+### 5.3 Errors
+
+Frontend errors (`front/wgsl/error.rs`), each with the span in parentheses:
+
+| Case                                                      | Message                                                                                             |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `@mesh(quads)`                                            | unknown mesh topology `quads`; expected `triangles`, `lines` or `points` (the identifier)           |
+| `@mesh` without `@vertices` or `@primitives`              | mesh shader entry points need a `@vertices` attribute (the function's name)                         |
+| `@vertices`, `@primitives` or `@payload` on another stage | the `@vertices` attribute is only allowed on mesh shader entry points (the attribute)               |
+| `@task` without `@payload`                                | task shader entry points need a `@payload` attribute (the function's name)                          |
+| `@payload(x)`, where `x` isn't a payload variable         | `x` is not a variable in the `task_payload` address space (the identifier)                          |
+| `@vertices(0, V)` or a negative constant                  | the maximum number of vertices must be greater than 0 (the expression)                              |
+| `setVertex(-1i, ..)`                                      | the usual error for a wrong argument type, which names `u32` (the argument)                         |
+| `@interpolate(per_primitive, center)`                     | `per_primitive` can't be combined with a sampling parameter (the parameter)                         |
+| `@per_primitive`                                          | unknown attribute, with the note "use `@interpolate(per_primitive)`" (the attribute)                |
+| A return type on a mesh or task shader                    | mesh shader entry points can't return a value; use `setVertex` and `setPrimitive` (the return type) |
+
+## 6. Validation
+
+Everything in this section also runs for IR that didn't come from WGSL. The frontend checks are only for better messages. For example, a task shader without
+a payload gets the message of section 5.3 in WGSL, and `ExpectedTaskPayload` from the validator otherwise.
+
+### 6.1 Placement
+
+Runs in `validate_entry_point`. `FunctionInfo` has the setter use of every function by then (section 6.2), and functions
+come before their callers in the arena.
+
+```text
+fn check_mesh(body):
+    seen = false
+    for statement in body:
+        if statement is SetMeshOutputs:
+            if seen: error DuplicateSetMeshOutputs
+            seen = true
+            continue
+        if any nested statement is SetMeshOutputs: error SetMeshOutputsNotTopLevel
+        if not seen:
+            if statement is or contains Return:           error ReturnBeforeSetMeshOutputs
+            if statement is or contains a setter,
+               or a call to a function that uses setters: error SetterBeforeSetMeshOutputs
+    if not seen: error MissingSetMeshOutputs
+
+fn check_task(body):
+    if last statement of body isn't EmitMeshTasks:
+        error MissingEmitMeshTasks, or EmitMeshTasksNotLast if there is one anywhere
+    for every other statement:
+        if it is or contains EmitMeshTasks: error EmitMeshTasksNotLast
+        if it is or contains Return:        error ReturnInTaskEntryPoint
+```
+
+A statement that never finishes before the call is accepted (section 1.3).
+
+`Break` and `Continue` need no rule here. Both calls are at the top level, so a jump before them can only leave a `Switch` or `Loop` that ends before
+them. The check of setter use (section 6.2) doesn't look at control flow at all, and the uniformity of the payload (section 6.3) uses the control
+flow analysis of #11056.
+
+`EmitMeshTasks` and `SetMeshOutputs` in `module.functions` is an error in `validate_function`, whether or not the function is
+called.
+
+### 6.2 Types and setter use
+
+`FunctionInfo` gets:
+
+```rust
+/// What the entry point of a function that uses mesh setters must look like.
+pub struct MeshSetterUse {
+    pub vertex_type: Option<Handle<Type>>,
+    pub primitive_type: Option<Handle<Type>>,
+    pub topology: Option<MeshOutputTopology>,
+}
+```
+
+- For a setter: resolve the type of `value`. For a vertex or primitive it must be `TypeResolution::Handle` of a structure, so
+  comparing handles is exact. For indices, map `vec3<u32>`, `vec2<u32>` and `u32` to a topology, or report an error. The index must be a
+  `u32`.
+- For a call: merge the use of the callee.
+- Merging two different values is an error at the statement: "`helper` uses vertex type `A`, but an earlier setter in this
+  function uses `B`". Such a function could never be called from a valid entry point.
+  Report it even if nothing calls the function (Q14).
+- In a mesh entry point, compare the result with `mesh_info`. In every other stage any setter use is an error.
+
+Rules for the types, in `validate_mesh_output_type`:
+
+- `V`: the rules for a vertex shader's result structure, with a `position`. `PointSize` is rejected (section 1.17).
+- `P`: a structure where every member is a `Location` with `PerPrimitive`, or `CullPrimitive` (`bool`), or `PrimitiveIndex`
+  (`u32`). At most one of each built-in.
+- One bit set of locations for `V` and `P` together. A second use gives `BindingCollision`.
+- `PerPrimitive` anywhere else, except for fragment inputs, is an error. A `sampling` next to it too.
+- `MESH_SHADER_POINT_TOPOLOGY` is needed for points.
+- `DrawIndex` in a mesh shader with a payload stays an error. `NumWorkGroups` is allowed (section 1.5).
+- `ViewIndex` is an error in task shaders.
+
+The payload:
+
+- `validate_global_var` requires `CONSTRUCTIBLE` for `TaskPayload`.
+- The existing check of `GlobalUse` (~1543 to 1605) already rejects writes in mesh shaders through helpers, and other payload
+  variables than the entry point's own. Pointer parameters need care: a function that writes through a
+  `ptr<task_payload>` must mark the variable that its caller passes. #10355 does
+  this through `FunctionInfo::written_arguments`.
+- `TaskPayloadTooSmall` goes away.
+
+The limits don't belong here. naga has no limits, and wgpu-core knows the values only after overrides are resolved.
+
+### 6.3 Uniformity
+
+In #11056's module:
+
+1. `tags.rs`, `statement_intrinsic`: `EmitMeshTasks` and `SetMeshOutputs` get their arguments as `uniform_operands` with
+   `Triggers::UNNAMED`, which is always an error and can't be filtered. Add `Operation::EmitMeshTasks` and
+   `Operation::SetMeshOutputs` for the message. Neither needs `call_site`, because the placement rules already guarantee
+   uniform control flow. Setting it anyway is harmless and protects against mistakes.
+2. `walk.rs`, `statement()` (~485): the setters evaluate their operands and have no requirements.
+3. The stage-dependent payload:
+
+```text
+FunctionSummary gets
+    payload_contents_required: Option<Requirement>
+    result_depends_on_payload: bool
+ParamDependency gets Payload                       // for pointer_out
+
+In a regular function:
+    create one node `payload`, like the node for the contents of a pointer parameter
+    contents(p) = payload, if p's root is a TaskPayload variable or a pointer parameter to task_payload
+    at the end, search from the "required" nodes as for parameters, and fill in the summary
+
+In a call:
+    connect the callee's payload requirement and dependency with the caller's node, as for a parameter
+
+In an entry point:
+    Task: contents(p) is a non-uniform source, with a new cause `TaskPayload`
+    Mesh: contents(p) is None, which means uniform
+```
+
+A load is only uniform if the pointer is, too: `payload.counts[local_invocation_index]` stays non-uniform, since the index has its
+own edge.
+
+4. `entry_point_input_cause`: `DrawIndex` is uniform in task and mesh shaders (section 1.11).
+
+The older analysis in `valid/analyzer.rs` (~693) treats payload loads as uniform. It decides about derivatives, which these
+stages don't have, and about `NonUniform` decorations for binding arrays, which matter: a task shader that
+indexes a binding array with a payload value needs one. Treat the payload as non-uniform there, for both stages. In mesh shaders
+that is stricter than needed: the shader then needs the capability for non-uniform indexing. Fixing
+that means running that analysis per stage too, which isn't worth it for the prototype.
+
+If the uniformity flag is off, which needs `create_shader_module_trusted`, the arguments may differ between invocations. The user is then
+responsible, as for every other use of that flag.
+
+### 6.4 What frontends can't be trusted with
+
+A list for the tests: each needs a module built in code, because WGSL can't express it.
+
+- `EmitMeshTasks` in a function, or followed by a `Return`
+- Setter operands of wrong types, handles out of range, and operands that no `Emit` covers
+- A `mesh_info` whose types aren't structures
+- Maximums of 0, with and without an override
+- `PerPrimitive` in a vertex output, or with a sampling
+- `PointSize` in `V`
+- A setter in a fragment shader
+
+### 6.5 The check of `view_index`
+
+**Chosen for now.** New file `naga/src/valid/view_dependence.rs`, about 500 lines, plus about 60 for errors and calls. It checks the rules in spec
+3.6 for each mesh entry point that has a `ViewIndex` input, after the functions are validated.
+
+The uniformity analysis of #11056 can't be reused. It has one kind of source, so it can't tell "depends on the view" from "differs between
+invocations". It ignores stores to workgroup and private variables, and `workgroupUniformLoad` is always uniform there. It still helps,
+because it already rejects a direct use of `view_index` in `setMeshOutputs`.
+
+```text
+sets that only grow, for the entry point and every function it reaches:
+    exprs, locals, params, pointees of pointer params, results, control at entry
+    globals: private and workgroup variables
+
+dep(e)    = e is in exprs
+root(p)   = the local, the private or workgroup variable, or the pointee of a pointer param that p points into.
+            None for uniform, storage, immediate, task_payload and handle variables
+op(xs, p) = any operand in xs is dependent, or dep(p), or the control flow is
+write(xs, p):  if op(xs, p), root(p) becomes dependent
+read(xs, p) =  any operand in xs is dependent, or dep(p), or root(p) is dependent
+
+repeat until nothing changes, walking each function in order: apply the two tables below
+
+then check, with an error that names the rule and the source span:
+    SetMeshOutputs arguments; setter indices; SetMeshPrimitiveIndices value and control flow;
+    Access with a dependent index, unless its base is a pointer into uniform, storage, immediate or handle memory, or a value in constant memory
+```
+
+`write` and `read` are the only two functions that touch variables. Every statement that writes through a pointer calls the first with **all** its operands, and
+every expression that reads through a pointer calls the second. Both matches are exhaustive, without a `_` arm, so that a new variant in the IR doesn't
+compile until somebody has decided. The same goes for the matches over `RayQueryFunction`, `AtomicFunction`, `GatherMode`, `SampleLevel`, `ImageQuery`,
+`RayPipelineFunction`, `HitObjectFunction` and `AddressSpace`.
+
+Expressions, all 37 variants of `naga/src/ir/mod.rs` at a0c9d51b7:
+
+| Expression                                                                                                                  | Dependent if                                                                                                                |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `Literal`, `Constant`, `Override`, `ZeroValue`                                                                              | Never                                                                                                                       |
+| `Compose`, `Splat`, `Swizzle`, `Unary`, `Binary`, `Select`, `Relational`, `Math`, `As`, `Bitcast`, `CooperativeMultiplyAdd` | An operand is                                                                                                               |
+| `Derivative`                                                                                                                | An operand is. Only in fragment shaders                                                                                     |
+| `Access`                                                                                                                    | The base or the index is. This is also where rule 4 is checked                                                              |
+| `AccessIndex`                                                                                                               | The base is. For a structure argument of the entry point: that member is `view_index`                                       |
+| `FunctionArgument`                                                                                                          | It is `view_index`, or a caller passes a dependent value. For a pointer, this is about the pointer. Its pointee is separate |
+| `GlobalVariable`, `LocalVariable`                                                                                           | Never. These are pointers or handles. What they hold is tracked by `root`                                                   |
+| `Load`                                                                                                                      | `read([], pointer)`                                                                                                         |
+| `ImageSample`                                                                                                               | Any operand is: image, sampler, coordinate, array index, offset, depth reference, and the values in `SampleLevel`           |
+| `ImageLoad`                                                                                                                 | Any operand is: image, coordinate, array index, sample, level                                                               |
+| `ImageQuery`                                                                                                                | The image is, or the level of `Size`                                                                                        |
+| `ArrayLength`                                                                                                               | The pointer is                                                                                                              |
+| `CallResult`                                                                                                                | The function's result is                                                                                                    |
+| `AtomicResult`, `WorkGroupUniformLoadResult`, `RayQueryProceedResult`, `SubgroupBallotResult`, `SubgroupOperationResult`    | The statement that makes it says so                                                                                         |
+| `RayQueryGetIntersection`, `RayQueryGetCurrentTMax`, `RayQueryVertexPositions`                                              | `read([], query)`                                                                                                           |
+| `HitObjectQuery`                                                                                                            | `read([], hit_object)`. Only in ray tracing pipelines                                                                       |
+| `CooperativeLoad`                                                                                                           | `read([data.stride], data.pointer)`. Only in compute shaders                                                                |
+
+Statements, all of them, with the five new ones:
+
+| Statement                                                                                                              | What it does                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Emit`                                                                                                                 | Evaluates the expressions in its range                                                                                                                                                                                                   |
+| `Block`                                                                                                                | Walks the block with the same control flow                                                                                                                                                                                               |
+| `If`, `Switch`, `Loop`                                                                                                 | Control flow inside is dependent if the condition, the selector or `break_if` is. For a `Loop` that includes `continuing`                                                                                                                |
+| `Break`, in dependent control flow                                                                                     | The whole innermost `Switch` or `Loop` around it is dependent                                                                                                                                                                            |
+| `Continue`, in dependent control flow                                                                                  | The whole innermost `Loop` around it is, with any `Switch` in between                                                                                                                                                                    |
+| `Return`                                                                                                               | The function's result is dependent if the value or the control flow is. In dependent control flow, also the whole of every `Switch` and `Loop` around it, and the rest of the function                                                   |
+| `Kill`                                                                                                                 | Like `Return` without a value. Only in fragment shaders                                                                                                                                                                                  |
+| `ControlBarrier`, `MemoryBarrier`                                                                                      | Nothing                                                                                                                                                                                                                                  |
+| `Store`                                                                                                                | `write([value], pointer)`                                                                                                                                                                                                                |
+| `Atomic`                                                                                                               | `write([value, compare], pointer)`, where `compare` comes from `Exchange`. The result is dependent if `op([value, compare], pointer)` or `root(pointer)` is                                                                              |
+| `ImageStore`, `ImageAtomic`                                                                                            | Nothing. Storage textures aren't tracked, like storage buffers, and `ImageAtomic` has no result                                                                                                                                          |
+| `WorkGroupUniformLoad`                                                                                                 | The result is dependent if `read([], pointer)` or the control flow is                                                                                                                                                                    |
+| `Call`                                                                                                                 | See below                                                                                                                                                                                                                                |
+| `RayQuery`, for all of `Initialize`, `Proceed`, `GenerateIntersection`, `ConfirmIntersection`, `Terminate` and `Begin` | `write(xs, query)`, where `xs` are `acceleration_structure` and `descriptor`, or `hit_t`, or nothing. The result of `Proceed` is dependent if `root(query)`, the pointer or the control flow is                                          |
+| `RayPipelineFunction`: `TraceRay`                                                                                      | `write([acceleration_structure, descriptor], payload)`. Only in ray tracing pipelines, like the next two rows                                                                                                                            |
+| `RayPipelineFunction`: `ReorderThread`                                                                                 | Nothing                                                                                                                                                                                                                                  |
+| `HitObject`                                                                                                            | `write(xs, hit_object)`, where `xs` are all operands of the function, and `read([], query)` for `RecordFromQuery`. `TraceRay` and `ExecuteShader` also do `write(xs + [hit_object], payload)`, with `read([], hit_object)` as an operand |
+| `SubgroupBallot`, `SubgroupGather`, `SubgroupCollectiveOperation`, `SubgroupBallotFindBit`                             | The result is dependent if the argument or predicate, the index in `GatherMode`, or the control flow is                                                                                                                                  |
+| `CooperativeStore`                                                                                                     | `write([target, data.stride], data.pointer)`. Only in compute shaders                                                                                                                                                                    |
+| `DebugPrintf`                                                                                                          | Nothing                                                                                                                                                                                                                                  |
+| `EmitMeshTasks`                                                                                                        | Can't occur, since the check only looks at mesh shaders                                                                                                                                                                                  |
+| `SetMeshOutputs`, `SetMeshVertex`, `SetMeshPrimitive`, `SetMeshPrimitiveIndices`                                       | Write no variables. They are checked at the end                                                                                                                                                                                          |
+
+For a `Call`:
+
+- A dependent argument makes the parameter dependent, and dependent control flow makes the callee's control flow dependent at entry.
+- For a pointer argument, the pointee of the parameter and `root(argument)` are kept the same, in both directions. So a write in the callee marks the caller's
+  variable, and the callee sees what the caller wrote. If the pointer itself is dependent, a write through it marks the root, as everywhere.
+- The callee marks private and workgroup variables directly.
+- The result is dependent if the callee's result or the control flow at the call is.
+
+Variants that can't occur in a mesh shader are handled anyway. It costs nothing, and the check then doesn't depend on other parts of the validator.
+
+- A `Break` belongs to the innermost `Switch` or `Loop`, but a `Continue` always to a `Loop`. Keep a stack of both while walking, with the kind of each.
+  "The whole" means all its blocks, also what comes before the jump, and the `continuing` block. For a `Switch`, only the part after the jump
+  would be needed, but the whole is simpler. After the `Switch`, control flow is the same for all views again.
+- A variable that is written where control flow is dependent becomes dependent, so an index or a count that is computed after the `Switch` from
+  such a variable is found as well (V06).
+- Rule 4 rejects `payload.x[view]` and allows `immediates.x[view]`. **Chosen for now**, like the rest.
+- For rule 4, a value is in constant memory if its expression only consists of literals, constants, zero values, `Compose` and `Splat`, or if it is an `Access` or `AccessIndex` whose
+  base is in constant memory, whatever the index is. So `OFFSETS[i][view]` is allowed. This is about where the value lives, not about whether it is known: the result of `OFFSETS[view]` still
+  depends on the view, through the rule for `Access`, and can't be a primitive index. The IR doesn't tell a `let` with
+  a constant from the constant itself.
+- Treat each function once, for all its callers together. A helper called with and without `view_index` is then judged by the worst
+  call. Accept that in the prototype.
+- Look at structure arguments member by member. An input structure with `view_index` and `local_invocation_index` is common, and
+  treating it as a whole would reject valid shaders.
+- Skip the check when passes validate the module again, for the same reason as in section 1.8. Use the same flag as the uniformity analysis. If
+  it's off, which needs `create_shader_module_trusted`, the user is responsible.
+
+The shared pass needs no change. Its checks and zeroing only use the counts, `local_invocation_index` and setter indices, and none of those can
+depend on the view. Inlining puts helper variables in the `function` address space, which rule 4 covers anyway.
+
+## 7. Shared pass
+
+### 7.1 Interface
+
+New file `naga/src/back/passes/mesh_output.rs`, called from `passes::run`:
+
+```rust
+pub(crate) struct Passes {
+    pub compact: bool,
+    pub inline: InlineStrategy,
+    /// Prepare mesh shader outputs. `None` for backends without mesh shaders.
+    pub mesh_output: Option<MeshOutputOptions>,
+}
+
+pub struct MeshOutputOptions {
+    /// Clamp counts and vertex indices, and check output indices.
+    pub checks: bool,
+    pub zero_init: bool,
+}
+```
+
+The options of the SPIR-V, HLSL and MSL backends get `mesh_output: MeshOutputOptions`, with both on by default. wgpu-hal
+sets them from `ShaderRuntimeChecks`. With both off, the pass only inlines.
+
+### 7.2 Order
+
+1. **Inlining**, once for both reasons: what the backend can't express, and every function with a non-empty `MeshSetterUse`. The
+   `Checker` in `inline/mod.rs` gets a second condition. `MeshSetterUse` already includes callees, so a chain
+   `ms_main -> a -> b -> setVertex` is inlined completely. It must apply with `InlineStrategy::Never` too, which needs more than a
+   condition: `Checker::new` returns `None` for `Never`, and gets only the module. Pass it the `ModuleInfo`, which has `MeshSetterUse`, and
+   return `None` only if no function has a setter or (HLSL) receives a payload either.
+2. **Mesh outputs**, for every mesh entry point.
+3. Later passes, such as workgroup zero-initialization or a uniform layout pass.
+4. **Compaction and validation**, once at the end, in `finish`. Without the uniformity flag (section 1.8).
+
+Overrides are resolved before `passes::run`, so the maximums are numbers. If one isn't, return an error.
+
+Entry points that share helpers need nothing special: every entry point gets its own copy. Helpers that no other
+function calls any more are dropped, as #10355 does for its own inlining.
+
+### 7.3 Storing the counts
+
+No variable is needed. `SetMeshOutputs` is directly in the body of the entry point, so expressions that are emitted before it are
+visible in everything that follows, including nested blocks. After inlining, all setters are in that function. `nv` and `np` are
+therefore plain expression handles.
+
+That has two advantages over a local variable: drivers and later analyses see immutable values, and nothing can overwrite
+them. Never use a `private` variable: the uniformity analysis treats those as non-uniform.
+
+### 7.4 Algorithm
+
+```text
+for ep in mesh entry points:
+    i_wg = local invocation index        // only if zero_init; see below
+    split ep.body at SetMeshOutputs { v, p } into before and after
+
+    emit before
+    if checks:
+        v1 = Math(Min, v, max_vertices)
+        p1 = Math(Min, p, max_primitives)
+        none = (v1 == 0) | (p1 == 0)
+        nv = Select(none, 0, v1)
+        np = Select(none, 0, p1)
+    else:
+        nv = v;  np = p
+    push SetMeshOutputs { nv, np }
+
+    if zero_init:
+        write_loop(i_wg, nv, |i| SetMeshVertex { i, ZeroValue(V) })
+        write_loop(i_wg, np, |i| {
+            SetMeshPrimitiveIndices { i, ZeroValue(index type) }
+            if P: SetMeshPrimitive { i, ZeroValue(P) }
+        })
+        push ControlBarrier(WORK_GROUP)
+
+    if checks:
+        last = nv - 1
+        rewrite every setter in after, in all nested blocks:
+            SetMeshVertex { i, value }           -> If (i < nv) { the same }
+            SetMeshPrimitive { i, value }        -> If (i < np) { the same }
+            SetMeshPrimitiveIndices { i, value } -> If (i < np) {
+                                                        SetMeshPrimitiveIndices { i, Min(value, splat(last)) }
+                                                    }
+    emit after
+
+fn write_loop(start, count, body):
+    if max_count <= workgroup size:
+        If (start < count) { body(start) }
+    else:
+        var i = start                     // a local variable, set explicitly
+        Loop {
+            If !(i < count) { Break }
+            body(i)
+            continuing { i = i + workgroup_size }
+        }
+```
+
+Details:
+
+- `last` wraps if `nv` is 0, but then `np` is 0 too and no index is written. Compute it once, after `SetMeshOutputs`. With
+  `checks` off it isn't needed.
+- `i + workgroup_size` can't wrap: the maximums are limited to 256 by wgpu-core. Users of naga alone could pass larger
+  ones, so return an error if `max + workgroup_size` doesn't fit in a `u32`.
+- With zero-initialization on and `checks` off, the counts may be above the maximum. Use `Min(count, max)` in `write_loop` in
+  that case, for the `Loop` and also for the `If (start < count)`: a workgroup can be larger than the maximum. The two flags must be safe
+  one at a time.
+- The checks go around the statement only. `value` was evaluated before, in the order the shader asked for.
+- The local invocation index: use the entry point's own argument or structure member if it has one, because two arguments with the
+  same built-in are invalid. Else add an argument. #11046 has this code (section 2.3).
+- `Emitting` creates the expressions in the right `Emit` ranges. New expressions come after old ones in the arena but are used
+  earlier. The runner's `try_compact` sorts them.
+- Don't name `nv` and `np` through `named_expressions` if nothing uses them, because named expressions count as used.
+
+### 7.5 Interplay
+
+- **Loop bounding**: a zero-initialization loop is an ordinary `Statement::Loop`, so backends add a counter to it if
+  `force_loop_bounding` is on. It is only a small cost. Leave it, and measure it in step 13.
+- **Index bounds checks**: setters aren't pointer accesses, so the policies don't apply to them. The values are ordinary
+  expressions, and their checks stay as they are.
+- **Return**: a user's `return` after `SetMeshOutputs` ends the invocation. The counts and the zeroing are already done, and
+  there is nothing left to do at the end. No wrapper is needed.
+- **Setters in loops of a helper**: #10355 turns `return` into a `break` from a `switch` with one case. A `continue` in the caller's
+  loop then crosses that `switch`, which HLSL needs its forwarding for (`back/continue_forward.rs`). The inliner handles that already.
+- **Multiview**: nothing changes (section 6.5).
+- **Flags off**: `nv` and `np` are the shader's own values.
+
+| `checks` | `zero_init` | What the pass does                                |
+| -------- | ----------- | ------------------------------------------------- |
+| on       | on          | Everything above                                  |
+| on       | off         | Clamps and branches. No loops, no barrier         |
+| off      | on          | Loops up to `min(count, max)`, barrier. No clamps |
+| off      | off         | Only inlining                                     |
+
+### 7.6 Removing checks and zeroing, later
+
+For step 14. Only prove simple cases.
+
+**Checks of the output index.** The check compares with `nv` for `setVertex`, and with `np` for the other two setters. It can go if:
+
+- the index and both original counts are constants, both counts are above 0, and the index is below the clamped count; or
+- the setter is in the usual loop `for (var i = local_invocation_index; i < end; i += workgroup_size)`, where `end` is the handle of the final `nv` or `np` itself.
+
+A comparison with the original count `n` proves nothing by itself, not even if `n` is known to be at most the maximum. The other count matters too: after `setMeshOutputs(64, 0)`,
+both `nv` and `np` are 0, so a loop up to 64 would write out of bounds. If the shader's loop uses `n`, there are two ways:
+
+- Replace `n` by `nv` or `np` in the loop's condition. That is only allowed if the loop has no other effects than setters that use the same count, it contains no `return`,
+  and `i` isn't read after the loop. A `return` in an iteration that no longer runs would let the code after the loop run.
+- Prove that `n` is at most the maximum and that the other count can't be 0, for example because it is a constant above 0. Then `n` equals the final count.
+
+**The loop.** All of this must hold:
+
+- `i` is a local variable that is written exactly twice: by the initialization before the loop, and by the increment in `continuing`. No pointer to it
+  is passed to a function.
+- The setter is in the loop's body, not in `continuing`, where `i` may already be incremented.
+- The setter's index is a load of `i` itself, not a value computed from it. The load is evaluated in the same body, after the condition. A `let k = i;` from before the loop
+  is also a load of `i`, but has an old value.
+- The condition is checked at the start of each iteration, before any setter.
+
+**Zeroing** is decided for each output array on its own: the vertices, the primitive indices, and, if there is a `P`, the primitive data. An array needs no zeroing
+if a loop as above writes it completely:
+
+- The loop starts at `local_invocation_index`, and the step is exactly the workgroup size.
+- It is at the top level of the entry point, and has no `break`, `continue` or `return` except its own condition.
+- The setter is called unconditionally, directly in the loop's body, not in an `If` or a `Switch`. The inliner puts a helper that returns early into a `Switch`,
+  and a `break` there can skip the setter.
+- It directly follows `SetMeshOutputs`. Between the two, there may only be `Emit`, stores to `function` variables, and other loops that meet all of these conditions. So
+  a loop over the vertices followed by one over the primitives works, and a barrier, a call, a `return` or another setter in between doesn't.
+
+A proven `setPrimitiveIndices` loop says nothing about `setPrimitive`, and the other way round. The zeroing of every array that isn't proven stays, and as long as any
+is left, the barrier stays too. Only if all arrays are proven do both go.
+
+Even then, HLSL needs the store that never runs (section 1.2). Its backend always writes it.
+
+## 8. Backends
+
+One example for all three. It uses a payload, both kinds of built-ins, clip distances and attributes for each primitive.
+
+```wgsl
+enable wgpu_mesh_shader;
+enable clip_distances;
+enable primitive_index;
+
+struct Payload { offset: vec2<f32>, scale: f32, visible: u32 }
+
+struct V {
+    @builtin(position) position: vec4<f32>,
+    @builtin(clip_distances) clip: array<f32, 2>,
+    @location(0) color: vec4<f32>,
+}
+struct P {
+    @builtin(cull_primitive) cull: bool,
+    @builtin(primitive_index) id: u32,
+    @location(1) @interpolate(per_primitive) tint: vec4<f32>,
+}
+
+var<task_payload> payload: Payload;
+var<workgroup> total: u32;
+
+@task @payload(payload) @workgroup_size(4)
+fn ts_main(@builtin(local_invocation_index) li: u32) {
+    if li == 0 {
+        payload = Payload(vec2(0.0), 1.0, 1);
+        total = 2;
+    }
+    let count = workgroupUniformLoad(&total);
+    emitMeshTasks(count, 1, 1);
+}
+
+fn write_vertex(i: u32) {
+    var v: V;
+    v.position = vec4(payload.offset + f32(i) * payload.scale, 0.0, 1.0);
+    v.clip[0] = 1.0;
+    setVertex(i, v);
+}
+
+@mesh(triangles) @vertices(64, V) @primitives(126, P) @payload(payload) @workgroup_size(32)
+fn ms_main(@builtin(local_invocation_index) li: u32) {
+    setMeshOutputs(payload.visible * 64, payload.visible * 126);
+    write_vertex(li);
+    setPrimitiveIndices(li, vec3(li, li + 1, li + 2));
+    setPrimitive(li, P(false, li, vec4(1.0)));
+}
+```
+
+It has `LV = 1 + 2 + 1 = 4` and `LP = 3`: 7 locations, and `64 * 4 + 128 * 3 = 640` of 2048.
+
+After the shared pass, `ms_main` is this, written as WGSL. The names are only for reading.
+
+```wgsl
+fn ms_main(@builtin(local_invocation_index) li: u32) {
+    let v = min(payload.visible * 64, 64u);
+    let p = min(payload.visible * 126, 126u);
+    let none = (v == 0) | (p == 0);
+    let nv = select(v, 0u, none);
+    let np = select(p, 0u, none);
+    setMeshOutputs(nv, np);
+    for (var i = li; i < nv; i += 32) { setVertex(i, V()); }
+    for (var i = li; i < np; i += 32) { setPrimitiveIndices(i, vec3u()); setPrimitive(i, P()); }
+    workgroupBarrier();
+    let last = nv - 1;
+
+    // write_vertex, inlined
+    var v1: V;
+    v1.position = vec4(payload.offset + f32(li) * payload.scale, 0.0, 1.0);
+    v1.clip[0] = 1.0;
+    if li < nv { setVertex(li, v1); }
+
+    if li < np { setPrimitiveIndices(li, min(vec3(li, li + 1, li + 2), vec3(last))); }
+    if li < np { setPrimitive(li, P(false, li, vec4(1.0))); }
+}
+```
+
+The outputs below are written by hand from today's snapshots and haven't been compiled. The snapshots in the
+backend steps replace them.
+
+### 8.1 SPIR-V
+
+Declarations. Each output kind has its own variables, as today:
+
+```text
+OpEntryPoint MeshEXT %ms_main "ms_main" %li %payload %v_builtins %v_loc0 %indices %p_builtins %p_loc1
+OpExecutionMode %ms_main LocalSize 32 1 1
+OpExecutionMode %ms_main OutputTrianglesEXT
+OpExecutionMode %ms_main OutputVertices 64
+OpExecutionMode %ms_main OutputPrimitivesEXT 126
+
+OpDecorate %VBuiltins Block
+OpMemberDecorate %VBuiltins 0 BuiltIn Position
+OpMemberDecorate %VBuiltins 1 BuiltIn ClipDistance
+OpDecorate %v_loc0 Location 0
+
+OpDecorate %indices BuiltIn PrimitiveTriangleIndicesEXT
+
+OpDecorate %PBuiltins Block
+OpMemberDecorate %PBuiltins 0 BuiltIn CullPrimitiveEXT
+OpMemberDecorate %PBuiltins 0 PerPrimitiveEXT
+OpMemberDecorate %PBuiltins 1 BuiltIn PrimitiveId
+OpMemberDecorate %PBuiltins 1 PerPrimitiveEXT
+OpDecorate %p_builtins PerPrimitiveEXT
+OpDecorate %p_loc1 Location 1
+OpDecorate %p_loc1 PerPrimitiveEXT
+
+%VBuiltins  = OpTypeStruct %vec4f %arr_f32_2
+%v_builtins = OpVariable %ptr_Output_arr_VBuiltins_64 Output
+%v_loc0     = OpVariable %ptr_Output_arr_vec4f_64 Output
+%indices    = OpVariable %ptr_Output_arr_vec3u_126 Output
+%PBuiltins  = OpTypeStruct %bool %uint
+%p_builtins = OpVariable %ptr_Output_arr_PBuiltins_126 Output
+%p_loc1     = OpVariable %ptr_Output_arr_vec4f_126 Output
+```
+
+`CullPrimitiveEXT` is in the block with the other primitive built-ins, as in the current code. That is what has been tested on
+drivers.
+
+Statements:
+
+```text
+; setMeshOutputs(nv, np)
+OpSetMeshOutputsEXT %nv %np
+
+; setVertex(li, v1), with v1 loaded as %val
+%pos  = OpCompositeExtract %vec4f %val 0
+; the y coordinate is negated here if ADJUST_COORDINATE_SPACE is set
+%a0   = OpAccessChain %ptr_Output_vec4f %v_builtins %li %uint_0
+        OpStore %a0 %pos
+%clip = OpCompositeExtract %arr_f32_2 %val 1
+%a1   = OpAccessChain %ptr_Output_arr_f32_2 %v_builtins %li %uint_1
+        OpStore %a1 %clip
+%col  = OpCompositeExtract %vec4f %val 2
+%a2   = OpAccessChain %ptr_Output_vec4f %v_loc0 %li
+        OpStore %a2 %col
+
+; setPrimitiveIndices(li, value)
+%a3   = OpAccessChain %ptr_Output_vec3u %indices %li
+        OpStore %a3 %value
+
+; emitMeshTasks, at the end of ts_main
+%grid_ok = ...                       ; the existing check, from write_task_shader_wrapper
+%x = OpSelect %uint %grid_ok %count %uint_0
+     OpEmitMeshTasksEXT %x %y %z %payload
+OpFunctionEnd
+```
+
+- `OpEmitMeshTasksEXT` ends the block, so there is no `OpReturn`. It takes the arguments of the first invocation. Use
+  `OpSelect`, not a branch, so that every invocation runs it in uniform control flow.
+- It acts as a workgroup barrier that covers the payload, so no extra barrier is needed.
+- The structure type in the value and the types of the output variables differ, so members are always stored one at
+  a time. Array members such as clip distances need a type without `ArrayStride`; check which one `val` has.
+- 16-bit members go through `store_io_with_f16_polyfill` (section 1.20).
+- No primitive type: leave out `%p_builtins` and all location arrays of `P`. The indices stay.
+- Points: `OutputPoints`, and an index array of `u32` with `PrimitivePointIndicesEXT`. `PointSize` becomes another member of
+  `%VBuiltins`, and every `SetMeshVertex` stores 1.0 to it, including those from zero-initialization. Lines use `vec2<u32>`
+  and `PrimitiveLineIndicesEXT`.
+- Fragment inputs with `PerPrimitive` get `PerPrimitiveEXT`, and integers also get `Flat`. `spirv-val --target-env vulkan1.3` rejects them without it
+  (VUID-StandaloneSpirv-Flat-04744). WGSL doesn't ask for `flat`. The module needs `MeshShadingEXT`, as today.
+- `ViewIndex` is an ordinary input. Keep it when the wrappers go away.
+- `NumWorkGroups` is the ordinary built-in `NumWorkgroups`, with or without a task shader (section 1.5).
+- `write_mesh_shader_wrapper`, `write_task_shader_wrapper` and `MeshReturnInfo` go away. The grid check moves to the
+  statement.
+- `EntryPointContext` keeps the output variables for the statements. A setter without them is an error.
+
+### 8.2 HLSL
+
+```hlsl
+struct Payload { float2 offset; float scale; uint visible; };
+struct V { float4 position; float clip[2]; float4 color; };
+struct P { bool cull; uint id; float4 tint; };
+
+groupshared Payload payload;
+groupshared uint total;
+
+struct MeshVertexOutput_ms_main {
+    float4 color : LOC0;
+    float clip[2] : SV_ClipDistance;
+    float4 position : SV_Position;
+};
+struct MeshPrimitiveOutput_ms_main {
+    nointerpolation float4 tint : LOC1;
+    bool cull : SV_CullPrimitive;
+    uint id : SV_PrimitiveID;
+};
+
+[numthreads(4, 1, 1)]
+void ts_main(uint li : SV_GroupIndex) {
+    /* zeroing of payload and total, barrier */
+    /* the body */
+    uint3 grid = uint3(count, 1u, 1u);
+    if (/* the existing check */) { grid = uint3(0, 0, 0); }
+    DispatchMesh(grid.x, grid.y, grid.z, payload);
+}
+
+[numthreads(32, 1, 1)]
+[outputtopology("triangle")]
+void ms_main(
+    uint li : SV_GroupIndex,
+    out indices uint3 triangleIndices[126],
+    out vertices MeshVertexOutput_ms_main vertices_[64],
+    out primitives MeshPrimitiveOutput_ms_main primitives_[126],
+    in payload Payload payload_1
+) {
+    /* v, p, none, nv, np */
+    SetMeshOutputCounts(nv, np);
+    /* the store from section 1.2 */
+    /* zeroing loops */
+    GroupMemoryBarrierWithGroupSync();
+    /* ... */
+    if (li < nv) {
+        const V value = v1;
+        vertices_[li].color = value.color;
+        vertices_[li].clip = value.clip;
+        vertices_[li].position = value.position;
+    }
+    if (li < np) { triangleIndices[li] = min(uint3(li, li + 1u, li + 2u), (last).xxx); }
+    if (li < np) {
+        const P value_1 = ConstructP(false, li, (1.0).xxxx);
+        primitives_[li].tint = value_1.tint;
+        /* cull, id */
+    }
+}
+```
+
+- There are no nested functions any more. The entry point is written like a compute shader, with extra parameters.
+- `triangleIndices[i]` must be written as a whole. DXC doesn't allow writing one component.
+- Copy the value into a local variable first, so that its expression isn't repeated for each member.
+- `DispatchMesh` must be called exactly once, and `SetMeshOutputCounts` must dominate all writes. The placement
+  rules guarantee both. `DispatchMesh` is a barrier, so none is needed before it.
+- The payload parameter hides the `groupshared` variable of the same name if a module has both stages. Give the parameter its
+  own name, and use it for `Expression::GlobalVariable` in mesh shaders. `function_task_payload_var` goes away.
+- An index into `triangleIndices` goes through a plain local variable, not a `const` (section 1.23).
+- **No `: primitive` any more.** naga writes `float4 tint : LOC1 : primitive` today. DXC reads that as a second semantic, and only keeps the last: the output is called
+  `primitive`, not `LOC1`. With one such member the names still match, but two fail to compile: "Semantic 'primitive' overlap at 0". This is a bug on trunk. What makes an output
+  per-primitive is the `out primitives` parameter.
+- `PerPrimitive` becomes `nointerpolation`, in `P` and in the fragment inputs. DXC adds it to primitive outputs and to integers by itself, but a `float` input would otherwise be
+  `linear`. This was compiled with two such members in both stages. That WARP links them is checked by B08 and L01.
+- `ViewIndex` is `SV_ViewID`, an ordinary input.
+- **Constant arrays indexed by `view_index`.** D3D12's mesh shader specification forbids indexing "a temporary or groupshared array" with a value that depends on
+  `SV_ViewID`. naga writes an abstract `const` array, such as `positions` in spec 2, as a call at each use: `Constructarray2_float4_(..)[i]`. With `-Od`, DXC
+  turns that into a temporary array. A typed `const` becomes a `static const`, but its initializer is such a call too, and with `-Od` DXC makes a writable
+  global of it. What stays a constant at `-Od` and `-O3` is a `static const` whose initializer only has braces,
+  scalars and vectors: `static const float4 a[2] = { float4(..), float4(..) };`. Matrices need braces with plain scalars, since DXC makes a writable global of an
+  array with `float2x2(..)` in it, even with `-O3`. This was compiled for arrays of vectors, arrays, matrices, and structures. So if a mesh shader has a
+  `ViewIndex` input, write every constant array that is indexed with a value that isn't constant this way, at module scope. A function with a
+  `switch` that returns each element also works. DXC doesn't report the violation, so V22 looks at the output.
+- **Vectors indexed by `view_index`.** DXC turns an index into a vector into a temporary array as well: `a[view]` for a `float4 a` in a constant buffer at `-Od` and
+  `-O3`, and `float2(..)[view]` at `-Od`. It is the same for `a[view + 1]`, for an index that comes from a variable, and for the component in `m[view][view]`. So in a mesh
+  shader with a `ViewIndex` input, write **every** index that isn't constant into a vector from a uniform buffer or immediates, or into a constant vector that isn't a
+  `static const`, as a selection, whether or not it depends on the view:
+
+  ```hlsl
+  float naga_select_float4(float4 v, uint i) { return i == 0u ? v.x : (i == 1u ? v.y : (i == 2u ? v.z : v.w)); }
+  ```
+
+  Every index above the last component gives the last one, which is what naga's bounds check does too. This form was compiled with vectors in constant
+  buffers, immediates (`ConstantBuffer<T>`), matrix columns and constants, with `view`, `view + 1` and an index from a variable, at `-Od` and `-O3`. None has a temporary array, and
+  neither has a `switch`. These need no change: a component of a `static const` vector or of a vector in a `static const` array, a column of a matrix, an element of an array in a constant buffer, and storage
+  buffers, which naga reads by address. A component of a column does need the selection, also for a `static const` matrix.
+
+- **Parts of constant arrays.** `K[i][view]` on a `static const` has no temporary array, but `float2 row = K[i]; row[view]` has one at `-Od` and `-O3`, and so do a row of an array of arrays and a
+  matrix from an array of matrices. So in a mesh shader with a `ViewIndex` input, never write an array, structure or matrix from constant memory to a local variable if it is indexed further. Repeat its path
+  at each use instead, also if it has a name from a `let`. The indices in the path are safe to repeat, since loads are always written to a local first. A vector may be
+  in a local, because its components are selected.
+
+- No primitive type: leave out the `out primitives` parameter. DXC accepts this.
+- Lines: `uint2` and `"line"`. Points: an error, because D3D12 has none. This replaces the `unreachable!()` at ~570.
+- Write all outputs, also those that the fragment shader doesn't read (section 1.12).
+- wgpu doesn't expose `clip_distances` on D3D12, so only naga's other users see that member. DXC still has to accept it.
+- Shader model 6.5 is needed. `min` works on vectors.
+
+**The hidden grid and small payloads.** The example above has neither. If the mesh shader uses `num_workgroups` behind a task shader, both
+stages wrap the payload, and every access becomes `payload.inner`:
+
+```hlsl
+struct TaskPayload_ { Payload inner; uint3 _grid; };
+
+groupshared TaskPayload_ payload;                              // task shader
+
+    uint3 grid = uint3(count, 1u, 1u);
+    if (/* the existing check */) { grid = uint3(0, 0, 0); }
+    if (li == 0u) { payload._grid = grid; }                    // DispatchMesh implies the barrier
+    DispatchMesh(grid.x, grid.y, grid.z, payload);
+
+    in payload TaskPayload_ payload_1                          // mesh shader; num_workgroups is payload_1._grid
+```
+
+- The member goes after the user's type and adds at most 16 bytes. The sizes that DXC declares are 16 for a `u32`, `f16` or `bool`, 20 for
+  `vec3<f16>` and 24 for `vec3<f32>` or `u64`.
+- A new option `mesh_grid_in_payload: bool` turns it on. It must be the same for both stages. `create_render_pipeline`
+  (`dx12/device.rs` ~2225 to 2255) has both before it compiles either, and sets it if the mesh shader has a `NumWorkGroups` input. Compiled shaders
+  are cached by their source, so both variants can exist.
+- If it's off, a mesh shader that has a payload and uses `num_workgroups` is an error in the backend.
+- Without a task shader, and in task shaders, `num_workgroups` stays in the root constants, like `draw_index`. How both are packed there is decided by the
+  handed-over work (section 9.4). The rewritten entry points must read them the same way.
+- Without the member, a payload under 4 bytes is written as `{ T inner; uint _pad; }` in both stages. `bool` already takes 4 bytes in HLSL, so in
+  practice this means a single 16-bit value. With the member, no padding is needed.
+- DXC doesn't count the payload towards the 28672 bytes of mesh workgroup memory. Only the specification does, so wgpu-core has to.
+
+**Copies of the payload** (section 1.9). Two parts:
+
+1. Inline every function that has a `ptr<task_payload>` parameter, and in modules with a mesh entry point that has a payload, every function that uses
+   the payload variable. This is a new condition for `InlineTarget::Hlsl`. In task shaders, functions can use the `groupshared` variable
+   directly.
+2. A `Load` or `Store` through a pointer into the payload, whose type is an array or a structure, is written member by member:
+
+```hlsl
+// let p = payload;
+Payload p;
+p.offset = payload.offset;
+for (uint i = 0u; i < 2u; i++) { p.items[i].a = payload.items[i].a; p.items[i].m = payload.items[i].m; }
+```
+
+- Go down to scalars, vectors and matrices. Matrices that naga already splits into columns are copied like its other matrices.
+- Such a load is always written to a local variable, never repeated as an expression. The local can then be passed to functions by value.
+- Zeroing with `payload = (T)0` is fine as a whole.
+- This applies to every payload, not only to the types that crash. The rule is simpler, and other DXC versions may differ.
+
+### 8.3 MSL
+
+```metal
+struct ms_mainVertexOutput {
+    metal::float4 position [[position]];
+    float clip [[clip_distance]] [2];
+    metal::float4 color [[user(loc0), center_perspective]];
+};
+struct ms_mainPrimitiveOutput {
+    bool cull [[primitive_culled]];
+    uint id [[primitive_id]];
+    metal::float4 tint [[user(loc1), flat]];
+};
+
+[[object]] void ts_main(
+  metal::mesh_grid_properties nagaMeshGrid
+, uint li [[thread_index_in_threadgroup]]
+, object_data Payload& payload [[payload]]
+) {
+    /* workgroup memory of #10800, zeroing, barriers, the body */
+    metal::uint3 grid = metal::uint3(count, 1u, 1u);
+    if (/* the existing check */) { grid = metal::uint3(0u); }
+    if (li == 0u) { nagaMeshGrid.set_threadgroups_per_grid(grid); }
+}
+
+[[mesh]] void ms_main(
+  metal::mesh<ms_mainVertexOutput, ms_mainPrimitiveOutput, 64, 126, metal::topology::triangle> meshOutput
+, uint li [[thread_index_in_threadgroup]]
+, object_data Payload const& payload [[payload]]
+) {
+    /* v, p, none, nv, np */
+    if (li == 0u) { meshOutput.set_primitive_count(np); }
+    /* zeroing loops */
+    metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+    /* ... */
+    if (li < nv) {
+        ms_mainVertexOutput out;
+        out.position = v1.position;
+        out.clip[0] = v1.clip.inner[0];
+        out.clip[1] = v1.clip.inner[1];
+        out.color = v1.color;
+        meshOutput.set_vertex(li, out);
+    }
+    if (li < np) {
+        metal::uint3 idx = metal::min(metal::uint3(li, li + 1u, li + 2u), metal::uint3(last));
+        meshOutput.set_index(li * 3u + 0u, idx.x);
+        meshOutput.set_index(li * 3u + 1u, idx.y);
+        meshOutput.set_index(li * 3u + 2u, idx.z);
+    }
+    /* set_primitive */
+}
+```
+
+**The barrier question** from spec 7.4: payload writes need no explicit barrier. The Metal Shading Language specification
+says about `object_data` that "Without any additional synchronization, all writes to object_data inside a threadgroup of an object
+function are visible to the threadgroup of a mesh function that the object function launches". The two barriers before
+`set_threadgroups_per_grid` in today's wrapper can go. A `workgroupBarrier` in the shader itself still has to cover the payload, with
+`mem_object_data`, because another invocation may read it.
+
+**First invocation only**: every invocation computes the same values, but only the first calls `set_threadgroups_per_grid`
+and `set_primitive_count`. The specification says that the first behaves like a write to threadgroup memory by each thread
+that calls it, so several identical calls would probably work too. The backend needs the local invocation index for this even
+if the pass didn't add one. `local_invocation_index` in today's `NestedFunctionInfo` has the code to find or add it.
+
+- Per-primitive members get `flat`, in the primitive output and in the fragment input, as today.
+- `num_workgroups` is `threadgroups_per_grid`, with or without a task shader.
+- Keep #10804's mapping from `amplification_id` to the layer when the entry point is rewritten.
+- `set_vertex` takes a whole structure. Member names must be unique across the vertex and primitive structures.
+- No primitive type: `metal::mesh<V, void, NV, NP, t>`, and no `set_primitive`.
+- Points: `metal::topology::point`, one `set_index` for each primitive. `_point_size [[point_size]]` must be set to 1.0. Today it is
+  declared but never assigned.
+- `nagaMeshGrid` and `meshOutput` are only valid in the entry point, which is fine after inlining.
+- `mem_object_data` in a barrier needs a payload. Leave it out in mesh shaders.
+- Workgroup variables come from #10800. Remove the declaration of threadgroup variables from the wrapper.
+
+### 8.4 WGSL and the others
+
+The WGSL backend writes the new attributes and functions, so a module can be read again. This is the easiest way
+to test the output of the frontend. GLSL returns an error for the stages, statements and `PerPrimitive`.
+
+## 9. wgpu
+
+### 9.1 Limits, features and flags
+
+Removed from `wgt::Limits`, with constants in `wgpu-types` instead:
+
+| Field                                                                      | Constant                      |
+| -------------------------------------------------------------------------- | ----------------------------- |
+| `max_task_workgroup_total_count`                                           | 2^22                          |
+| `max_task_workgroups_per_dimension`, `max_mesh_workgroups_per_dimension`   | 65535                         |
+| `max_task_invocations_per_workgroup`, `max_task_invocations_per_dimension` | 128                           |
+| `max_mesh_invocations_per_workgroup`, `max_mesh_invocations_per_dimension` | 128                           |
+| `max_mesh_output_vertices`, `max_mesh_output_primitives`                   | 256                           |
+| `max_mesh_output_layers`                                                   | none, layers aren't an output |
+
+Kept or new:
+
+| Field                                  | Baseline | Vulkan                                                                                 | D3D12                          | Metal                                          |
+| -------------------------------------- | -------- | -------------------------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------- |
+| `max_mesh_workgroup_total_count`       | 1048575  | `maxMeshWorkGroupTotalCount`                                                           | 4194304                        | 1048575 on Apple9, 4194303 from Apple10        |
+| `max_task_payload_size`                | 15344    | `min(maxTaskPayloadSize, maxMeshPayloadAndOutputMemorySize - maxMeshOutputMemorySize)` | 15344, see section 1.6         | 16352                                          |
+| `max_task_workgroup_storage_size`, new | 32752    | `min(maxTaskSharedMemorySize, maxTaskPayloadAndSharedMemorySize)`                      | 32752                          | 32752                                          |
+| `max_mesh_workgroup_storage_size`, new | 28656    | `min(maxMeshSharedMemorySize, maxMeshPayloadAndSharedMemorySize)`                      | 28656                          | 28672                                          |
+| `max_mesh_output_locations`, new       | 8        | The formula below, and at most `maxMeshOutputComponents / 4`                           | 31                             | 8, until it is known                           |
+| `max_mesh_multiview_view_count`        | 0        | `maxMeshMultiviewViewCount` with `multiviewMeshShader`, else 0. At most 32             | 4 with view instancing, else 0 | The vertex amplification count, 2, from #10804 |
+
+`max_mesh_output_locations` on Vulkan is computed instead of read from a table (Q8). `g` is the larger of the vertex and the primitive
+granularity:
+
+```text
+if g > 256 or memory < 32768: no mesh shaders
+for limit from 31 down to 8:
+    for all LV >= 1, LP >= 0 with LV + LP <= limit, and all NV, NP in 32, 64, .., 256:
+        if NV * LV + NP * LP <= 2048 and (roundUp(g, NV) * LV + roundUp(g, NP) * LP) * 16 > memory: try the next limit
+    return limit
+no mesh shaders
+```
+
+Multiples of 32 are enough, because wgpu's rule rounds to them. For powers of two up to 256, the results are the table in spec 5.2 plus
+the two cases of Q8. For a granularity that isn't a power of two, `g` has to be
+compared for every count from 1 to 256. Then the loop can also end without a value: with 32768 bytes, a granularity of 24, 48 or 192 rounds 256 up to more
+than 256, so not even 8 locations always fit, and the device gets no mesh shaders. With 65536 bytes, 24 and 48 give 31, and 192 gives 13. No report in the
+database has such a granularity.
+
+The subtraction must saturate, because of the drivers that report zeros. The two names for workgroup storage are a
+suggestion.
+
+D3D12's values leave room for the hidden grid (section 1.5). Metal's 16352 already leaves out the 16 bytes that `threadgroups_per_grid` costs and the
+16 of Xcode's mesh viewer, so it stays. Vulkan passes the view count on even without the feature today, so llvmpipe shows 1.
+
+The defaults stay 0 for devices without mesh shaders, as for other native limits. `using_recommended_minimum_mesh_shader_values`
+is updated to the baseline.
+
+An adapter only gets `EXPERIMENTAL_MESH_SHADER` if it reaches the whole baseline, including the fixed values:
+
+- **Vulkan**: a function `meets_mesh_baseline(&PhysicalDeviceMeshShaderPropertiesEXT) -> bool` next to the limits code (~1665), with every
+  comparison from spec 5, a granularity of at most 256, and a result of at least 8 from the formula above. Compare `max..WorkGroupCount[0..3]` one by one. Unit tests can
+  use the values from the database. The bits for subgroups are in section 1.13.
+- **D3D12**: the mesh shader tier is enough. The code currently uses the compute limits for task shaders (~962 to 1090);
+  the constants replace them.
+- **Metal**: require `MTLGPUFamily::Apple9` instead of Apple7, Mac2 or Metal3 (~1053).
+
+Creating a device: with the feature, wgpu-core checks nothing new, because the requested limits are compared with the adapter's as usual.
+A device with the feature but limits below the baseline is allowed: it is useless but safe.
+
+`ShaderRuntimeChecks`: rename `mesh_shader_primitive_indices_clamp` to `mesh_shader_output_checks`, and add
+`mesh_shader_output_zero_init`. This happens in step 2, because the options of all three naga backends, `naga-cli` and `naga-test` have the old name too.
+wgpu-hal reads both where it reads `task_shader_dispatch_tracking`:
+
+- Vulkan `vulkan/device.rs`: the options for SPIR-V.
+- D3D12 `dx12/device.rs` ~280 to 325, Metal `metal/device.rs` ~261.
+
+`PipelineCompilationOptions::zero_initialize_workgroup_memory` gets the sentence from spec 6.4, and one about the payload.
+
+`AdapterInfo` gets an `Option<MeshShaderPreferences>` with the values from spec 5.3. On Vulkan they are properties; what the other
+backends report has to be decided, so use `None` for unknown values.
+
+Everything that lists all fields breaks at compile time: the macros and the destructuring in `limits.rs`, `wgpu-info`, the
+WebGPU backend's conversion, `ShaderRuntimeChecks::all`, and the trace format through serde. The compiler finds them all. Old
+traces with mesh shaders don't load any more, which is fine.
+
+### 9.2 Pipeline creation
+
+`StageCompiler` already has the right order for each stage: resolve overrides, build the `Interface`, `check_stage`,
+`check_inlined_size`, then wgpu-hal. The maximums are numbers when `check_stage` runs.
+
+`EntryPointMeshInfo` (~292) becomes:
+
+```rust
+struct EntryPointMeshInfo {
+    max_vertices: u32,
+    max_primitives: u32,
+    topology: wgt::PrimitiveTopology,
+    vertex_locations: u32,      // LV, with the extra one for points
+    primitive_locations: u32,   // LP
+    uses_view_index: bool,
+}
+```
+
+Counting: 1 for each member, or `n` for `clip_distances` and `cull_distance` with `n` elements.
+
+Checks for a mesh or task stage, in this order:
+
+1. Every dimension of the workgroup size and the product: at most 128. The product with checked multiplication.
+2. `workgroup_storage_size`, now including `roundUp(16, payload)`, against the limit of the stage instead of
+   `max_compute_workgroup_storage_size` (~1870). `bool` counts 4 bytes, from the separate fix (section 1.7).
+3. Payload size, without rounding (Q17).
+4. The payload type matches the previous stage's (section 1.1), compared as described below.
+5. `max_vertices` and `max_primitives` from 1 to 256.
+6. The two conditions of spec 5.2, in `u64`. With a multiview mask: `EXPERIMENTAL_MESH_SHADER_MULTIVIEW`, the highest layer against
+   `max_mesh_multiview_view_count`, and the rule with `VC`, which also covers workgroup memory. `MULTIVIEW`, `SELECTIVE_MULTIVIEW` for masks with gaps, and
+   `max_multiview_view_count` are checked for all render pipelines (`device/resource.rs` ~5310, in #10804).
+7. The rules for vertex outputs and `max_inter_stage_shader_variables`, applied to `V` and `P` together, including the deductions in
+   `validation/shader_io_deductions.rs` (Q7).
+8. The topology, as today.
+9. Nothing new for `primitive_index`, `draw_index` and `view_index`: naga checks `PRIMITIVE_INDEX`, `DRAW_INDEX` and `MULTIVIEW` for each input and output with
+   these built-ins (`valid/interface.rs` ~260), and `wgpu-naga-bridge` sets them from the features. The frontend requires `enable primitive_index;` and
+   `enable draw_index;` (`parse/conv.rs` ~155), also for a member of `P`.
+10. `draw_index` isn't used with a task stage. naga checks this through the payload, which must be
+    there exactly if there is a task stage, so it follows from 4.
+
+Add an error variant for each to `StageError`, with the values and the name of the limit.
+
+Payload comparison. Reuse `RayTracingPayloadType` with `from_naga` (`validation.rs` ~382 to 460), and give it a name that fits both uses. It describes a type without
+names, with offsets, sizes and strides, so two payloads match exactly if the values are equal. `StageIo::task_payload_size` becomes an `Option` of
+it, next to the size for the error message. C01 and C02 test it.
+
+Fragment inputs: `InterfaceVar` gets its interpolation from the binding. Per-primitive inputs match only per-primitive outputs, and
+the other way round (`WrongPerPrimitive`). `primitive_index` in a fragment shader of a mesh pipeline needs it in `P` (`InvalidPrimitiveIndex`).
+`MissingPrimitiveIndex` is gone since step 2 (section 1.12). A fragment shader without a mesh or vertex stage before it can't happen.
+
+`primitive.topology` and `strip_index_format` need no new code. wgpu-core requires the matching list topology, and rejects an
+index format for topologies that aren't strips (`resource.rs` ~4927).
+
+### 9.3 Draws
+
+`draw_mesh_tasks` (`command/render.rs` ~3151 to 3195, `bundle.rs` ~1240): the limits depend on whether the pipeline has a task
+stage. Per dimension 65535. The product is checked with `checked_mul` or `u64`, against 2^22 for task shaders or
+`max_mesh_workgroup_total_count` without one. An error names the limit.
+
+wgpu-hal passes the limits of the mesh grid to naga as `TaskDispatchLimits` (65535 for each dimension,
+`max_mesh_workgroup_total_count` in total). Use the device's limits, not the adapter's, so that shaders behave the same
+on every adapter.
+
+A mesh draw while a pipeline statistics query with `VERTEX_SHADER_INVOCATIONS`, `CLIPPER_INVOCATIONS` or `CLIPPER_PRIMITIVES_OUT` is active is an
+error (Q4). Fragment and compute counters are allowed. `BeginPipelineStatisticsQuery` is handled at ~2607, so the render pass state has to
+remember the active query's types. Only Vulkan exposes the feature. Put the check into one function and call it for direct, indirect, multi and count draws.
+
+Bundles need it as well: `execute_bundle` (`command/render.rs` ~3530) replays the draws without going through those functions. Give `RenderBundle` a
+`has_mesh_draws: bool`, set when the bundle is finished if it contains a direct or indirect mesh draw, and check it in `execute_bundle`. The bundle itself
+can't know which query will be active.
+
+`validate_mesh_draw_multiview` (`command/draw.rs` ~176) goes away: the pipeline is checked when it is created, and a pass only accepts pipelines
+with its own mask.
+
+Metal: `draw_mesh_tasks` needs the workgroup sizes of both stages (`metal/command.rs` ~1611 to 1744). That stays, including the
+ICB code.
+
+### 9.4 Indirect draws and other handed-over work
+
+**Handed over**: the wgpu manager does this on trunk with the current shader syntax, because none of it needs the rework. The prototype doesn't
+implement it. The results are merged into the branch, as are #11379 and #9679 (section 2.1). The full text is in
+`.manager/indirect-draws-handover.md`, with the draft of the design in `.manager/mesh-shaders-indirect-draft.md`.
+
+| Part                                                                                     | What the prototype needs from it                                                                 |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Two bugs with root constants on D3D12                                                    | `num_workgroups.z` is right in direct mesh draws, and constants are right after an indirect draw |
+| Multi-draws keep together                                                                | A mesh multi-draw is never split, so `draw_index` never starts again                             |
+| Validation of indirect mesh draws (#9124), on top of #11379 and #9679                    | The rules below                                                                                  |
+| `draw_index` on D3D12                                                                    | `draw_index` in task shaders, and in mesh shaders without a task shader                          |
+| Research on `draw_index` on Metal                                                        | Only the answer                                                                                  |
+| Subgroups on Vulkan (section 1.13), and Metal's mesh grid totals, which are one too high | Correct features and limits. The wgpu manager asks the user before starting these                |
+
+**Rules**, all **decided**:
+
+- The limits are those of the first stage, from the device. A grid over them becomes an empty draw and keeps its place in a multi-draw.
+- More than 65535 draws in one mesh multi-draw is a validation error, for the fixed count and for `max_count`. 2^16 - 1 is the smallest
+  `maxDrawIndirectCount` that Vulkan allows with `multiDrawIndirect`.
+- A mesh multi-draw is never split. 65535 draws take 1572840 bytes on D3D12, more than today's buffer, so the buffers must be larger there.
+- The draw count is clamped on the GPU where the device has a limit, which is Vulkan. D3D12 and Metal take the smaller of the count and `max_count`
+  themselves.
+- On Vulkan devices without `multiDrawIndirect`, `SHADER_DRAW_INDEX` isn't offered together with mesh shaders, and `MULTI_DRAW_INDIRECT_COUNT` isn't offered at all.
+  wgpu-hal issues single draws there, so each would have a `draw_index` of 0, and the device's limit would clamp every count to 1.
+- Without `InstanceFlags::VALIDATION_INDIRECT_CALL`, there is neither a check of the grids nor a clamp. A grid over a limit and a count over the device's
+  limit are then undefined behavior, and the flag's documentation has to name both.
+
+**What is left for the prototype**:
+
+- The validation gets its limits from `max_task_*` and `max_mesh_*`. Those that are fixed now become the constants of section 9.1: 65535 per
+  dimension, and 2^22 in total for task grids. The mesh total stays `max_mesh_workgroup_total_count`.
+- The rewritten HLSL entry points read `num_workgroups` and `draw_index` where the handed-over work puts them (section 8.2).
+- The tests with the current syntax are ported (the test plan's section 10).
+
+The limits don't depend on the number of views, so multiview changes nothing here.
+
+## 10. Steps
+
+Each step builds on its own and passes `cargo clippy --all-targets --all-features`, `cargo fmt` and the naga tests, unless noted. "Tests"
+means those from `mesh-shader-rework-tests.md` for that part.
+
+This table is the order that counts. The spec and the test plan refer to it. The numbers are names, not the order: step 9 comes before step 6, because every GPU test
+needs its limits. "All of W" means every test of that group with priority M; those with
+priority S should follow before step 13.
+
+Mesh shaders don't work on any GPU between steps 2 and 6, and on D3D12 and Metal until steps 7 and 8. In that time, every test that contains a
+shader with the old syntax is marked as skipped, in one commit in step 2. Nothing else may break.
+
+| Skipped in step 2                                                                                                                                                     | Ported in |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| The cases for mesh shaders in `naga/tests/naga/wgsl_errors.rs`                                                                                                        | Step 3    |
+| `tests/tests/wgpu-validation/api/mesh_shader.rs`, on the noop backend. The two tests about binding visibility have no shader and keep running                         | Step 10   |
+| `tests/tests/wgpu-gpu/`: `mesh_shader`, the mesh cases of `primitive_index.rs` and `draw_index.rs`, and `multiview/mesh.wgsl` of #10804. Also the mesh shader example | Step 11   |
+| The tests of the handed-over work, including I18 and I20 on the noop backend                                                                                          | Step 12   |
+
+| Step | What                                     | Depends on                        | Can run next to   |
+| ---- | ---------------------------------------- | --------------------------------- | ----------------- |
+| 0    | Lift the lavapipe skip (R01)             |                                   | 1                 |
+| 1    | Base pull requests                       |                                   | 0                 |
+| 2    | IR, flags, and removal of the old design | 0, 1                              |                   |
+| 3    | WGSL frontend and WGSL backend           | 2                                 | 4, 9              |
+| 4    | Validator                                | 2, and 3 to finish                | 3, 9              |
+| 4b   | Check of `view_index` (chosen for now)   | 3, 4                              | 5 to 10           |
+| 5    | Uniformity                               | 3, 4                              | 4b, 6 to 10       |
+| 6    | Shared pass, then SPIR-V                 | 3, 4, 9                           | 4b, 5, 10         |
+| 7    | HLSL                                     | 6                                 | 4b, 5, 8, 10      |
+| 8    | MSL                                      | 6                                 | 4b, 5, 7, 10      |
+| 8b   | Early benchmark on an M3                 | 8                                 | 4b, 5, 7, 9 to 12 |
+| 9    | Limits and features                      | 2                                 | 3, 4, 4b, 5       |
+| 10   | wgpu-core validation                     | 4, 9, and the separate `bool` fix | 4b to 8           |
+| 11   | GPU tests, example and documentation     | 4b to 10                          |                   |
+| 12   | Indirect draws with the new shaders      | 11, and all of section 9.4        | 13                |
+| 13   | Benchmarks                               | 11                                | 12                |
+| 14   | Removing checks and zeroing              | 13                                |                   |
+
+**Step 0: lavapipe.** Remove the skip for vendor `0x10005` from the existing tests, with the current design (R01). If CI fails, limit the skip to
+the old Mesa versions. This comes first for two reasons: afterwards, CI has a GPU test of mesh shaders at all, and a failure found
+now is lavapipe's or CI's, not the prototype's. It is a small change against trunk, and useful without the prototype. The second part of R01,
+the shader that reads the index before a barrier, can use the current syntax too. In the same step, add the two validator runs from
+the test plan's section 2.2: `spirv-val --target-env vulkan1.3`, and DXC with `-O3`.
+
+With `--target-env vulkan1.3`, `spirv-val` rejects all six of today's mesh snapshots (VUID-StandaloneSpirv-None-10684, #7696), because naga puts `Offset` and
+`ArrayStride` on types of workgroup variables. S15 and S17 will still have such types. **Decided**: don't write a fix here. #11173 covers mesh shaders, and #11034
+covers a part. Both are open and have conflicts. wgpu-hal already hides the error. Until a fix lands, the run ignores this VUID and no other.
+Don't just filter the message: `spirv-val` reports only one error per module, so this one can hide another. When a module hits it, validate a copy without these decorations on the types of workgroup variables as well.
+
+**Step 1: base pull requests.** Section 2.1, on `mesh-shader-rework-master` itself, including the fix for section 1.8 with a test: a module with a non-uniform barrier, validated
+without the uniformity flag, that needs inlining. _Done when_ all existing naga tests pass, including those of the merged pull requests.
+
+**Step 2: IR.** Sections 4 and 3.1. Files: `naga/src/ir`, `proc`, `common/wgsl/to_wgsl.rs`, `compact`, `back/pipeline_constants.rs`, `inline/adjust.rs`, all matches from
+section 4.3, and the few uses in `wgpu-core/src/validation.rs`. Delete the old attributes, built-ins, wrappers and
+`analyze_mesh_shader_info`. The backends return a "not implemented" error for the new statements.
+The validator checks the handles, expression types and stages of the new statements and accepts them otherwise, without the placement rules, the setter rules and the rules for `V` and `P`, which come
+in step 4. Step 3 needs that, because its tests have shaders that must be accepted (W22, W31, I14). It is safe, since no backend can write such a shader yet. Resolve overrides as in section 1.19. Rename
+`mesh_shader_primitive_indices_clamp` and add `mesh_shader_output_zero_init`, in `ShaderRuntimeChecks`, wgpu-hal and all places in naga that have it, since steps
+6 to 8 need both flags. Remove `MissingPrimitiveIndex` from wgpu-core (section 1.12), which B14 needs. The other mesh checks in
+wgpu-core stay as they are until step 10, but read the new `MeshStageInfo`. The SPIR-V frontend maps `PerPrimitiveEXT` to the interpolation. Delete the snapshots of mesh shaders. _Done when_ everything compiles, I08 and I12 pass on modules built by hand, and no other snapshot changed, except the IR of fragment shaders with per-primitive inputs.
+
+**Step 3: frontend.** Section 5 and the WGSL backend. Rewrite the inputs from section 3.4 under the names of the test plan's section 7, and enable only
+the IR and WGSL output. _Done when_ W01, W02, W07, W08, W12, W22, W27 and W31 pass, I14 passes for S01 to S24, and every error of section 5.3 has a test.
+
+**Step 4: validator.** Sections 6.1, 6.2 and 6.4, section 1.17, and the quad operations of section 1.13. It needs only the IR, and can use modules built by hand until
+step 3 is merged. `view_index` is rejected in task shaders and accepted in mesh shaders. _Done when_ the rest of W, I01, I02, I03, I19 and V01 pass.
+
+**Step 4b: check of `view_index`.** Section 6.5. Multiview works without it, but undefined behavior is then possible, so say so in the feature's
+documentation until this is done. Update the comment of `ShaderRuntimeChecks::uniformity_analysis`: turning it off also turns off the rules of spec 3.6, and breaking
+them is undefined behavior. _Done when_ V02 to V10 pass.
+
+**Step 5: uniformity.** Section 6.3. Update the comment of `ShaderRuntimeChecks::uniformity_analysis`: the caller must also guarantee that
+the arguments of `setMeshOutputs` and `emitMeshTasks` are the same in all invocations. The comment recommends turning the flag off for shaders that were translated from SPIR-V or
+other languages. For mesh shaders, say that this is only safe if the original shader followed both groups of rules. Vulkan and D3D12 require the uniform arguments as well, but
+SPIR-V has no rules like spec 3.6, so a translated shader may break those without its author knowing. naga's SPIR-V frontend has no mesh shaders, so this is about WGSL that other tools write. _Done when_ all of U passes, including U05 and U06 (section 1.10), and U11 to U13.
+
+**Step 6: shared pass and SPIR-V.** Sections 7 and 8.1. The pass alone has no output to look at, so SPIR-V belongs to
+the same step. Do it in three commits: inlining, checks and zeroing with unit tests on the IR, then the backend. This is the
+largest step. If one agent can't do it, split after the unit tests. _Done when_ I04 to I07, I09, I10 and I13 pass, the SPIR-V output of all of S passes
+both spirv-val runs, the SPIR-V of V20 does too, and R01, X05, X06 and all of B except B01 pass on lavapipe. B01 needs the example, which step 11 ports. Getting
+pixels here, before the other backends start, is worth porting the test harness early. These tests don't depend on the new checks in wgpu-core
+(step 10), because all their pipelines are valid.
+
+**Step 7: HLSL.** Section 8.2, and sections 1.2, 1.5, 1.9 and 1.23. _Done when_ the HLSL output of all of S and V20 that supports HLSL
+passes DXC with `-Od` and `-O3`, S19 also with shader model 6.9, V22 passes, and R02, R04, R07 and all of B except B01 pass on WARP. B14
+decides there whether unread outputs can stay (section 1.12).
+
+**Step 8: MSL.** Section 8.3. _Done when_ the MSL output of all of S compiles, B except B01 passes on an M3, and the open questions of
+section 1.16 are answered there as far as possible (O09, O11, G05, L03, L13 and V19 help).
+
+**Step 8b: early benchmark.** A small part of step 13, so that a problem shows early: P01 with 64/124 and workgroup sizes 64 and 128 on an M3, against trunk, and
+the same with each of the two flags off (P03 and P04, without the temporary builds). If the checks or the zeroing cost more than a few percent of the GPU time,
+or the new design is slower than trunk, report it before going on. Benchmarks need the machine to themselves. _Done when_ the numbers are in the progress table.
+
+**Step 9: limits and features.** Section 9.1 for `wgpu-types`, all adapters, `wgpu-info` and `wgpu-naga-bridge`. wgpu-core's uses
+of the removed limits switch to the constants here, so that it compiles.
+The base's validation of indirect draws uses some of them too (section 9.4). Check the subgroup rule of section 1.13 and Metal's grid totals, and add
+what the branch doesn't have.
+Go through the 28 Vulkan properties as in spec 5.3, and put the result there as a table: covered by the baseline, exposed, or irrelevant.
+_Done when_ all of H, C28 and C29 pass, and that table exists.
+
+**Step 10: wgpu-core.** Section 9.2 and all of 9.3, because O31 also needs indirect, multi and count draws and bundles. The tests need no GPU: the noop backend is enough if it reports the
+mesh shader feature. It includes the checks for multiview. Port `tests/tests/wgpu-validation/api/mesh_shader.rs`, whose four draw tests become V11. _Done when_ the rest of C, O31, V11 to V14 and V21 pass.
+
+**Step 11: GPU tests, example, documentation.** Port `tests/tests/wgpu-gpu/mesh_shader`, the example, and
+`wgpu/src/documentation/extensions/mesh_shading.rs`, and add changelog fragments. `view_index` no longer works in task shaders, so change
+#10804's `wgpu/src/documentation/extensions/multiview.rs` and the comment of `Features::MULTIVIEW`, which says "vertex, fragment, task and mesh shaders". The first should also
+name the rules of spec 3.6. _Done when_ B (now with B01), L, O, X and R pass with priority M, and G
+without its indirect draws, on lavapipe and WARP in CI and on an Apple9 or newer Mac by hand.
+
+V15 to V19 need multiview, so they run on WARP, on a Mac and on a real Vulkan device. lavapipe doesn't support it.
+
+**Step 12: indirect draws with the new shaders.** What is left of section 9.4: port the tests of the handed-over work to the new syntax, including I18 and I20, and check that the
+validation uses the new limits. If a branch of the wgpu manager isn't ready, wait for it. Don't write a second version. _Done when_ I15 to I18, I20, G09 to G14, G17 to G22, G24 and G25 pass.
+
+**Step 13: benchmarks.** The full set: P01 to P08, and the device pack D. Compare with trunk on at least Apple, NVIDIA, AMD and one mobile GPU.
+
+**Step 14: removing checks.** Section 7.6, only where step 13 shows a cost. _Done when_ I11 and X02 pass.
+
+### Estimates
+
+Only for the parts that were added to the plan. Rough, in lines. The handed-over work isn't included.
+
+| Part                                             | Source     | Tests              |
+| ------------------------------------------------ | ---------- | ------------------ |
+| Multiview, first stage (steps 2, 4, 8, 9 and 10) | 100 to 150 | 250                |
+| Check of `view_index` (step 4b)                  | 560        | 500                |
+| Indirect draws with the new shaders (step 12)    | 20 to 50   | 150, mostly ported |
+
+Snapshots: each backend step creates the ones for its own backend. Nobody regenerates another backend's. After step 8 one
+full run must produce no changes.
+
+## 11. Changes to the spec that don't need a decision
+
+Done. The spec has all of them, in sections 3.3 and 5.2.
+
+## 12. Not verified
+
+No naga or wgpu code was compiled or run for this plan. Small HLSL shaders were compiled with DXC 1.9.0.5512 (sections 1.2, 1.5, 1.9, 1.23 and 8.2). Open are:
+
+- Section 1.12: that D3D12 accepts outputs that nobody reads. This comes from its specification. B14 checks it.
+- Section 1.5: that `num_workgroups` behind a task shader is the emitted grid on Vulkan and Metal. G14 checks it.
+- Section 1.24: that the payload is ordered across a barrier in practice. O34 checks it.
+- Section 1.9: whether newer versions of DXC still crash.
+- Spec 3.3: that Metal promises the order of primitives. It is tested on an M3 only, and Apple hasn't confirmed it. That D3D12's "redundant shader invocations" are about vertex
+  caching is an assumption.
+- Section 1.16: everything on Metal that is listed there.
+- Spec 3.3: that a filled triangle with a corner at `(0, 0, 0, 0)` draws nothing. No API promises it. O04 and O07 check it.
+- Section 8: all shader output. It is based on current snapshots and the specifications.
+- Section 6.5 and spec 5.2, multiview: nothing ran on a Vulkan device. D3D12's checks come from the specification. Metal's output size with two
+  views is unknown.
+- Section 9.4: the handed-over work. It comes from reading code. How #9679 and #11379 work together on Metal wasn't checked either.
+- 2.1: the combined base. The merges were only compared as text.

@@ -11,6 +11,7 @@ Labels used below:
 
 - **Decided**: agreed on, change only deliberately.
 - **Research**: needs facts or measurements first.
+- **Chosen for now**: used in the prototype. The user will check it later.
 
 ## 1. Goals
 
@@ -30,7 +31,6 @@ Not goals for this draft:
 - Landing in wgpu. The first implementation is a prototype.
 - Apple devices without hardware mesh shaders (before Apple9), and Intel Macs. **Decided**
 - Mesh shader queries. **Decided**
-- Multiview. Deferred, see section 11. **Decided**
 
 ## 2. Example
 
@@ -97,11 +97,20 @@ fn fs_main(vertex: VertexOutput, primitive: PrimitiveInput) -> @location(0) vec4
 
 ## 3. WGSL extension
 
-`enable wgpu_mesh_shader;` enables everything in this section. An upstream version would be
-called `mesh_shader`.
+`enable wgpu_mesh_shader;` enables the attributes, functions and the address space in this section, and `cull_primitive`. An upstream version would be
+called `mesh_shader`. Built-ins that also exist without mesh shaders keep their own conditions, in every stage:
+
+| Built-in          | Extension                 | Feature in wgpu     |
+| ----------------- | ------------------------- | ------------------- |
+| `primitive_index` | `enable primitive_index;` | `PRIMITIVE_INDEX`   |
+| `draw_index`      | `enable draw_index;`      | `SHADER_DRAW_INDEX` |
+| `clip_distances`  | `enable clip_distances;`  | `CLIP_DISTANCES`    |
+| `view_index`      | none                      | `MULTIVIEW`         |
 
 Task and mesh shaders may use everything that compute shaders may use, including workgroup
-memory, storage writes, atomics, barriers and subgroup operations.
+memory, storage writes, atomics, barriers and subgroup operations. The exception is quad operations (`quadBroadcast`, `quadSwapX` and
+so on), which are an error in both stages on all backends. **Chosen for now** Several Vulkan drivers report `quadOperationsInAllStages` as false, and the specification doesn't
+clearly say what that means for task and mesh shaders.
 
 ### 3.1 The `task_payload` address space
 
@@ -145,12 +154,17 @@ Placement rules (**Decided**):
 Every invocation therefore reaches the call, in uniform control flow, without needing a separate
 check. Functions called by the entry point may return wherever they like.
 
+Code that never finishes before the call, such as `loop {}`, is not an error. naga's loop bounding makes such
+a loop finite, so the shader formally still reaches the call. In practice the system stops it first, like any shader that hangs. The
+same goes for `setMeshOutputs`. **Decided**
+
 Other rules:
 
 - All three arguments must be uniform. Otherwise it is a shader-creation error, which
-  `@diagnostic` can't turn off.
+  `@diagnostic` can't turn off. Native users can turn the analysis off with `ShaderRuntimeChecks`, and must then
+  guarantee it themselves.
 - Payload writes made by any invocation before the call are visible to the mesh shaders.
-- If the grid exceeds a limit from section 5, an implementation may make it empty or cap it to a grid
+- If the grid exceeds a limit from section 5, as requested for the device, an implementation may make it empty or cap it to a grid
   within the limits. wgpu makes it empty. **Decided**
 - An empty grid is valid and dispatches nothing.
 
@@ -171,18 +185,30 @@ For example, `@mesh(triangles) @vertices(64, VertexOutput) @primitives(124, Prim
 **Decided**
 
 It has `@payload(variable)` exactly when the pipeline has a task shader, so it can't have a payload
-without one. The types on both sides must have the same size. **Decided**
+without one. **Decided**
+
+The payload types on both sides must be the same, ignoring the names of structures and members. **Decided** The same
+size is not enough:
+
+- Vulkan has no rule for matching payloads of different types. The offsets that naga writes don't help either: Mesa's drivers
+  ignore them, and RADV and Intel place the members differently. A type with other members could therefore read the
+  wrong bytes.
+- Padding is never written, and a `bool` with a value other than 0 or 1 has no defined meaning.
+
+This could be relaxed to "the same size" later, by having naga lower every payload to an array of `u32`. Nothing should count
+on that.
 
 `topology` is `triangles`, `lines` or `points`. `points` is part of the first version, as a separate
 feature because D3D12 doesn't support it. It also uses up one output location per vertex, see section
 5.2. **Decided**
 
 `max_vertices` and `max_primitives` are override-expressions of type `u32` or `i32`, must be
-greater than 0, and are subject to the limits in section 5. Section 5.2 limits the number of locations
+greater than 0, and are subject to the limits in section 5. A constant of 0 or below is a shader-creation error. If the value depends on an override, it is a
+pipeline-creation error. Section 5.2 limits the number of locations
 in `V` and `P`.
 
 `V` meets the requirements for a structure returned by a vertex shader, including a
-`@builtin(position)` member.
+`@builtin(position)` member. `@interpolate(per_primitive)` is an error in `V`, as it is on the outputs of a vertex shader.
 
 `P` is optional, because most shaders are expected not to need it. **Decided** Every member has
 one of:
@@ -193,7 +219,8 @@ one of:
 | `@builtin(cull_primitive)`                 | `bool`                               | If true, the primitive is not rasterized |
 | `@builtin(primitive_index)`                | `u32`                                | The fragment shader's `primitive_index`  |
 
-`primitive_index` is an output so that fragment shaders that use it also work with mesh pipelines.
+`primitive_index` is an output so that fragment shaders that use it also work with mesh pipelines. Writing it needs the same extension and feature as
+reading it.
 **Decided**
 
 Every `@location` member must spell out `@interpolate(per_primitive)`, so that a structure can be
@@ -220,11 +247,14 @@ Other rules:
 
 - Both arguments must be uniform, with the same error rules as `emitMeshTasks`. Every
   invocation therefore knows the counts, which makes the later checks cheap. **Decided**
-- Each count is clamped to its declared maximum.
+- Each count is clamped to its declared maximum. A constant above it is not an error. **Decided**
 - With zero vertices, no primitives are output.
 - With a count of zero, invocations still run to completion. See the note in section 12. **Decided**
 - All output vertices, primitives and primitive indices start zeroed. A primitive whose indices
   are never set uses vertex 0 for each corner.
+- An unwritten vertex is therefore at `(0, 0, 0, 0)`. What a primitive with such a corner draws isn't specified, but it never accesses memory out of
+  bounds or shows uninitialized data. A filled triangle with such a corner has no area, so we expect that it draws nothing, and test that. No API
+  promises it.
 - Writes to outputs after the call are ordered after the zeroing. The call is not a
   `workgroupBarrier`, and shaders must not rely on it as one.
 
@@ -245,16 +275,39 @@ Other rules:
   `setVertex` needs the same vertex type, `setPrimitive` the same primitive type, and
   `setPrimitiveIndices` the same topology. Nothing else has to match, including the maximum counts.
   **Decided**
+- A function that uses two different vertex types, primitive types or topologies, directly or through other functions, is an error, even if nothing calls it.
 - If `i` is not less than the count, the write is either dropped or goes to another element that
   is in range.
 - A vertex index in `setPrimitiveIndices` that is not less than the vertex count is replaced by
   some valid index. With zero vertices there would be none, but then there are no primitives either,
   so there is no index to replace. **Decided**
+- Constant indices that are out of range are not an error. They follow the same two rules. **Decided**
 - Two writes to the same element from different invocations without a `workgroupBarrier` between
   them are a data race. The element then holds a mix of the written values, but never
   uninitialized data.
 - Outputs can't be read back. A shader that needs to read its vertices, for example to compute
   face normals, keeps them in its own workgroup array.
+
+#### Order and number of runs
+
+**Order of primitives. Decided.** Primitives are drawn in this order:
+
+- within a workgroup: by index;
+- between mesh workgroups, if the pipeline has no task shader: by workgroup;
+- between task workgroups: by workgroup, with everything that they emit;
+- between draws, including those of a multi-draw: by draw.
+
+The one exception is mesh workgroups that come from the same task workgroup. Their order is undefined, because D3D12 allows any.
+
+Metal is **tested on an M3, waiting for Apple**. It kept the order at every level in all tests, but Apple only documents it between draws and
+between the triangles of a draw, and doesn't say what that means for mesh workgroups.
+
+**Number of runs. Decided.** Each task and mesh workgroup runs once. With multiview, each runs at least once and at most once per view, so its storage writes
+and atomics may happen more than once.
+
+D3D12 doesn't firmly promise a single run. Its view instancing specification says that the work before the rasterizer "may include redundant
+shader invocations". We assume that this is about vertex caching and doesn't apply to mesh shaders. On an M3, every workgroup ran once
+without multiview. With 2 views, mesh workgroups ran once per view, and task workgroups once.
 
 ### 3.4 Fragment shaders
 
@@ -262,7 +315,9 @@ Other rules:
   `@per_primitive` attribute. **Decided**
 - It can't be combined with a sampling parameter, and integer types don't also need `flat`.
 - Such an input must match a member of `P` in location, type and interpolation.
-- `@builtin(primitive_index)` can be used in a mesh pipeline only if `P` contains it.
+- `@builtin(primitive_index)` can be used in a mesh pipeline only if `P` contains it. The reverse is fine: a mesh shader may write
+  it without the fragment shader reading it, so one mesh shader works with normal and with debug fragment shaders. **Decided** Both stages need
+  `enable primitive_index;` and its feature.
 
 ### 3.5 Built-in inputs
 
@@ -270,10 +325,106 @@ Other rules:
 | --------------------------- | ---- | ------------------------------------------ |
 | Compute and subgroup inputs | yes  | yes                                        |
 | `draw_index`                | yes  | only without a task shader in the pipeline |
-| `view_index`                | no   | no, until multiview is designed            |
+| `view_index`                | no   | yes, with the rules in section 3.6         |
+
+`draw_index` and `view_index` also need what the table at the start of section 3 says.
 
 With a task shader, `workgroup_id`, `global_invocation_id` and `num_workgroups` in the mesh
 shader refer to the grid dispatched by that task shader workgroup.
+
+`draw_index` is uniform in both stages. **Decided** As everywhere in WGSL, a structure parameter counts as one value, so
+it is non-uniform if any of its members is.
+
+### 3.6 `view_index` in mesh shaders
+
+**Chosen for now**, the whole section.
+
+With multiview, one draw renders to several array layers. `view_index` is the layer that the current invocation renders to. It
+is 0 in a pipeline without multiview.
+
+An implementation may run a mesh shader once for each view, or once for all views while duplicating only what depends on
+the view. Both must give the same primitives, so these must not depend on `view_index`:
+
+1. The arguments of `setMeshOutputs`.
+2. The index `i` of `setVertex`, `setPrimitive` and `setPrimitiveIndices`.
+3. The value of `setPrimitiveIndices`, and whether the call runs.
+4. An index into a variable in the `workgroup`, `private`, `function` or `task_payload` address space, or into a value that isn't a
+   constant. A `let` that holds a constant counts as one, and so does a part of a constant, such as `OFFSETS[i]` in `OFFSETS[i][view]`.
+
+Breaking a rule is a shader-creation error, which `@diagnostic` can't turn off.
+
+Everything else may depend on it: all members of `V` and `P` including the position and `cull_primitive`, whether `setVertex` and
+`setPrimitive` run, and indices into uniform buffers, storage buffers, immediates, binding arrays and constants.
+
+```wgsl
+struct Camera { view_proj: array<mat4x4<f32>, 2> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+
+@mesh(triangles) @vertices(64, V) @primitives(124) @workgroup_size(64)
+fn ms_main(@builtin(view_index) view: u32, @builtin(local_invocation_index) i: u32) {
+    setMeshOutputs(64, 124);
+    setVertex(i, V(camera.view_proj[view] * position(i)));   // allowed
+    setVertex(i + view, V());                                // error: rule 2
+    setPrimitiveIndices(i, vec3(0, 1, view));                // error: rule 3
+}
+```
+
+A value depends on `view_index` if:
+
+- it is computed from `view_index` or from another value that depends on it;
+- it is loaded with an index that depends on it;
+- it is read in any way from a `workgroup`, `private` or `function` variable that a dependent operation writes to. The order of the operations doesn't
+  matter;
+- it is the result of an atomic, subgroup or ray query operation that is dependent;
+- it is the result of a function that returns a dependent value, or returns in dependent control flow.
+
+An operation is dependent if any of its operands is, if its pointer is, or if it runs in dependent control flow. That goes for every operation that can
+write to a variable, not only for assignments:
+
+- All operands of an atomic operation count. The comparison value of `atomicCompareExchangeWeak` decides whether the variable is written.
+- Every ray query function that takes a pointer to the query may write to it, and all results are read from it. A query that was initialized with a dependent
+  ray, or inside `if view == 1`, is therefore dependent as a whole.
+- A function that is called with a pointer writes to the variable behind it if its body does.
+
+```wgsl
+atomicCompareExchangeWeak(&a, view, 1u);
+workgroupBarrier();
+setPrimitiveIndices(0, vec3(0, 1, atomicLoad(&a))); // error: rule 3
+```
+
+Control flow depends on it:
+
+- inside an `if`, `switch` or `loop` whose condition does, including a `break if`;
+- in the whole of the `switch` or loop that a `break` in dependent control flow leaves;
+- in the whole of the loop that a `continue` in dependent control flow continues, also from inside a `switch`;
+- after a `return` in dependent control flow, and in the whole of every `switch` and loop around it.
+
+For example, the indices below are an error, because one view may skip them:
+
+```wgsl
+switch un.x {
+    case 0: {
+        if view == 1 { break; }
+        setPrimitiveIndices(0, vec3(0, 1, 2)); // error: rule 3
+    }
+        default: {}
+}
+```
+
+A `for` loop with a setter inside `if view == 1` is also an error, because its counter is then written in dependent control flow. Moving the
+`if` into the loop, around the setter, fixes it.
+
+A `break` that depends on the view makes the loop's counter dependent too, so indexing a local array with it is an error (rule 4). This happens in culling code
+that tests 8 corners against the camera of each view and stops at the first one outside. Removing the `break` works, and so does a `const` array or a uniform buffer for the corners.
+
+Three consequences:
+
+- **Uniformity isn't the same thing.** `view_index` counts as non-uniform, so most uses in `setMeshOutputs` are already errors. But
+  `workgroupUniformLoad` returns a uniform value that can still depend on the view.
+- **Storage memory isn't tracked.** A value written to a storage buffer and read back doesn't count as dependent. D3D12 has the
+  same rule. Storage writes can happen up to once for each view (section 3.3).
+- **Native users can turn the check off**, together with the uniformity analysis: `ShaderRuntimeChecks::uniformity_analysis` covers both, and also the uniform
+  arguments of `setMeshOutputs` and `emitMeshTasks`. The shader must then follow all of these rules itself. Otherwise the behavior is undefined.
 
 ## 4. Host API
 
@@ -286,42 +437,79 @@ The existing API stays:
 
 Pipeline creation additionally checks:
 
-- The payload is present on both sides or neither, with equal sizes.
+- The payload is present on both sides or neither, with the same type (section 3.3).
 - `primitive.topology` is the list topology that matches the shader's: `TriangleList`, `LineList` or
   `PointList`. `primitive.strip_index_format` is `None`. wgpu-core already checks both, and the checks
   stay. **Decided**
-- Fragment inputs match `V` and `P`, including per-primitive interpolation.
+- Fragment inputs match `V` and `P`, including per-primitive interpolation. A `primitive_index` that the fragment shader reads must
+  be in `P`.
 - The limits in section 5, after overrides are resolved.
 
-Indirect draws need the same validation as indirect dispatches, but against the task or mesh grid
-limits, depending on the pipeline (#9124). An invalid grid becomes empty. This work should follow
-the planned change of wgpu's indirect draws to match Chrome's API.
+With a `multiview_mask`, it also checks (**chosen for now**):
+
+- The device has `MULTIVIEW` and `EXPERIMENTAL_MESH_SHADER_MULTIVIEW`. A mask with gaps, or one that doesn't start at layer 0, also needs
+  `SELECTIVE_MULTIVIEW`.
+- The highest layer in the mask is less than `max_multiview_view_count`, as in every pipeline, and less than `max_mesh_multiview_view_count`.
+- The rule in section 5.2 with the view count.
+
+A mesh draw while a pipeline statistics query with the vertex or clipper counters is active is an error, because Vulkan forbids those
+(VUID-vkCmdDrawMeshTasksEXT-pipelineStatistics-07076, and the same for the indirect commands). This covers direct, indirect, multi and count draws,
+and render bundles that contain any mesh draw. Queries for fragment and compute invocations stay allowed. **Decided**
+
+Indirect draws are validated on the GPU (#9124). **Decided**
+
+- The limits are those of the first stage: the task grid if the pipeline has a task shader, otherwise the mesh grid. They
+  come from the device, not the adapter.
+- A grid over a limit becomes an empty draw. In a multi-draw, only that draw becomes empty, and the `draw_index` of the others
+  doesn't change.
+- More than 65535 draws in one multi-draw is a validation error, both for a fixed count and for `max_count`. 2^16 - 1 is the smallest
+  `maxDrawIndirectCount` that Vulkan allows with `multiDrawIndirect`.
+- A multi-draw is never split, and `draw_index` never starts again within one. It tells a draw which work is its own.
+- If the draw count in a count buffer is above `max_count`, `max_count` draws run. Where the device has a limit for the count, wgpu also clamps it on
+  the GPU, because Vulkan forbids a higher count even if `max_count` is lower.
+- Turning off `InstanceFlags::VALIDATION_INDIRECT_CALL` turns the validation on the GPU off, and with it the clamp of the count. Two things are then
+  undefined behavior: a grid over a limit, and on Vulkan a count above the device's `maxDrawIndirectCount`, even if `max_count` is lower. Also,
+  `num_workgroups` is 0 for indirect draws on D3D12, as for indirect dispatches. The check of 65535 draws stays on, because it runs on the CPU.
+
+`draw_index` will be supported on D3D12 too. Whether Metal can support it is being researched. It stays a separate feature. On Vulkan, devices
+without `multiDrawIndirect` don't offer it together with mesh shaders, and don't offer `MULTI_DRAW_INDIRECT_COUNT`. **Decided**
+
+This work doesn't need the new shader syntax, so it goes to trunk separately. The prototype builds on it (section 8).
 
 Features:
 
-- Base: mesh shaders
+- Base: mesh shaders. On a Vulkan device with `SUBGROUP`, they are only offered if subgroup operations are supported in task and mesh
+  shaders too (section 5.1)
 - Secondary: point primitives, in the first version
-- Secondary: multiview, later
+- Secondary: multiview, in the first version. **Chosen for now**
 
 ## 5. Limits
 
 **Decided**. A fixed limit has the same value on every device. An adjustable limit has a default, and
 a device can be requested with a higher value if the adapter supports it.
 
-| Limit                                                       | Default                         | Kind                                  |
-| ----------------------------------------------------------- | ------------------------------- | ------------------------------------- |
-| Output vertices / primitives                                | 256 / 256                       | Fixed                                 |
-| Invocations per workgroup, and workgroup size per dimension | 128                             | Fixed                                 |
-| Task grid                                                   | 65535 per dimension, 2^22 total | Fixed                                 |
-| Mesh grid per dimension                                     | 65535                           | Fixed                                 |
-| Mesh grid total                                             | 2^20 - 1, the maximum on Apple9 | Adjustable                            |
-| Payload size                                                | 15360 bytes                     | Adjustable, 16384 on many devices     |
-| Task workgroup memory, including payload                    | 32752 bytes                     | Adjustable                            |
-| Mesh workgroup memory, including payload                    | 28672 bytes                     | Adjustable                            |
-| Output locations                                            | 8                               | Adjustable, up to 31, see section 5.2 |
+| Limit                                                       | Default                         | Kind                                                                         |
+| ----------------------------------------------------------- | ------------------------------- | ---------------------------------------------------------------------------- |
+| Output vertices / primitives                                | 256 / 256                       | Fixed                                                                        |
+| Invocations per workgroup, and workgroup size per dimension | 128                             | Fixed                                                                        |
+| Task grid                                                   | 65535 per dimension, 2^22 total | Fixed                                                                        |
+| Mesh grid per dimension                                     | 65535                           | Fixed                                                                        |
+| Mesh grid total                                             | 2^20 - 1, the maximum on Apple9 | Adjustable                                                                   |
+| Payload size                                                | 15344 bytes                     | Adjustable, 15360 or 16384 on many devices                                   |
+| Task workgroup memory, including payload                    | 32752 bytes                     | Adjustable                                                                   |
+| Mesh workgroup memory, including payload                    | 28656 bytes                     | Adjustable                                                                   |
+| Output locations                                            | 8                               | Adjustable, up to 31, see section 5.2                                        |
+| Views in a mesh pipeline                                    | 0, which means no multiview     | Adjustable: 4 on D3D12, 2 on Metal, 4 to 8 on Vulkan drivers that support it |
+
+In wgpu, `Limits::default()` keeps 0 for all adjustable mesh limits, like other native limits. The values in the "Default" column come from
+`Limits::using_recommended_minimum_mesh_shader_values`, which has to be updated to them.
 
 The defaults are the baseline. A device that misses any part of it doesn't get mesh shaders. This only
-affects a few old or broken drivers, listed in section 5.1. **Decided**
+affects a few old or broken drivers, listed in section 5.1. **Decided** Multiview is not part of the baseline: a device without it
+still gets mesh shaders.
+
+The payload limit compares `SizeOf(T)` without rounding. For all memory limits, a `bool` counts as 4 bytes, as WGSL defines it.
+naga stores it as 1 byte, and wgpu-core uses naga's sizes today, so that is fixed separately, for compute shaders too. **Decided**
 
 The baseline comes from comparing the APIs. Vulkan's required minimums for `VK_EXT_mesh_shader` are
 almost the same as D3D12's limits, and most devices in the
@@ -334,10 +522,10 @@ almost the same as D3D12's limits, and most devices in the
 | Mesh grid total                 | 2^22         | 2^22                    | 2^22                     | 1048575 on Apple9, 4194303 on Apple10+  | 1048575 (2^20 - 1)   |
 | Invocations per workgroup       | 128          | 128                     | 128                      | 1024                                    | 128                  |
 | Workgroup size per dimension    | 128          | 128                     | 128                      | 1024                                    | 128                  |
-| Payload bytes                   | 16384        | 16384                   | 16384                    | 16384, 16352 in the worst case          | 15360, see 5.2       |
+| Payload bytes                   | 16384        | 16384                   | 16384                    | 16352, see below                        | 15344, see 5.2       |
 | Task workgroup memory           | 32768        | 32768                   | 32752                    | 32752                                   | see next row         |
 | Task workgroup memory + payload | 32768        | 32768                   | 32768                    | payload not counted                     | 32752                |
-| Mesh workgroup memory + payload | 28672        | 28672                   | 28672                    | with output: 61440, payload not counted | 28672                |
+| Mesh workgroup memory + payload | 28672        | 28672                   | 28672                    | with output: 61440, payload not counted | 28656, see 5.2       |
 | Output vertices                 | 256          | 256                     | 256                      | 256                                     | 256                  |
 | Output primitives               | 256          | 256                     | 256                      | 256                                     | 256                  |
 | Output memory                   | 32768        | 32768                   | 32768                    | 32768                                   | always met, see 5.2  |
@@ -347,8 +535,8 @@ almost the same as D3D12's limits, and most devices in the
 
 "Lowest reported" leaves out the broken reports from section 5.1. Other sources are the D3D12 mesh
 shader specification, the Vulkan required limits table, and wgpu-hal's adapter code for Metal. The 128
-invocations for D3D12 are documented for mesh shaders. wgpu-hal currently reports the compute limit
-for task shaders there, which needs checking.
+invocations for D3D12 are documented for mesh shaders. It is the same for
+task shaders, and DXC rejects more in both. wgpu-hal currently reports the higher compute limits for them.
 
 Metal's memory limits were measured by creating pipelines on an M3:
 
@@ -358,6 +546,12 @@ Metal's memory limits were measured by creating pipelines on an M3:
   Vulkan's combined limits have the same effect, so the limits here include it.
 - An Apple talk from WWDC22 says that a mesh can't exceed 16 KB. The M3 accepts 32768 bytes, but
   other devices with Apple9 or newer are unchecked.
+
+Metal's payload limit is 16384 bytes, but Apple's feature set tables (note 11) subtract from it: reading `threadgroups_per_grid` costs
+16 bytes, and Xcode's mesh viewer 16 more. Metal doesn't report a payload that is too large. On an M3, payloads from 16372 bytes were
+silently corrupted with many payloads in flight, but not with 2. wgpu-hal's 16352 already covers both, so it stays. **Decided** The
+Vulkan specification has no such cost, and none was found in Mesa's drivers, so Vulkan gets no reduction. A test at the exact limit
+with many payloads in flight checks both.
 
 Mesh grid totals on Metal are one less than a power of two. wgpu-hal currently reports 2^20 and 2^22,
 which is one too many.
@@ -384,10 +578,16 @@ Slightly below the Vulkan minimum:
 - 127 output components on 106 AMD and Samsung devices. 31 full locations fit everywhere.
 - 32752 bytes of task workgroup memory on 4 devices.
 
+Subgroups:
+
+- 82 of 15029 reports with `VK_EXT_mesh_shader` (0.5%) have subgroups, but not in task and mesh shaders. These are mostly old integrated AMD
+  drivers, older Adreno drivers and translation layers. That is too few for a separate feature, so they get no mesh shaders. **Decided**
+
 Multiview:
 
-- 108 devices report a maximum of 0 views and 103 a maximum of 1. These include Intel Arc and llvmpipe,
-  which therefore can't combine multiview with mesh shaders. The others report 4, 6 or 8 views.
+108 reports have a maximum of 0 views and 103 a maximum of 1, which both mean no support. They are Intel on Mesa, older Intel drivers for
+Windows, llvmpipe, and a few Qualcomm and Apple entries. NVIDIA reports 4 views, AMD on Windows, Qualcomm and Samsung 6, and RADV 8.
+Newer Intel drivers for Windows (from about 101.88) report 4, so Intel Arc can combine multiview with mesh shaders there.
 
 ### 5.2 Output locations and memory
 
@@ -402,7 +602,7 @@ Multiview:
 **Decided**: locations are counted like this:
 
 - Each user-defined member and each built-in, including the position, counts as one location.
-- `clip_distances` counts as one location per element.
+- `clip_distances` counts as one location per element. So does naga's `cull_distance`, which WGSL has no name for.
 - Primitive indices don't count.
 - With `points`, one more location per vertex counts towards `LV`, on every backend. Without
   `maintenance5`, Vulkan requires a mesh shader that outputs points to write `PointSize`
@@ -416,7 +616,40 @@ most 31. If the device allows it, 128 vertices and 128 primitives can have 16 lo
 and 124 primitives can have 28 per vertex and 2 per primitive. With `points`, one of the locations per
 vertex is the extra one.
 
-`max_inter_stage_shader_variables` still applies to user-defined locations.
+`max_inter_stage_shader_variables` still applies to user-defined locations, with the rules for vertex shader outputs, applied to `V` and
+`P` together.
+
+#### Rule with multiview
+
+**Chosen for now**. Let `VC` be the view count: the highest layer in the pipeline's `multiview_mask`, plus 1, if the mesh shader has a
+`view_index` input. Otherwise `VC` is 1. In a pipeline with a multiview mask, a mesh shader must meet:
+
+- `VC * (LV + LP) <= maxMeshOutputLocations`
+- `VC * (roundUp(32, NV) * LV + roundUp(32, NP) * (LP + 1)) <= 2048`
+- `payload + VC * workgroup memory <= max_mesh_workgroup_storage_size`, both sizes as in section 3.1
+
+Without a multiview mask the rule doesn't change.
+
+What is left, as locations per vertex and primitive together, including the position:
+
+| Vertices / primitives | Limit 8, 2 views | Limit 31, 2 views | Limit 31, 4 views |
+| --------------------- | ---------------- | ----------------- | ----------------- |
+| 256 / 256             | 3                | 3                 | 1                 |
+| 128 / 128             | 4                | 7                 | 3                 |
+| 64 / 124              | 4                | 14                | 6                 |
+| 64 / 64               | 4                | 15                | 7                 |
+
+These are the best cases, with everything in `V`. Locations in `P` cost more when there are more primitives than vertices.
+
+- Vulkan and D3D12 count an output once per view if it depends on `view_index`, and once otherwise. Counting all of them per view can only
+  be too strict.
+- Both conditions need the factor. With only the second one, a driver with a granularity of 256 can still go over its limit.
+- The extra location per primitive in the second condition covers D3D12. Its specification always counts one more 32-bit value for each
+  primitive when it checks views. It applies with a `VC` of 1 too, which leaves 7 locations with 256 vertices and 256 primitives.
+- The masks 0b11 and 0b10 both count as 2 views, because D3D12 is told about every view up to the highest one.
+
+Later improvement: count members of `V` and `P` that don't depend on the view once. The position usually does and most attributes
+don't, so the default limit of 8 would then allow 7 locations with 2 views instead of 4.
 
 #### Reasons
 
@@ -454,13 +687,19 @@ wgpu trusts the limits that Vulkan reports, and never exposes the granularity. *
 adapter reports the highest `maxMeshOutputLocations`, up to 31, for which every shader that meets the
 rule also meets the driver's formula:
 
-| Granularity              | Output memory   | `maxMeshOutputLocations` |
-| ------------------------ | --------------- | ------------------------ |
-| 32, on D3D12             | 32768           | 31                       |
-| At most 32, on Vulkan    | 32768 or higher | 31                       |
-| 128, on Vulkan           | 65536           | 22                       |
-| 128 or 256, on Vulkan    | 32768           | 8                        |
-| More than 256, on Vulkan | any             | No mesh shaders          |
+| Granularity                     | Output memory    | `maxMeshOutputLocations` |
+| ------------------------------- | ---------------- | ------------------------ |
+| 32, on D3D12                    | 32768            | 31                       |
+| 1, 2, 4, 8, 16 or 32, on Vulkan | 32768 or higher  | 31                       |
+| 128, on Vulkan                  | 65536            | 22                       |
+| 64, 128 or 256, on Vulkan       | 32768            | 8                        |
+| 256, on Vulkan                  | 65536            | 16                       |
+| 128, on Vulkan                  | 131072 or higher | 31                       |
+| More than 256, on Vulkan        | any              | No mesh shaders          |
+
+These are examples. wgpu computes the value from the driver's formula, with the larger of the vertex and the primitive granularity, so every combination has
+one. If not even 8 locations always fit, the device gets no mesh shaders. That happens with 32768 bytes and a granularity that isn't a power of two, such
+as 24, 48 or 192, because it rounds 256 up to more than 256. No device in the database reports one.
 
 The cap of 31 comes from the devices that report 127 output components. Of 539 device names in the
 database, 392 have a driver that allows more than 8 locations. These are names, not market share.
@@ -471,9 +710,14 @@ D3D12 and Apple9 also stop at 8 `vec4`s, including the position, with 256 vertic
 
 #### Payload
 
-8 locations with 256 vertices and 256 primitives take exactly 32768 bytes, for every granularity up
-to 256. Together with a payload of 15360 bytes, that is exactly 48128 bytes, which is the lowest combined
-limit. NVIDIA reports this value, and D3D12 has the same limit.
+8 locations with 256 vertices and 256 primitives take exactly 32768 bytes, for every granularity that is a power of two up to 256. The lowest combined limit for payload and output is 48128 bytes, which NVIDIA reports and D3D12 requires. That leaves 15360 bytes
+for the payload.
+
+D3D12 needs 16 of them. HLSL has no input for `num_workgroups` in a mesh shader after a task shader, so naga passes the grid in a hidden
+payload member (section 7.4). The payload counts towards the 28672 bytes of mesh workgroup memory and the 32768 bytes of task workgroup memory
+too. The defaults on every backend are therefore 15344 bytes for the payload, 28656 for mesh and 32752 for task workgroup memory, and D3D12
+reports exactly these. The 16 bytes are off the limit whether or not a shader needs the member, so that limits don't depend on
+use. **Decided**
 
 **Decided**: on Vulkan, an adapter reports this payload limit, so that no combined rule is needed:
 
@@ -486,7 +730,7 @@ min(maxTaskPayloadSize, maxMeshPayloadAndOutputMemorySize - maxMeshOutputMemoryS
 **Research**
 
 - Go through each of the 28 Vulkan properties and mark it as covered by the baseline, exposed, or
-  irrelevant.
+  irrelevant. This is part of the plan's step 9.
 - Check Metal's output memory on devices with Apple9 or newer other than the M3, because of the 16 KB
   statement.
 - Find out which `maxMeshOutputLocations` to report on Metal.
@@ -509,6 +753,7 @@ workgroup sizes in the database range from 16 to 1024, so this information is us
 | Vertex index not below the vertex count                    | Clamp for each `setPrimitiveIndices` |
 | Task grid above the limits                                 | Check, once per workgroup            |
 | Outputs never written                                      | Zero-initialization                  |
+| Counts, slots or indices that depend on the view           | Rules in section 3.6, statically     |
 
 ### 6.2 The checks
 
@@ -552,7 +797,8 @@ The same analysis as for bounds check elision should apply:
 
 - `for (var i = local_index; i < count; i += workgroup_size)`, where `count` is what was passed to
   `setMeshOutputs`. This is the usual pattern for mesh shaders. It is only valid if the count
-  wasn't clamped, so the declared maximum needs to be proven too, or the clamped value compared.
+  wasn't changed, so the clamped value has to be compared, or it has to be proven that the count is at most the declared maximum and that the other count isn't 0. A
+  count of 0 for either sets both to 0.
 - Constant indices with constant counts.
 - Constant vertex indices with a constant vertex count.
 
@@ -567,9 +813,9 @@ for (var i = local_index; i < np; i += WORKGROUP_SIZE) { indices[i] = vec3(0); p
 barrier();
 ```
 
-Setters write whole structures, so there are no partially written elements. Zeroing and its barrier
-can be dropped when every element is provably written, for example by the loop in 6.3 when nothing
-can leave it early.
+Setters write whole structures, so there are no partially written elements. Zeroing
+can be dropped for each output array where every element is provably written, for example by the loop in 6.3 when nothing
+can leave it early. The barrier can only be dropped if no zeroing is left.
 
 Zero-initialization of the mesh outputs has its own flag (section 6.2). `zero_initialize_workgroup_memory`
 in `PipelineCompilationOptions` does not cover them, and its documentation must say so. That field can
@@ -588,6 +834,17 @@ outside the vertex array. The checks can't catch this, since they run in setters
 
 Testing it, mainly on Vulkan and Metal, is low priority and blocks nothing. If it fails somewhere, the
 fallback is to track which elements were written and zero the rest at the end.
+
+The same assumption covers the payload in task shaders: after a `workgroupBarrier`, an invocation sees what others wrote to it. The
+`SPV_EXT_mesh_shader` extension says so, because it extends the `WorkgroupMemory` semantics, which naga uses, to the
+`TaskPayloadWorkgroupEXT` storage class. Vulkan's memory model only mentions the `Workgroup` storage class there, and Mesa orders the
+payload only for `OutputMemory`. A GPU test covers it.
+
+### 6.5 Timeouts
+
+A shader that runs for too long loses the device. Nothing was found that makes this more dangerous in mesh shaders than in other shaders, but
+no API promises that it's safe. The gaps in how wgpu-hal reports a lost device on Metal and D3D12 aren't specific to mesh shaders, and
+are handled elsewhere.
 
 ## 7. Naga
 
@@ -615,7 +872,10 @@ fallback is to track which elements were written and zero the rest at the end.
 - Argument uniformity comes from the uniformity analysis (#11056). `task_payload` has to depend on the
   stage: non-uniform in task shaders, uniform in mesh shaders. Neither analysis does that yet. The
   existing one in `naga/src/valid/analyzer.rs` treats it as uniform in every stage, which is wrong for
-  task shaders. #11056 treats it as non-uniform in every stage, which is too strict for mesh shaders.
+  task shaders. #11056 treats it as non-uniform in every stage, which is too strict for mesh shaders. Only #11056's analysis has to
+  depend on the stage. The older one can treat the payload as non-uniform everywhere.
+- A new analysis checks the rules for `view_index` in section 3.6. The uniformity analysis can't be reused for it, because that doesn't
+  follow workgroup and private variables. **Chosen for now**
 
 ### 7.3 Shared IR pass
 
@@ -653,16 +913,23 @@ meets a setter outside an entry point, instead of writing bad code.
 | `setPrimitive`        | One store per output array | Element store         | `set_primitive`                                    |
 | `setPrimitiveIndices` | Store to the indices array | Element store         | One `set_index` per corner                         |
 
-- **SPIR-V**: built-ins go in one array of structures, except the indices and `CullPrimitiveEXT`,
-  which get their own arrays. Each location also gets its own array. Some drivers misbehave with
-  other valid layouts.
+- **SPIR-V**: built-ins go in one array of structures for vertices and one for primitives, `CullPrimitiveEXT` included. The primitive
+  indices get their own array, and so does each location. This is today's layout. Some drivers misbehave with other valid ones.
 - **HLSL**: `DispatchMesh` and `EmitMeshTasksEXT` already imply a barrier, so payload writes need no
-  extra one. The payload is a `groupshared` variable in task shaders and an `in` parameter in mesh
-  shaders. DXC's validator rejects payloads under 4 bytes in task shaders, such as a single `f16`. This
-  looks like a DXC bug, and SPIR-V and Metal have no minimum. naga pads small payloads for HLSL, and
-  the rounding to 16 bytes in section 3.1 already covers the padding. **Decided**
-- **MSL**: whether payload writes need an explicit barrier has to be checked. Without `P`, the mesh
-  object uses `void` as its primitive type.
+  extra one. The payload is a `groupshared` variable in task shaders and an `in` parameter in mesh shaders. Three quirks:
+  - **Small payloads.** DXC's validator rejects payloads under 4 bytes in task shaders, such as a single `f16`. This
+    looks like a DXC bug, and SPIR-V and Metal have no minimum. naga pads small payloads for HLSL, and
+    the rounding to 16 bytes in section 3.1 already covers the padding. **Decided**
+  - **`num_workgroups`.** If the pipeline has a task shader and the mesh shader reads `num_workgroups`, both stages get a hidden `uint3`
+    after the user's payload. The task shader writes the emitted grid to it just before `DispatchMesh`. Vulkan (`NumWorkgroups`) and Metal
+    (`threadgroups_per_grid`) have a built-in for it. **Decided**
+  - **Copies.** DXC crashes on a copy of a whole payload that contains an array of vectors or matrices, an array of structures with vectors, or a
+    nested structure of two or more members with a vector or matrix. It is a clean compile error, and no wrong code was found. naga never copies a payload
+    as a whole and never passes it to a function. It inlines helpers that receive it, and loads and stores it piece by piece, down to each
+    scalar, vector or matrix. Copying one structure at a time still crashes. **Decided**
+- **MSL**: payload writes need no explicit barrier before the mesh grid is set. The Metal Shading Language specification says that all writes
+  to `object_data` are visible to the mesh shaders "without any additional synchronization". Without `P`, the mesh object uses `void`
+  as its primitive type.
 
 ### 7.5 SPIR-V input
 
@@ -676,7 +943,8 @@ today's design.
 
 ## 8. Prototype plan
 
-Branch: `mesh-shader-rework-master`, off trunk. The prototype replaces the current design.
+Branch: `mesh-shader-rework-master`, off trunk. All prototype work lands there, including the pull requests it builds on. The prototype replaces the
+current design.
 
 Treat this as a rewrite, not a port. Nearly every part of the current implementation changes or
 disappears, including the entry point wrappers, so it is only a loose reference. What stays useful is
@@ -684,21 +952,17 @@ its knowledge of driver quirks, such as the SPIR-V output layout, and its tests.
 
 It builds on:
 
-| Dependency                                  | Needed for                          |
-| ------------------------------------------- | ----------------------------------- |
-| Uniformity analysis (#11056)                | Uniform arguments                   |
-| IR pass stack and inlining (#10409, #10355) | The shared pass                     |
-| Static workgroup memory in MSL (#10800)     | Removing the mesh shader workaround |
-| Indirect draws matching Chrome's API        | Indirect validation, can come later |
+| Dependency                                                                            | Needed for                                                              |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Uniformity analysis (#11056)                                                          | Uniform arguments                                                       |
+| IR pass stack and inlining (#10409, #10355)                                           | The shared pass                                                         |
+| Static workgroup memory in MSL (#10800)                                               | Removing the mesh shader workaround                                     |
+| Multiview fixes (#10804)                                                              | Multiview on Metal, and checks at pipeline creation. **Chosen for now** |
+| Validation of draws with a count buffer (#11379), and count draws on Metal (#9679)    | Indirect draws                                                          |
+| Indirect mesh draws, `draw_index` on D3D12, and D3D12 fixes, done separately on trunk | Sections 3.5 and 4                                                      |
+| `bool` counted as 4 bytes, a separate fix                                             | Payload and workgroup memory limits                                     |
 
-Suggested order:
-
-1. WGSL frontend, IR and validator, with snapshot and error tests
-2. Shared pass, without removing any checks
-3. SPIR-V, HLSL and MSL backends
-4. wgpu-core validation and limits, then the example and GPU tests
-5. Benchmarks against the current design
-6. Removal of unnecessary checks and zero-initialization
+The order of the work is in section 10 of [the plan](mesh-shader-rework-plan.md).
 
 ### Changes for existing users
 
@@ -719,6 +983,14 @@ Also:
 - `ShaderRuntimeChecks::mesh_shader_primitive_indices_clamp` becomes `mesh_shader_output_checks`, and
   `mesh_shader_output_zero_init` is new.
 - `zero_initialize_workgroup_memory` doesn't cover mesh outputs.
+- `max_mesh_output_layers` is removed, because layers aren't an output (section 11).
+- The payload types of the two stages must be the same, not only as large. Atomics in a payload are an error.
+- A `primitive_index` that the fragment shader doesn't read is no longer an error.
+- The default payload limit is 15344 bytes.
+- `view_index` is no longer accepted in task shaders. Vulkan and D3D12 never allowed it.
+- `view_index` can't be used for counts, output indices, primitive indices or indices into variables.
+- Multiview pipelines have fewer output locations.
+- An unsupported multiview mask fails when the pipeline is created, not at the draw.
 
 ## 9. Testing
 
@@ -739,6 +1011,14 @@ Also:
 - Each limit at its boundary, alone and combined
 - The output location rule at 8 locations and above, with built-ins and `clip_distances`
 - Payloads under 4 bytes, on every backend
+- Payloads at the exact limit with many in flight, on Vulkan and Metal
+- Payload types that DXC can't copy as a whole
+- `num_workgroups` after a task shader, with the smallest and the largest payload
+- A `primitive_index` that no fragment shader reads, on WARP, Vulkan and Metal. If D3D12 rejects it, naga leaves the output out in HLSL
+- `loop {}` before `setMeshOutputs` and `emitMeshTasks`, with loop bounding
+- Each rule for `view_index`, and two views that differ
+- Indirect grids at and over every limit, and multi-draws of 65535 and 65536 draws
+- Primitive order, and how often workgroups run
 - Point primitives, where supported
 - No primitive type, and a primitive type with only built-ins
 - Storage writes after `setMeshOutputs(0, 0)`: they must happen
@@ -774,29 +1054,6 @@ or use templates in HLSL and MSL. Inlining needs no extra work per backend.
 **A separate `@topology` attribute.** Replaced by the argument of `@mesh`.
 
 ## 11. Left for later
-
-### Multiview
-
-At least one wgpu user combines mesh shaders with multiview for VR, so this needs a real answer
-after the first draft.
-
-Planned direction: follow the rules that Vulkan and D3D12 share.
-
-- `view_index` is not available in task shaders. The current documentation says it
-  is, and naga's validator accepts it.
-- In mesh shaders, these must not depend on `view_index`: the output counts, the element that a
-  setter writes, and the vertex indices of primitives. Vertex and primitive attributes may.
-- Vulkan and D3D12 also restrict indexing workgroup and private arrays with values that depend on
-  `view_index`.
-
-The likely reason is that some hardware runs a mesh shader once for all views, and duplicates only
-the attributes that differ. The dependency check could reuse the uniformity graph.
-
-Attributes that depend on the view count once per view towards output memory, in both Vulkan and D3D12.
-The location rule in section 5.2 has to include that.
-
-Still to answer: whether multiview lowers other limits, how support differs between drivers, and what
-Metal allows.
 
 ### Layers
 
