@@ -1695,7 +1695,9 @@ static MULTI_DRAW_INDIRECT_COUNT_READBACK: GpuTestConfiguration = GpuTestConfigu
         TestParameters::default()
             .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
             .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
-            .limits(wgpu::Limits::downlevel_defaults()),
+            .limits(wgpu::Limits::downlevel_defaults())
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
     )
     .run_async(|ctx| run_multi_draw_indirect_count_readback(ctx, false));
 
@@ -1706,7 +1708,9 @@ static MULTI_DRAW_INDEXED_INDIRECT_COUNT_READBACK: GpuTestConfiguration =
             TestParameters::default()
                 .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
                 .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
-                .limits(wgpu::Limits::downlevel_defaults()),
+                .limits(wgpu::Limits::downlevel_defaults())
+                // https://github.com/gfx-rs/wgpu/issues/9187
+                .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
         )
         .run_async(|ctx| run_multi_draw_indirect_count_readback(ctx, true));
 
@@ -1808,19 +1812,34 @@ async fn run_multi_draw_indirect_count_readback(ctx: TestingContext, indexed: bo
 
 #[apply(gpu_test!)]
 static MULTI_DRAW_INDIRECT_COUNT_REUSE: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(TestParameters::default().features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT))
+    .parameters(
+        TestParameters::default()
+            .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
+    )
     .run_async(|ctx| run_multi_draw_indirect_count_reuse(ctx, None));
 
 #[apply(gpu_test!)]
 static MULTI_DRAW_INDEXED_INDIRECT_COUNT_REUSE_U16: GpuTestConfiguration =
     GpuTestConfiguration::new()
-        .parameters(TestParameters::default().features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT))
+        .parameters(
+            TestParameters::default()
+                .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+                // https://github.com/gfx-rs/wgpu/issues/9187
+                .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
+        )
         .run_async(|ctx| run_multi_draw_indirect_count_reuse(ctx, Some(wgpu::IndexFormat::Uint16)));
 
 #[apply(gpu_test!)]
 static MULTI_DRAW_INDEXED_INDIRECT_COUNT_REUSE_U32: GpuTestConfiguration =
     GpuTestConfiguration::new()
-        .parameters(TestParameters::default().features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT))
+        .parameters(
+            TestParameters::default()
+                .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+                // https://github.com/gfx-rs/wgpu/issues/9187
+                .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
+        )
         .run_async(|ctx| run_multi_draw_indirect_count_reuse(ctx, Some(wgpu::IndexFormat::Uint32)));
 
 async fn run_multi_draw_indirect_count_reuse(
@@ -2082,7 +2101,9 @@ static MULTI_DRAW_INDIRECT_COUNT_SAMPLED_TEXTURE: GpuTestConfiguration =
             TestParameters::default()
                 .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
                 .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
-                .limits(wgpu::Limits::downlevel_defaults()),
+                .limits(wgpu::Limits::downlevel_defaults())
+                // https://github.com/gfx-rs/wgpu/issues/9187
+                .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
         )
         .run_async(run_multi_draw_indirect_count_sampled_texture);
 async fn run_gpu_generated_multi_draw_test(ctx: TestingContext, indexed: bool) {

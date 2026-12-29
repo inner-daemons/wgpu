@@ -579,7 +579,9 @@ static MULTI_DRAW_INDIRECT_DAWN: GpuTestConfiguration = GpuTestConfiguration::ne
     .parameters(
         TestParameters::default()
             .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
-            .limits(wgpu::Limits::downlevel_defaults()),
+            .limits(wgpu::Limits::downlevel_defaults())
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic(" failures:")),
     )
     .run_async(|ctx| async move {
         let mut failures = Vec::new();
@@ -612,7 +614,9 @@ static MULTI_DRAW_INDIRECT_INDEX_BUFFER_OFFSET_DAWN: GpuTestConfiguration =
                 .limits(wgpu::Limits::downlevel_defaults())
                 // The GL backend ignores the index buffer's offset in indexed
                 // indirect draws.
-                .expect_fail(FailureCase::backend(wgpu::Backends::GL)),
+                .expect_fail(FailureCase::backend(wgpu::Backends::GL))
+                // https://github.com/gfx-rs/wgpu/issues/9187
+                .expect_fail(FailureCase::kosmic_krisp().panic(" failures:")),
         )
         .run_async(|ctx| async move {
             let mut failures = Vec::new();
@@ -633,7 +637,9 @@ static MULTI_DRAW_INDIRECT_COUNT_DAWN: GpuTestConfiguration = GpuTestConfigurati
         TestParameters::default()
             .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
             .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
-            .limits(wgpu::Limits::downlevel_defaults()),
+            .limits(wgpu::Limits::downlevel_defaults())
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic(" failures:")),
     )
     .run_async(|ctx| async move {
         let mut failures = Vec::new();
@@ -658,7 +664,9 @@ static MULTI_DRAW_INDIRECT_COUNT_CHUNKED: GpuTestConfiguration = GpuTestConfigur
         TestParameters::default()
             .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
             .features(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
-            .limits(wgpu::Limits::downlevel_defaults()),
+            .limits(wgpu::Limits::downlevel_defaults())
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic(" failures:")),
     )
     .run_async(|ctx| async move {
         const MAX_COUNT: u32 = 70_000;
@@ -759,7 +767,9 @@ static MULTI_DRAW_INDIRECT_COUNT_BUILTINS: GpuTestConfiguration = GpuTestConfigu
             .features(
                 wgpu::Features::MULTI_DRAW_INDIRECT_COUNT | wgpu::Features::INDIRECT_FIRST_INSTANCE,
             )
-            .limits(wgpu::Limits::downlevel_defaults()),
+            .limits(wgpu::Limits::downlevel_defaults())
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic(" failures:")),
     )
     .run_async(|ctx| async move {
         // Vertices 3..6 are the top-right triangle, and only instance 1 is on
@@ -952,7 +962,9 @@ static MULTI_DRAW_INDIRECT_FIRST_INSTANCE_DAWN: GpuTestConfiguration = GpuTestCo
         TestParameters::default()
             .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
             .features(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-            .limits(wgpu::Limits::downlevel_defaults()),
+            .limits(wgpu::Limits::downlevel_defaults())
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic(" failures:")),
     )
     .run_async(|ctx| async move {
         let mut failures = Vec::new();
