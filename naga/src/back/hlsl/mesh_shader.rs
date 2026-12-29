@@ -324,13 +324,15 @@ impl<W: fmt::Write> super::Writer<'_, W> {
         // semantics.  Arg names come from self.names and are the same names that
         // were collected into `args` when writing the inner function signature.
         if let Some(ref ep_input) = self.entry_point_io.get(&(ep_index as usize)).unwrap().input {
-            write!(
-                self.out,
-                "{}{} {}",
-                separator_if_needed(),
-                ep_input.ty_name,
-                ep_input.arg_name
-            )?;
+            if !ep_input.is_empty {
+                write!(
+                    self.out,
+                    "{}{} {}",
+                    separator_if_needed(),
+                    ep_input.ty_name,
+                    ep_input.arg_name
+                )?;
+            }
         } else {
             for (index, arg) in entry_point.function.arguments.iter().enumerate() {
                 write!(self.out, "{}", separator_if_needed())?;
@@ -453,6 +455,7 @@ impl<W: fmt::Write> super::Writer<'_, W> {
             arg_name: indices_name,
             members: Vec::new(),
             local_invocation_index_name: None,
+            is_empty: false,
         })
     }
 }

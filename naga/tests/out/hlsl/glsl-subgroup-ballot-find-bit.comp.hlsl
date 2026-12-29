@@ -6,9 +6,6 @@ RWByteAddressBuffer global : register(u0);
 static uint gl_SubgroupInvocationID_1 = (uint)0;
 static uint gl_SubgroupSize_1 = (uint)0;
 
-struct ComputeInput_main {
-};
-
 void main_1()
 {
     uint4 mask = (uint4)0;
@@ -39,7 +36,7 @@ void main_1()
 }
 
 [numthreads(1, 1, 1)]
-void main(ComputeInput_main computeinput_main)
+void main()
 {
     uint gl_SubgroupInvocationID = WaveGetLaneIndex();
     uint gl_SubgroupSize = WaveGetLaneCount();

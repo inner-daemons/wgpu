@@ -1,6 +1,9 @@
 capabilities = "DRAW_INDEX"
-targets = "SPIRV | WGSL"
+targets = "SPIRV | WGSL | HLSL"
 
 [spv]
 version = [1, 4]
 capabilities = ["DrawParameters"]
+
+[hlsl]
+special_constants_binding = { register = 0, space = 1 }

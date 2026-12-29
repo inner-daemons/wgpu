@@ -3313,7 +3313,7 @@ fn multi_draw_indirect(
         }
 
         impl<'a> DrawContext<'a> {
-            fn add(&mut self, offset: u64) -> Result<DrawData, DeviceError> {
+            fn add(&mut self, offset: u64, draw_index: u32) -> Result<DrawData, DeviceError> {
                 let (dst_resource_index, dst_offset) = self.indirect_draw_validation_batcher.add(
                     self.indirect_draw_validation_resources,
                     self.device,
@@ -3322,6 +3322,7 @@ fn multi_draw_indirect(
                     self.family,
                     self.vertex_or_index_limit,
                     self.instance_limit,
+                    draw_index,
                 )?;
                 Ok(DrawData {
                     buffer_index: dst_resource_index,
@@ -3364,10 +3365,10 @@ fn multi_draw_indirect(
             instance_limit: state.vertex.limits.instance_limit,
         };
 
-        let mut current_draw_data = draw_ctx.add(offset)?;
+        let mut current_draw_data = draw_ctx.add(offset, 0)?;
 
         for i in 1..count {
-            let draw_data = draw_ctx.add(offset + stride * i as u64)?;
+            let draw_data = draw_ctx.add(offset + stride * i as u64, i)?;
 
             if draw_data.buffer_index == current_draw_data.buffer_index {
                 #[cfg(debug_assertions)]

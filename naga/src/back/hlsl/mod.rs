@@ -514,6 +514,12 @@ pub struct Options {
     pub fake_missing_bindings: bool,
     /// Add special constants to `SV_VertexIndex` and `SV_InstanceIndex`,
     /// to make them work like in Vulkan/Metal, with help of the host.
+    /// `num_workgroups` and `draw_index` are read from them too, and `draw_index`
+    /// requires them. The host writes three 32-bit values, depending on the stage:
+    ///
+    /// - vertex: first vertex, first instance, draw index
+    /// - task and mesh: `x | y << 16`, `z` of the workgroup count, draw index
+    /// - compute: `x`, `y`, `z` of the workgroup count
     pub special_constants_binding: Option<BindTarget>,
 
     /// HLSL binding information for the [`Immediate`] global, if present.
@@ -854,7 +860,7 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         // No COOPERATIVE_MATRIX
         | Caps::PER_VERTEX
         // No RAY_TRACING_PIPELINE
-        // No DRAW_INDEX
+        | Caps::DRAW_INDEX
         // No MEMORY_DECORATION_VOLATILE
         | Caps::MEMORY_DECORATION_COHERENT
         | Caps::LINEAR_INTERPOLATION

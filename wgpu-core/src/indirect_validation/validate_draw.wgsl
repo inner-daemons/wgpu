@@ -11,6 +11,8 @@ struct MetadataEntry {
     dst_offset: u32,
     vertex_or_index_limit: u32,
     instance_limit: u32,
+    // the index of the draw in its multi-draw, for `@builtin(draw_index)` on D3D12
+    draw_index: u32,
 }
 const OFFSET_MASK: u32 = 0x3FFFFFFF;
 
@@ -86,7 +88,7 @@ fn main(@builtin(global_invocation_id) global_invocation_id: vec3u) {
         if write_d3d12_special_constants {
             dst[dst_base_offset + 0] = src[src_base_offset + 2 + u32(is_indexed)];
             dst[dst_base_offset + 1] = src[src_base_offset + 3 + u32(is_indexed)];
-            dst[dst_base_offset + 2] = 0u;
+            dst[dst_base_offset + 2] = metadata.draw_index;
         }
         dst[dst_base_offset + dst_offset + 0] = src[src_base_offset + 0];
         dst[dst_base_offset + dst_offset + 1] = src[src_base_offset + 1];

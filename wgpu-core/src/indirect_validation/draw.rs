@@ -30,9 +30,16 @@ use wgt::Limits;
 ///
 /// This is enough space for:
 ///
-/// - 65535 [`wgt::DrawIndirectArgs`] / [`MetadataEntry`]
+/// - 65535 [`wgt::DrawIndirectArgs`]
 /// - 52428 [`wgt::DrawIndexedIndirectArgs`]
 const BUFFER_SIZE: wgt::BufferSize = wgt::BufferSize::new(1_048_560).unwrap();
+
+/// Size of the metadata buffers: one [`MetadataEntry`] for each draw in a full destination buffer.
+const METADATA_BUFFER_SIZE: wgt::BufferSize = wgt::BufferSize::new(
+    BUFFER_SIZE.get() / size_of::<wgt::DrawIndirectArgs>() as u64
+        * size_of::<MetadataEntry>() as u64,
+)
+.unwrap();
 
 /// Holds all device-level resources that are needed to validate indirect draws.
 ///
@@ -81,7 +88,7 @@ impl Draw {
             device,
             true,
             false,
-            BUFFER_SIZE,
+            METADATA_BUFFER_SIZE,
             hal_label(
                 Some("(wgpu internal) Indirect draw validation metadata bind group layout"),
                 instance_flags,
@@ -223,6 +230,7 @@ impl Draw {
                 create_buffer_and_bind_group(
                     device,
                     usage,
+                    BUFFER_SIZE,
                     self.dst_bind_group_layout.as_ref(),
                     hal_label(Some("(wgpu internal) Indirect draw validation destination buffer"), instance_flags),
                     hal_label(Some("(wgpu internal) Indirect draw validation destination bind group layout"), instance_flags),
@@ -248,6 +256,7 @@ impl Draw {
                 create_buffer_and_bind_group(
                     device,
                     usage,
+                    METADATA_BUFFER_SIZE,
                     self.metadata_bind_group_layout.as_ref(),
                     hal_label(
                         Some("(wgpu internal) Indirect draw validation metadata buffer"),
@@ -755,13 +764,14 @@ struct BufferPoolEntry {
 fn create_buffer_and_bind_group(
     device: &dyn hal::DynDevice,
     usage: wgt::BufferUses,
+    size: wgt::BufferSize,
     bind_group_layout: &dyn hal::DynBindGroupLayout,
     buffer_label: Option<&'static str>,
     bind_group_label: Option<&'static str>,
 ) -> Result<BufferPoolEntry, hal::DeviceError> {
     let buffer_desc = hal::BufferDescriptor {
         label: buffer_label,
-        size: BUFFER_SIZE.get(),
+        size: size.get(),
         usage,
         memory_flags: hal::MemoryFlags::empty(),
     };
@@ -775,11 +785,7 @@ fn create_buffer_and_bind_group(
             count: 1,
         }],
         // SAFETY: We just created the buffer with this size.
-        buffers: &[hal::BufferBinding::new_unchecked(
-            buffer.as_ref(),
-            0,
-            BUFFER_SIZE,
-        )],
+        buffers: &[hal::BufferBinding::new_unchecked(buffer.as_ref(), 0, size)],
         samplers: &[],
         textures: &[],
         acceleration_structures: &[],
@@ -855,7 +861,7 @@ impl DrawResources {
             }
             Ok(())
         };
-        let entry_data = Self::get_subrange_impl(ensure_entry, current_entry, size)?;
+        let entry_data = Self::get_subrange_impl(ensure_entry, current_entry, size, BUFFER_SIZE)?;
         Ok((entry_data.index, entry_data.offset))
     }
 
@@ -873,7 +879,8 @@ impl DrawResources {
             }
             Ok(())
         };
-        let entry_data = Self::get_subrange_impl(ensure_entry, current_entry, size)?;
+        let entry_data =
+            Self::get_subrange_impl(ensure_entry, current_entry, size, METADATA_BUFFER_SIZE)?;
         Ok((entry_data.index, entry_data.offset))
     }
 
@@ -881,9 +888,12 @@ impl DrawResources {
         ensure_entry: impl FnOnce(usize) -> Result<(), hal::DeviceError>,
         current_entry: &mut Option<CurrentEntry>,
         size: u64,
+        buffer_size: wgt::BufferSize,
     ) -> Result<CurrentEntry, DeviceError> {
+        // The validation shader doesn't check bounds.
+        debug_assert!(size <= buffer_size.get());
         let index = if let Some(current_entry) = current_entry.as_mut() {
-            if current_entry.offset + size <= BUFFER_SIZE.get() {
+            if current_entry.offset + size <= buffer_size.get() {
                 let entry_data = current_entry.clone();
                 current_entry.offset += size;
                 return Ok(entry_data);
@@ -914,6 +924,7 @@ struct MetadataEntry {
     dst_offset: u32,
     vertex_or_index_limit: u32,
     instance_limit: u32,
+    draw_index: u32,
 }
 
 impl MetadataEntry {
@@ -923,6 +934,7 @@ impl MetadataEntry {
         dst_offset: u64,
         vertex_or_index_limit: u64,
         instance_limit: u64,
+        draw_index: u32,
     ) -> Self {
         const U32_MAX_AS_U64: u64 = u32::MAX as u64;
 
@@ -958,6 +970,7 @@ impl MetadataEntry {
             dst_offset,
             vertex_or_index_limit,
             instance_limit,
+            draw_index,
         }
     }
 }
@@ -1019,7 +1032,7 @@ impl DrawBatcher {
         }
     }
 
-    /// Add an indirect draw to be validated.
+    /// Add an indirect draw to be validated. `draw_index` is its index in its multi-draw.
     ///
     /// Returns the index of the indirect buffer in `indirect_draw_validation_resources`
     /// and the offset to be used for the draw.
@@ -1032,6 +1045,7 @@ impl DrawBatcher {
         family: crate::command::DrawCommandFamily,
         vertex_or_index_limit: u64,
         instance_limit: u64,
+        draw_index: u32,
     ) -> Result<(usize, u64), DeviceError> {
         let stride = crate::command::get_dst_stride_of_indirect_args(device.backend(), family);
 
@@ -1055,6 +1069,7 @@ impl DrawBatcher {
             dst_offset,
             vertex_or_index_limit,
             instance_limit,
+            draw_index,
         );
 
         match self.batches.entry((
@@ -1097,6 +1112,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn metadata_buffer_size_test() {
+        // Must match `MetadataEntry` in the shader.
+        assert_eq!(size_of::<MetadataEntry>(), 5 * 4);
+        let max_draws = BUFFER_SIZE.get() / size_of::<wgt::DrawIndirectArgs>() as u64;
+        assert_eq!(
+            METADATA_BUFFER_SIZE.get(),
+            max_draws * size_of::<MetadataEntry>() as u64
+        );
+        let entry = MetadataEntry::new(false, 0, 0, 0, 0, 7);
+        assert_eq!(entry.draw_index, 7);
+    }
+
+    #[test]
     fn keep_together_test() {
         use crate::command::DrawCommandFamily::Draw;
 
@@ -1107,9 +1135,13 @@ mod tests {
                 offset: used,
             });
             batcher.keep_together(wgt::Backend::Vulkan, Draw, count);
-            let entry =
-                DrawResources::get_subrange_impl(|_| Ok(()), &mut batcher.current_dst_entry, 16)
-                    .unwrap();
+            let entry = DrawResources::get_subrange_impl(
+                |_| Ok(()),
+                &mut batcher.current_dst_entry,
+                16,
+                BUFFER_SIZE,
+            )
+            .unwrap();
             (entry.index, entry.offset)
         };
         let one_left = BUFFER_SIZE.get() - 16;

@@ -570,22 +570,36 @@ struct PassResolve {
     format: Dxgi::Common::DXGI_FORMAT,
 }
 
+/// The values of the special constants depend on the kind of call:
+///
+/// - draw: first vertex, first instance, draw index
+/// - mesh draw: `x | y << 16`, `z`, draw index
+/// - compute dispatch: `x`, `y`, `z`
+///
+/// The layout must match the HLSL that naga writes for `special_constants_binding`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct SpecialConstants {
-    /// The first vertex in an indirect draw call, _or_ the `x` of a compute dispatch.
     first_vertex_or_x: i32,
-    /// The first instance in an indirect draw call, _or_ the `y` of a compute dispatch.
     first_instance_or_y: u32,
-    /// Unused in an indirect draw call, _or_ the `z` of a compute dispatch.
-    unused_or_z: u32,
+    draw_index_or_z: u32,
 }
 
 impl SpecialConstants {
-    fn from_indirect_draw_call_params(first_vertex: i32, first_instance: u32) -> Self {
+    fn from_draw_call_params(first_vertex: i32, first_instance: u32) -> Self {
         Self {
             first_vertex_or_x: first_vertex,
             first_instance_or_y: first_instance,
-            unused_or_z: 0,
+            draw_index_or_z: 0,
+        }
+    }
+
+    /// D3D12 limits each dimension of a mesh draw to 65535.
+    fn from_mesh_draw_params(workgroup_count: [u32; 3]) -> Self {
+        debug_assert!(workgroup_count[0] <= 0xFFFF && workgroup_count[1] <= 0xFFFF);
+        Self {
+            first_vertex_or_x: (workgroup_count[0] | (workgroup_count[1] << 16)) as i32,
+            first_instance_or_y: workgroup_count[2],
+            draw_index_or_z: 0,
         }
     }
 
@@ -593,7 +607,7 @@ impl SpecialConstants {
         Self {
             first_vertex_or_x: workgroup_count[0] as i32,
             first_instance_or_y: workgroup_count[1],
-            unused_or_z: workgroup_count[2],
+            draw_index_or_z: workgroup_count[2],
         }
     }
 }

@@ -1665,6 +1665,7 @@ impl RenderBundle {
                             vertex_or_index_limit
                                 .expect("finalized render bundle missing vertex_or_index_limit"),
                             instance_limit.expect("finalized render bundle missing instance_limit"),
+                            0,
                         )?;
 
                         let dst_buffer =

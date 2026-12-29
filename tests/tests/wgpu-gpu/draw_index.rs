@@ -15,6 +15,8 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.push(DRAW_INDEX_MESH_TASK);
     tests.push(DRAW_INDEX_TASK_NO_MESH);
     tests.push(MULTI_DRAW_INDIRECT_DRAW_INDEX_NEAR_FULL_VALIDATION_BUFFER);
+    tests.push(DRAW_INDEX_VALUES);
+    tests.push(MULTI_DRAW_INDIRECT_COUNT_DRAW_INDEX);
 }
 
 async fn test(ctx: TestingContext) {
@@ -183,10 +185,11 @@ fn fragment() -> @location(0) vec4<f32> {
 }
 
 fn mesh_params() -> TestParameters {
-    // TODO: when support for mesh shaders in naga on dx12/metal lands enable those backends
+    // TODO: when support for mesh shaders in naga on metal lands enable that backend
     TestParameters::default()
         .features(Features::SHADER_DRAW_INDEX | Features::EXPERIMENTAL_MESH_SHADER)
-        .skip(FailureCase::backend(Backends::DX12 | Backends::METAL))
+        .instance_flags(InstanceFlags::VALIDATION_INDIRECT_CALL)
+        .skip(FailureCase::backend(Backends::METAL))
         .limits(Limits::defaults().using_recommended_minimum_mesh_shader_values())
 }
 
@@ -205,28 +208,177 @@ static DRAW_INDEX_MESH_TASK: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params().expect_fail(FailureCase::always()))
     .run_async(async |ctx| test_mesh(ctx, true, true).await);
 
+/// Parameters of the tests that draw with a pipeline that writes `draw_index + 1` into the
+/// texel of each draw.
+fn readback_params() -> TestParameters {
+    TestParameters::default()
+        .features(Features::SHADER_DRAW_INDEX)
+        .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+        .limits(Limits::downlevel_defaults())
+        .instance_flags(InstanceFlags::VALIDATION_INDIRECT_CALL)
+        // https://github.com/gfx-rs/wgpu/issues/9184
+        .expect_fail(
+            FailureCase::molten_vk()
+                .validation_error("could not be compiled into pipeline")
+                .validation_error("vkDestroyDevice")
+                .unexpected_error("Unexpected Vulkan error: ERROR_INITIALIZATION_FAILED"),
+        )
+}
+
 #[apply(gpu_test!)]
 static MULTI_DRAW_INDIRECT_DRAW_INDEX_NEAR_FULL_VALIDATION_BUFFER: GpuTestConfiguration =
     GpuTestConfiguration::new()
         .parameters(
-            TestParameters::default()
-                .features(Features::SHADER_DRAW_INDEX)
-                .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
-                .limits(Limits::downlevel_defaults())
-                .instance_flags(InstanceFlags::VALIDATION_INDIRECT_CALL)
-                // https://github.com/gfx-rs/wgpu/issues/9184
-                .expect_fail(
-                    FailureCase::molten_vk()
-                        .validation_error("could not be compiled into pipeline")
-                        .validation_error("vkDestroyDevice")
-                        .unexpected_error("Unexpected Vulkan error: ERROR_INITIALIZATION_FAILED"),
-                )
+            readback_params()
                 // https://github.com/gfx-rs/wgpu/issues/9187
                 .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
         )
         .run_async(multi_draw_near_full_validation_buffer);
 
 async fn multi_draw_near_full_validation_buffer(ctx: TestingContext) {
+    // One less than the number of draws that fit in a validation buffer.
+    const FILL_COUNT: u32 = 1_048_560 / 16 - 1;
+
+    let fill_buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(FILL_COUNT) * size_of::<wgpu::util::DrawIndirectArgs>() as u64,
+        usage: wgpu::BufferUsages::INDIRECT,
+        mapped_at_creation: false,
+    });
+    let args_buffer = draw_args_buffer(&ctx.device, 3);
+
+    check_draw_indices(&ctx, [1, 2, 3], |pass, _| {
+        pass.multi_draw_indirect(&fill_buffer, 0, FILL_COUNT);
+        pass.multi_draw_indirect(&args_buffer, 0, 3);
+    })
+    .await;
+}
+
+#[apply(gpu_test!)]
+static DRAW_INDEX_VALUES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        readback_params()
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic("assertion failed: result_buffer")),
+    )
+    .run_async(draw_index_values);
+
+async fn draw_index_values(ctx: TestingContext) {
+    let device = &ctx.device;
+    let args = draw_args_buffer(device, 3);
+    let indexed_args = draw_indexed_args_buffer(device, 3);
+
+    check_draw_indices(&ctx, [1, 0, 0], |pass, _| pass.draw(0..3, 0..1)).await;
+    check_draw_indices(&ctx, [1, 0, 0], |pass, indices| {
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..3, 0, 0..1);
+    })
+    .await;
+    check_draw_indices(&ctx, [1, 0, 0], |pass, _| pass.draw_indirect(&args, 0)).await;
+    check_draw_indices(&ctx, [1, 0, 0], |pass, indices| {
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed_indirect(&indexed_args, 0);
+    })
+    .await;
+    check_draw_indices(&ctx, [1, 2, 3], |pass, _| {
+        pass.multi_draw_indirect(&args, 0, 3)
+    })
+    .await;
+    check_draw_indices(&ctx, [1, 2, 3], |pass, indices| {
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.multi_draw_indexed_indirect(&indexed_args, 0, 3);
+    })
+    .await;
+    // A direct draw after a multi-draw reads 0 again.
+    check_draw_indices(&ctx, [1, 2, 1], |pass, _| {
+        pass.multi_draw_indirect(&args, 0, 2);
+        pass.draw(6..9, 0..1);
+    })
+    .await;
+}
+
+#[apply(gpu_test!)]
+static MULTI_DRAW_INDIRECT_COUNT_DRAW_INDEX: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        readback_params()
+            .features(Features::MULTI_DRAW_INDIRECT_COUNT)
+            // Count draws are not validated, so D3D12 has no per-draw constants for them.
+            .expect_fail(FailureCase::backend(Backends::DX12)),
+    )
+    .run_async(multi_draw_indirect_count_draw_index);
+
+async fn multi_draw_indirect_count_draw_index(ctx: TestingContext) {
+    let device = &ctx.device;
+    let args = draw_args_buffer(device, 3);
+    let indexed_args = draw_indexed_args_buffer(device, 3);
+    let count = device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: &3u32.to_ne_bytes(),
+        usage: wgpu::BufferUsages::INDIRECT,
+    });
+
+    check_draw_indices(&ctx, [1, 2, 3], |pass, _| {
+        pass.multi_draw_indirect_count(&args, 0, &count, 0, 3);
+    })
+    .await;
+    check_draw_indices(&ctx, [1, 2, 3], |pass, indices| {
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.multi_draw_indexed_indirect_count(&indexed_args, 0, &count, 0, 3);
+    })
+    .await;
+}
+
+/// Arguments of `count` draws, where draw `i` covers texel `i`.
+fn draw_args_buffer(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
+    let args: Vec<u8> = (0..count)
+        .flat_map(|draw| {
+            wgpu::util::DrawIndirectArgs {
+                vertex_count: 3,
+                instance_count: 1,
+                first_vertex: 3 * draw,
+                first_instance: 0,
+            }
+            .as_bytes()
+            .to_vec()
+        })
+        .collect();
+    device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: &args,
+        usage: wgpu::BufferUsages::INDIRECT,
+    })
+}
+
+/// Arguments of `count` indexed draws, where draw `i` covers texel `i`.
+fn draw_indexed_args_buffer(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
+    let args: Vec<u8> = (0..count)
+        .flat_map(|draw| {
+            wgpu::util::DrawIndexedIndirectArgs {
+                index_count: 3,
+                instance_count: 1,
+                first_index: 3 * draw,
+                base_vertex: 0,
+                first_instance: 0,
+            }
+            .as_bytes()
+            .to_vec()
+        })
+        .collect();
+    device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: &args,
+        usage: wgpu::BufferUsages::INDIRECT,
+    })
+}
+
+/// Renders into three texels with `encode`, and checks that they hold `expected`. Each draw
+/// writes `draw_index + 1` into the texel `vertex_index / 3`. `encode` gets an index buffer
+/// whose indices are equal to their positions.
+async fn check_draw_indices(
+    ctx: &TestingContext,
+    expected: [u8; 3],
+    encode: impl FnOnce(&mut wgpu::RenderPass<'_>, &wgpu::Buffer),
+) {
     const SHADER: &str = "\
 enable draw_index;
 
@@ -252,8 +404,6 @@ fn fragment(input: VertexOutput) -> @location(0) u32 {
     return input.draw_index + 1u;
 }
 ";
-    // One less than the number of draws that fit in a validation buffer.
-    const FILL_COUNT: u32 = 1_048_560 / 16 - 1;
 
     let device = &ctx.device;
     let module = device.create_shader_module(ShaderModuleDescriptor {
@@ -282,28 +432,11 @@ fn fragment(input: VertexOutput) -> @location(0) u32 {
         cache: None,
     });
 
-    let fill_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    let indices: Vec<u32> = (0..9).collect();
+    let index_buffer = device.create_buffer_init(&BufferInitDescriptor {
         label: None,
-        size: u64::from(FILL_COUNT) * size_of::<wgpu::util::DrawIndirectArgs>() as u64,
-        usage: wgpu::BufferUsages::INDIRECT,
-        mapped_at_creation: false,
-    });
-    let args: Vec<u8> = (0..3)
-        .flat_map(|draw| {
-            wgpu::util::DrawIndirectArgs {
-                vertex_count: 3,
-                instance_count: 1,
-                first_vertex: 3 * draw,
-                first_instance: 0,
-            }
-            .as_bytes()
-            .to_vec()
-        })
-        .collect();
-    let args_buffer = device.create_buffer_init(&BufferInitDescriptor {
-        label: None,
-        contents: &args,
-        usage: wgpu::BufferUsages::INDIRECT,
+        contents: bytemuck::cast_slice(&indices),
+        usage: wgpu::BufferUsages::INDEX,
     });
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -339,11 +472,10 @@ fn fragment(input: VertexOutput) -> @location(0) u32 {
             ..Default::default()
         });
         pass.set_pipeline(&pipeline);
-        pass.multi_draw_indirect(&fill_buffer, 0, FILL_COUNT);
-        pass.multi_draw_indirect(&args_buffer, 0, 3);
+        encode(&mut pass, &index_buffer);
     }
     readback.copy_from(device, &mut encoder, &texture);
     ctx.queue.submit([encoder.finish()]);
 
-    readback.assert_buffer_contents(&ctx, &[1, 2, 3]).await;
+    readback.assert_buffer_contents(ctx, &expected).await;
 }

@@ -223,6 +223,8 @@ bitflags::bitflags! {
         /// - the value of `@builtin(vertex_index)` will not take into account the value of the `first_vertex`/`base_vertex` argument present in the indirect buffer
         /// - the value of `@builtin(instance_index)` will not take into account the value of the `first_instance` argument present in the indirect buffer
         ///
+        /// It also removes [`Features::SHADER_DRAW_INDEX`](crate::Features::SHADER_DRAW_INDEX) from D3D12 adapters.
+        ///
         /// When `Self::from_env()` is used takes value from `WGPU_VALIDATION_INDIRECT_CALL` environment variable.
         const VALIDATION_INDIRECT_CALL = 1 << 5;
 
