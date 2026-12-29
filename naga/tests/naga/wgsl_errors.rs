@@ -6306,10 +6306,10 @@ fn mesh_shader_payload_write_through_pointer() {
         }
         ":
         Err(naga::valid::ValidationError::EntryPoint {
-            source: naga::valid::EntryPointError::InvalidGlobalUsage(_, usage),
+            source: naga::valid::EntryPointError::TaskPayloadWriteInMeshShader { name },
             ..
         })
-        if usage.contains(naga::valid::GlobalUse::WRITE),
+        if name == "payload",
         naga::valid::Capabilities::all()
     }
 }

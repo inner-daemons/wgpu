@@ -9,6 +9,7 @@ mod function;
 mod handles;
 pub(crate) mod immediates;
 mod interface;
+mod mesh;
 mod r#type;
 mod uniformity;
 
@@ -36,6 +37,7 @@ pub use expression::{ConstExpressionError, ExpressionError};
 pub use function::{CallError, FunctionError, LocalVariableError, SubgroupError};
 pub use immediates::{ImmediateSlots, ImmediateSlotsOverflowError, ImmediateUsage};
 pub use interface::{EntryPointError, GlobalVariableError, VaryingError};
+pub use mesh::{MeshCall, MeshSetterUse, MeshStatementError};
 pub use r#type::{Disalignment, ImmediateError, TypeError, TypeFlags, WidthError};
 pub use uniformity::{NonUniformCause, Operation as UniformityOperation, UniformityError};
 
@@ -457,6 +459,13 @@ pub struct Validator {
     /// [`Statement`]: crate::Statement
     needs_visit: HandleSet<crate::Expression>,
 
+    /// The mesh shader outputs that the function being validated sets.
+    mesh_setters: MeshSetterUse,
+
+    /// The first expression or statement in the entry point being validated
+    /// that its stage doesn't have.
+    forbidden_operation: Option<crate::Span>,
+
     /// Whether any trace rays call is called, and whether all have vertex return.
     /// If one call doesn't use vertex ruturn, builtins for triangle vertex positions
     /// (not yet implemented) are not allowed.
@@ -687,6 +696,8 @@ impl Validator {
             override_ids: FastHashSet::default(),
             overrides_resolved: false,
             needs_visit: HandleSet::new(),
+            mesh_setters: MeshSetterUse::default(),
+            forbidden_operation: None,
             trace_rays_vertex_return: TraceRayVertexReturnState::NoTraceRays,
             trace_rays_payload_type: None,
             cooperative_matrix_configurations: None,
@@ -946,7 +957,7 @@ impl Validator {
         let mut uniformity_summaries = Vec::new();
         for (handle, fun) in module.functions.iter() {
             let result = self
-                .validate_function(fun, module, &mod_info, false)
+                .validate_function(fun, module, &mod_info, None)
                 .and_then(|info| {
                     if self.runs_uniformity_analysis() {
                         let summary = uniformity::analyze_function(

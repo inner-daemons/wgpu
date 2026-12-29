@@ -5,7 +5,7 @@ use alloc::{
 
 use super::{
     analyzer::{UniformityDisruptor, UniformityRequirements},
-    ExpressionError, FunctionInfo, ModuleInfo,
+    ExpressionError, FunctionInfo, MeshStatementError, ModuleInfo,
 };
 use crate::arena::{Arena, UniqueArena};
 use crate::arena::{Handle, HandleSet};
@@ -225,10 +225,10 @@ pub enum FunctionError {
     UnvisitedExpression(Handle<crate::Expression>),
     #[error("Mesh shader count or index {0:?} must be a `u32`")]
     InvalidMeshCountOrIndex(Handle<crate::Expression>),
-    #[error("Mesh shader vertex or primitive {0:?} must be a structure")]
-    InvalidMeshOutputValue(Handle<crate::Expression>),
     #[error("Primitive indices {0:?} must be a `vec3<u32>`, `vec2<u32>` or `u32`")]
     InvalidMeshPrimitiveIndices(Handle<crate::Expression>),
+    #[error(transparent)]
+    MeshStatement(#[from] MeshStatementError),
     #[error("The payload type passed to `traceRay` must be a pointer")]
     InvalidPayloadType,
     #[error("The payload type passed to `traceRay` must be a pointer with an address space of `ray_payload` or `incoming_ray_payload`, instead got {0:?}")]
@@ -276,24 +276,28 @@ struct BlockInfo {
     stages: super::ShaderStages,
 }
 
-struct BlockContext<'a> {
+pub(super) struct BlockContext<'a> {
     abilities: ControlFlowAbility,
+    /// The entry point that the function belongs to, unless it is a regular
+    /// function.
+    pub(super) entry_point: Option<&'a crate::EntryPoint>,
     info: &'a FunctionInfo,
-    expressions: &'a Arena<crate::Expression>,
-    types: &'a UniqueArena<crate::Type>,
+    pub(super) expressions: &'a Arena<crate::Expression>,
+    pub(super) types: &'a UniqueArena<crate::Type>,
     local_vars: &'a Arena<crate::LocalVariable>,
     global_vars: &'a Arena<crate::GlobalVariable>,
-    functions: &'a Arena<crate::Function>,
+    pub(super) functions: &'a Arena<crate::Function>,
     special_types: &'a crate::SpecialTypes,
     prev_infos: &'a [FunctionInfo],
     return_type: Option<Handle<crate::Type>>,
     local_expr_kind: &'a crate::proc::ExpressionKindTracker,
-    gctx: crate::proc::GlobalCtx<'a>,
+    pub(super) gctx: crate::proc::GlobalCtx<'a>,
 }
 
 impl<'a> BlockContext<'a> {
     fn new(
         fun: &'a crate::Function,
+        entry_point: Option<&'a crate::EntryPoint>,
         module: &'a crate::Module,
         info: &'a FunctionInfo,
         prev_infos: &'a [FunctionInfo],
@@ -301,6 +305,7 @@ impl<'a> BlockContext<'a> {
     ) -> Self {
         Self {
             abilities: ControlFlowAbility::RETURN,
+            entry_point,
             info,
             expressions: &fun.expressions,
             types: &module.types,
@@ -335,7 +340,7 @@ impl<'a> BlockContext<'a> {
         }
     }
 
-    fn resolve_type(
+    pub(super) fn resolve_type(
         &self,
         handle: Handle<crate::Expression>,
         valid_expressions: &HandleSet<crate::Expression>,
@@ -344,7 +349,7 @@ impl<'a> BlockContext<'a> {
             .map_err_inner(|source| FunctionError::Expression { handle, source }.with_span())
     }
 
-    fn resolve_type_inner(
+    pub(super) fn resolve_type_inner(
         &self,
         handle: Handle<crate::Expression>,
         valid_expressions: &HandleSet<crate::Expression>,
@@ -1334,7 +1339,11 @@ impl super::Validator {
                     ref arguments,
                     result,
                 } => match self.validate_call(function, arguments, result, context) {
-                    Ok(callee_stages) => stages &= callee_stages,
+                    Ok(callee_stages) => {
+                        stages &= callee_stages;
+                        let setters = context.prev_infos[function.index()].mesh_setters;
+                        self.add_mesh_setters(setters, Some(function), span, context)?;
+                    }
                     Err(error) => {
                         return Err(error.and_then(|error| {
                             FunctionError::InvalidCall { function, error }
@@ -1710,6 +1719,11 @@ impl super::Validator {
                         )
                         .with_span_static(span, "missing capability for this operation"));
                     }
+                    if let crate::GatherMode::QuadBroadcast(_) | crate::GatherMode::QuadSwap(_) =
+                        *mode
+                    {
+                        stages &= super::ShaderStages::FRAGMENT | super::ShaderStages::COMPUTE;
+                    }
                     let operation = mode.required_operations();
                     if !self.subgroup_operations.contains(operation) {
                         return Err(FunctionError::InvalidSubgroup(
@@ -1985,74 +1999,28 @@ impl super::Validator {
                         }
                     }
                 }
-                S::EmitMeshTasks { group_count } => {
-                    self.validate_mesh_capability(span)?;
-                    stages &= super::ShaderStages::TASK;
-                    for count in group_count {
-                        self.validate_mesh_count_or_index(count, context)?;
-                    }
-                }
-                S::SetMeshOutputs {
-                    vertex_count,
-                    primitive_count,
-                } => {
-                    self.validate_mesh_capability(span)?;
-                    stages &= super::ShaderStages::MESH;
-                    self.validate_mesh_count_or_index(vertex_count, context)?;
-                    self.validate_mesh_count_or_index(primitive_count, context)?;
-                }
-                S::SetMeshVertex { index, value } | S::SetMeshPrimitive { index, value } => {
-                    self.validate_mesh_capability(span)?;
-                    stages &= super::ShaderStages::MESH;
-                    self.validate_mesh_count_or_index(index, context)?;
-                    match *context.resolve_type_inner(value, &self.valid_expression_set)? {
-                        Ti::Struct { .. } => {}
-                        _ => {
-                            return Err(FunctionError::InvalidMeshOutputValue(value)
-                                .with_span_handle(value, context.expressions));
-                        }
-                    }
-                }
-                S::SetMeshPrimitiveIndices { index, value } => {
-                    self.validate_mesh_capability(span)?;
-                    stages &= super::ShaderStages::MESH;
-                    self.validate_mesh_count_or_index(index, context)?;
-                    match *context.resolve_type_inner(value, &self.valid_expression_set)? {
-                        Ti::Scalar(crate::Scalar::U32)
-                        | Ti::Vector {
-                            size: crate::VectorSize::Bi | crate::VectorSize::Tri,
-                            scalar: crate::Scalar::U32,
-                        } => {}
-                        _ => {
-                            return Err(FunctionError::InvalidMeshPrimitiveIndices(value)
-                                .with_span_handle(value, context.expressions));
-                        }
-                    }
+                S::EmitMeshTasks { .. }
+                | S::SetMeshOutputs { .. }
+                | S::SetMeshVertex { .. }
+                | S::SetMeshPrimitive { .. }
+                | S::SetMeshPrimitiveIndices { .. } => {
+                    stages &= self.validate_mesh_statement(statement, span, context)?;
                 }
             }
+            self.note_forbidden_operation(stages, span, context.entry_point);
         }
         Ok(BlockInfo { stages })
     }
 
-    fn validate_mesh_capability(&self, span: crate::Span) -> Result<(), WithSpan<FunctionError>> {
-        let required = super::Capabilities::MESH_SHADER;
-        if self.capabilities.contains(required) {
-            Ok(())
-        } else {
-            Err(FunctionError::MissingCapability(required)
-                .with_span_static(span, "missing capability for this operation"))
-        }
-    }
-
-    fn validate_mesh_count_or_index(
-        &self,
-        expr: Handle<crate::Expression>,
-        context: &BlockContext,
-    ) -> Result<(), WithSpan<FunctionError>> {
-        match *context.resolve_type_inner(expr, &self.valid_expression_set)? {
-            crate::TypeInner::Scalar(crate::Scalar::U32) => Ok(()),
-            _ => Err(FunctionError::InvalidMeshCountOrIndex(expr)
-                .with_span_handle(expr, context.expressions)),
+    /// Remember the first operation with `stages` that `entry_point` can't use.
+    fn note_forbidden_operation(
+        &mut self,
+        stages: super::ShaderStages,
+        span: crate::Span,
+        entry_point: Option<&crate::EntryPoint>,
+    ) {
+        if entry_point.is_some_and(|ep| !stages.contains(ep.stage.into())) {
+            self.forbidden_operation.get_or_insert(span);
         }
     }
 
@@ -2254,9 +2222,11 @@ impl super::Validator {
         fun: &crate::Function,
         module: &crate::Module,
         mod_info: &ModuleInfo,
-        entry_point: bool,
+        entry_point: Option<&crate::EntryPoint>,
     ) -> Result<FunctionInfo, WithSpan<FunctionError>> {
         let mut info = mod_info.process_function(fun, module, self.flags, self.capabilities)?;
+        self.mesh_setters = Default::default();
+        self.forbidden_operation = None;
 
         let local_expr_kind = crate::proc::ExpressionKindTracker::from_arena(&fun.expressions);
 
@@ -2296,7 +2266,7 @@ impl super::Validator {
                 .with_span_handle(argument.ty, &module.types));
             }
 
-            if !entry_point && argument.binding.is_some() {
+            if entry_point.is_none() && argument.binding.is_some() {
                 return Err(FunctionError::PipelineInputRegularFunction {
                     name: argument.name.clone().unwrap_or_default(),
                 }
@@ -2314,7 +2284,7 @@ impl super::Validator {
                     .with_span_handle(result.ty, &module.types));
             }
 
-            if !entry_point && result.binding.is_some() {
+            if entry_point.is_none() && result.binding.is_some() {
                 return Err(FunctionError::PipelineOutputRegularFunction
                     .with_span_handle(result.ty, &module.types));
             }
@@ -2345,7 +2315,14 @@ impl super::Validator {
                     mod_info,
                     &local_expr_kind,
                 ) {
-                    Ok(stages) => info.available_stages &= stages,
+                    Ok(stages) => {
+                        info.available_stages &= stages;
+                        self.note_forbidden_operation(
+                            stages,
+                            fun.expressions.get_span(handle),
+                            entry_point,
+                        );
+                    }
                     Err(source) => {
                         return Err(FunctionError::Expression { handle, source }
                             .with_span_handle(handle, &fun.expressions))
@@ -2358,10 +2335,18 @@ impl super::Validator {
             let stages = self
                 .validate_block(
                     &fun.body,
-                    &BlockContext::new(fun, module, &info, &mod_info.functions, &local_expr_kind),
+                    &BlockContext::new(
+                        fun,
+                        entry_point,
+                        module,
+                        &info,
+                        &mod_info.functions,
+                        &local_expr_kind,
+                    ),
                 )?
                 .stages;
             info.available_stages &= stages;
+            info.mesh_setters = self.mesh_setters;
 
             if self.flags.contains(super::ValidationFlags::EXPRESSIONS) {
                 if let Some(handle) = self.needs_visit.iter().next() {

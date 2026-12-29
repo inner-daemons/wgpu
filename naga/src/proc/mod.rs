@@ -41,35 +41,45 @@ pub fn any_statement(
     block: &crate::Block,
     predicate: &mut impl FnMut(&crate::Statement) -> bool,
 ) -> bool {
+    block
+        .span_iter()
+        .any(|(statement, &span)| find_statement(statement, span, predicate).is_some())
+}
+
+/// Return the first statement for which `predicate` returns true, out of
+/// `statement` and those nested inside it, with its span.
+///
+/// Like [`any_statement`], this does not traverse into called functions.
+pub(crate) fn find_statement<'a>(
+    statement: &'a crate::Statement,
+    span: crate::Span,
+    predicate: &mut impl FnMut(&crate::Statement) -> bool,
+) -> Option<(&'a crate::Statement, crate::Span)> {
     use crate::Statement as S;
 
-    for stmt in block.iter() {
-        if predicate(stmt) {
-            return true;
-        }
-        let nested = match *stmt {
-            S::Block(ref body) => any_statement(body, predicate),
-            S::If {
-                ref accept,
-                ref reject,
-                ..
-            } => any_statement(accept, predicate) || any_statement(reject, predicate),
-            S::Loop {
-                ref body,
-                ref continuing,
-                ..
-            } => any_statement(body, predicate) || any_statement(continuing, predicate),
-            S::Switch { ref cases, .. } => cases
-                .iter()
-                .any(|case| any_statement(&case.body, predicate)),
-            _ => false,
-        };
-        if nested {
-            return true;
-        }
+    if predicate(statement) {
+        return Some((statement, span));
     }
-
-    false
+    let mut find = |block: &'a crate::Block| {
+        block
+            .span_iter()
+            .find_map(|(statement, &span)| find_statement(statement, span, predicate))
+    };
+    match *statement {
+        S::Block(ref body) => find(body),
+        S::If {
+            ref accept,
+            ref reject,
+            ..
+        } => find(accept).or_else(|| find(reject)),
+        S::Loop {
+            ref body,
+            ref continuing,
+            ..
+        } => find(body).or_else(|| find(continuing)),
+        S::Switch { ref cases, .. } => cases.iter().find_map(|case| find(&case.body)),
+        _ => None,
+    }
 }
 
 impl From<super::StorageFormat> for super::Scalar {

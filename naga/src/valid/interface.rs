@@ -1,12 +1,16 @@
-use alloc::vec::Vec;
+use alloc::{
+    string::{String, ToString as _},
+    vec::Vec,
+};
 
 use bit_set::BitSet;
 
 use super::{
     analyzer::{FunctionInfo, GlobalUse},
-    Capabilities, Disalignment, FunctionError, ImmediateError, ModuleInfo,
+    mesh, Capabilities, Disalignment, FunctionError, ImmediateError, MeshCall, ModuleInfo,
 };
 use crate::arena::{Handle, UniqueArena};
+use crate::proc::find_statement;
 use crate::span::{AddSpan as _, MapErrWithSpan as _, SpanProvider as _, WithSpan};
 
 const MAX_WORKGROUP_SIZE: u32 = 0x4000;
@@ -45,6 +49,8 @@ pub enum GlobalVariableError {
     StorageAddressSpaceWriteOnlyNotSupported,
     #[error("Type is not valid for use as a immediate data")]
     InvalidImmediateType(#[source] ImmediateError),
+    #[error("The type of a `task_payload` variable must be constructible, so it can't contain atomics, resources, or arrays without a constant size")]
+    InvalidTaskPayloadType,
     #[error("Task payload must not be zero-sized")]
     ZeroSizedTaskPayload,
     #[error("Memory decorations (`@coherent`, `@volatile`) are only valid for variables in the `storage` address space")]
@@ -78,6 +84,14 @@ pub enum VaryingError {
     MissingInterpolation,
     #[error("Built-in {0:?} is not available at this stage")]
     InvalidBuiltInStage(crate::BuiltIn),
+    #[error("Built-in {built_in:?} can't be a member of the {output} type of a mesh shader")]
+    InvalidMeshOutputBuiltIn {
+        built_in: crate::BuiltIn,
+        /// "vertex" or "primitive".
+        output: &'static str,
+    },
+    #[error("`draw_index` is not available in a mesh shader with a payload. The task shader can pass it in the payload.")]
+    DrawIndexWithTaskPayload,
     #[error("Built-in type for {0:?} is invalid. Found {1:?}")]
     InvalidBuiltInType(crate::BuiltIn, crate::TypeInner),
     #[error("Entry point arguments and return values must all have bindings")]
@@ -171,16 +185,86 @@ pub enum EntryPointError {
     ExpectedTaskPayload,
     #[error("Mesh shader entry point cannot have a return type")]
     UnexpectedMeshShaderEntryResult,
+    #[error("The {output} type of a mesh shader must be a structure, but it is `{ty}`")]
+    InvalidMeshOutputType {
+        /// "vertex" or "primitive".
+        output: &'static str,
+        ty: String,
+    },
+    #[error("The vertex type of a mesh shader needs a `@builtin(position)` member")]
+    MissingMeshVertexPosition,
     #[error(
-        "Mesh output type must be a user-defined struct with fields in alignment with the mesh shader spec"
+        "The vertex type and the primitive type of a mesh shader both use location {location}"
     )]
-    InvalidMeshOutputType,
+    MeshOutputLocationCollision { location: u32 },
+    #[error("The maximum number of {0} must be greater than 0")]
+    NonPositiveMeshOutputMax(&'static str),
+    #[error("The maximum number of {0} must be a `u32` or `i32`")]
+    NonIntegerMeshOutputMax(&'static str),
+    #[error("The maximum number of {0} is still an override-expression")]
+    UnresolvedMeshOutputMax(&'static str),
+    #[error(
+        "A task shader must call `emitMeshTasks` exactly once, as the last statement of its body"
+    )]
+    MissingEmitMeshTasks,
+    #[error("`emitMeshTasks` must be the last statement of the entry point's body, outside of any nested block, and can't be called twice")]
+    EmitMeshTasksNotLast,
+    #[error(
+        "A task shader can't use `return`, because every invocation must reach `emitMeshTasks`"
+    )]
+    ReturnInTaskEntryPoint,
+    #[error("A mesh shader must call `setMeshOutputs` exactly once, at the top level of its body")]
+    MissingSetMeshOutputs,
+    #[error("A mesh shader can't call `setMeshOutputs` twice")]
+    DuplicateSetMeshOutputs,
+    #[error("`setMeshOutputs` must be at the top level of the entry point's body, not in a nested block")]
+    SetMeshOutputsNotTopLevel,
+    #[error("A mesh shader can't `return` before `setMeshOutputs`. To output nothing, call `setMeshOutputs(0, 0)` first.")]
+    ReturnBeforeSetMeshOutputs,
+    #[error("{0} must come after `setMeshOutputs`")]
+    SetterBeforeSetMeshOutputs(MeshCall),
+    #[error("Mesh shaders can't write to the task payload `{name}`")]
+    TaskPayloadWriteInMeshShader { name: String },
     #[error("Only the `ray_generation`, `closest_hit`, and `any_hit` shader stages can access a global variable in the `ray_payload` address space")]
     RayPayloadInInvalidStage(crate::ShaderStage),
     #[error("Only the `closest_hit`, `any_hit`, and `miss` shader stages can access a global variable in the `incoming_ray_payload` address space")]
     IncomingRayPayloadInInvalidStage(crate::ShaderStage),
     #[error("Compute shader entry point cannot have a return type")]
     UnexpectedComputeShaderEntryResult,
+}
+
+/// Return the span of the first use of `global` in `function`, which may be a
+/// call to a function that uses it.
+fn first_global_use(
+    function: &crate::Function,
+    global: Handle<crate::GlobalVariable>,
+    infos: &[FunctionInfo],
+) -> crate::Span {
+    let direct = function.expressions.iter().find(
+        |&(_, expression)| matches!(*expression, crate::Expression::GlobalVariable(handle) if handle == global),
+    );
+    if let Some((handle, _)) = direct {
+        return function.expressions.get_span(handle);
+    }
+    let mut is_use = |statement: &crate::Statement| match *statement {
+        crate::Statement::Call { function, .. } => !infos[function.index()][global].is_empty(),
+        _ => false,
+    };
+    function
+        .body
+        .span_iter()
+        .find_map(|(statement, &span)| find_statement(statement, span, &mut is_use))
+        .map_or(crate::Span::UNDEFINED, |(_, span)| span)
+}
+
+/// Return `true` if `ty` is a structure with a member at `location`.
+fn uses_location(ty: &crate::Type, location: u32) -> bool {
+    let crate::TypeInner::Struct { ref members, .. } = ty.inner else {
+        return false;
+    };
+    members.iter().any(|member| {
+        matches!(member.binding, Some(crate::Binding::Location { location: l, .. }) if l == location)
+    })
 }
 
 fn storage_usage(access: crate::StorageAccess) -> GlobalUse {
@@ -268,6 +352,30 @@ impl VaryingContext<'_> {
                     return Err(VaryingError::UnsupportedCapability(required));
                 }
 
+                let invalid_output = match self.mesh_output_type {
+                    MeshOutputType::None => None,
+                    MeshOutputType::VertexOutput => (!matches!(
+                        built_in,
+                        // `PointSize` is not allowed, because backends add their own.
+                        Bi::Position { .. } | Bi::ClipDistances | Bi::CullDistance
+                    ))
+                    .then_some("vertex"),
+                    MeshOutputType::PrimitiveOutput => {
+                        (!matches!(built_in, Bi::CullPrimitive | Bi::PrimitiveIndex))
+                            .then_some("primitive")
+                    }
+                };
+                if let Some(output) = invalid_output {
+                    return Err(VaryingError::InvalidMeshOutputBuiltIn { built_in, output });
+                }
+                if built_in == Bi::DrawIndex
+                    && self.stage == St::Mesh
+                    && !self.output
+                    && self.has_task_payload
+                {
+                    return Err(VaryingError::DrawIndexWithTaskPayload);
+                }
+
                 if matches!(
                     built_in,
                     crate::BuiltIn::SubgroupId | crate::BuiltIn::SubgroupInvocationId
@@ -287,11 +395,7 @@ impl VaryingContext<'_> {
                         *ty_inner == Ti::Scalar(crate::Scalar::U32),
                     ),
                     Bi::DrawIndex => (
-                        // Always allowed in task/vertex stage. Allowed in mesh stage if there is no task stage in the pipeline.
-                        (self.stage == St::Vertex
-                            || self.stage == St::Task
-                            || (self.stage == St::Mesh && !self.has_task_payload))
-                            && !self.output,
+                        matches!(self.stage, St::Vertex | St::Task | St::Mesh) && !self.output,
                         *ty_inner == Ti::Scalar(crate::Scalar::U32),
                     ),
                     Bi::ClipDistances | Bi::CullDistance => (
@@ -308,7 +412,7 @@ impl VaryingContext<'_> {
                         },
                     ),
                     Bi::PointSize => (
-                        (self.stage == St::Vertex || self.stage == St::Mesh) && self.output,
+                        self.stage == St::Vertex && self.output,
                         *ty_inner == Ti::Scalar(crate::Scalar::F32),
                     ),
                     Bi::PointCoord => (
@@ -334,8 +438,9 @@ impl VaryingContext<'_> {
                     ),
                     Bi::ViewIndex => (
                         match self.stage {
-                            St::Vertex | St::Fragment | St::Task | St::Mesh => !self.output,
+                            St::Vertex | St::Fragment | St::Mesh => !self.output,
                             St::Compute
+                            | St::Task
                             | St::RayGeneration
                             | St::AnyHit
                             | St::ClosestHit
@@ -1057,7 +1162,16 @@ impl super::Validator {
                         Capabilities::MESH_SHADER,
                     ));
                 }
-                (TypeFlags::DATA | TypeFlags::SIZED, false)
+                // Ray queries are constructible in naga, but can't be copied.
+                let required = TypeFlags::DATA
+                    | TypeFlags::COPY
+                    | TypeFlags::SIZED
+                    | TypeFlags::CONSTRUCTIBLE
+                    | TypeFlags::CREATION_RESOLVED;
+                if !type_info.flags.contains(required) {
+                    return Err(GlobalVariableError::InvalidTaskPayloadType);
+                }
+                (required, false)
             }
             crate::AddressSpace::Immediate => {
                 if !self.capabilities.contains(Capabilities::IMMEDIATES) {
@@ -1157,17 +1271,94 @@ impl super::Validator {
         Ok(())
     }
 
-    /// Validate the mesh shader output type `ty`, used as `mesh_output_type`.
+    /// Validate what a mesh shader declares about its outputs.
+    fn validate_mesh_info(
+        &mut self,
+        ep: &crate::EntryPoint,
+        mesh_info: &crate::MeshStageInfo,
+        module: &crate::Module,
+        mod_info: &ModuleInfo,
+    ) -> Result<(), WithSpan<EntryPointError>> {
+        if mesh_info.topology == crate::MeshOutputTopology::Points
+            && !self
+                .capabilities
+                .contains(Capabilities::MESH_SHADER_POINT_TOPOLOGY)
+        {
+            return Err(EntryPointError::UnsupportedCapability(
+                Capabilities::MESH_SHADER_POINT_TOPOLOGY,
+            )
+            .with_span());
+        }
+
+        for (what, max, max_override) in [
+            (
+                "vertices",
+                mesh_info.max_vertices,
+                mesh_info.max_vertices_override,
+            ),
+            (
+                "primitives",
+                mesh_info.max_primitives,
+                mesh_info.max_primitives_override,
+            ),
+        ] {
+            let error = if let Some(handle) = max_override {
+                use crate::{proc::ConstValueError, Scalar, TypeInner as Ti};
+                let is_integer = matches!(
+                    *mod_info[handle].inner_with(&module.types),
+                    Ti::Scalar(Scalar::I32 | Scalar::U32)
+                );
+                let value: Result<u32, _> = module.to_ctx().get_const_val(handle);
+                if !is_integer {
+                    EntryPointError::NonIntegerMeshOutputMax(what)
+                } else if matches!(value, Ok(0) | Err(ConstValueError::Negative)) {
+                    EntryPointError::NonPositiveMeshOutputMax(what)
+                } else if self.overrides_resolved {
+                    EntryPointError::UnresolvedMeshOutputMax(what)
+                } else {
+                    continue;
+                }
+            } else if max == 0 {
+                EntryPointError::NonPositiveMeshOutputMax(what)
+            } else {
+                continue;
+            };
+            let span = max_override.map_or(crate::Span::UNDEFINED, |handle| {
+                module.global_expressions.get_span(handle)
+            });
+            return Err(error.with_span_static(span, "invalid maximum"));
+        }
+
+        // Both types share one set of locations.
+        self.location_mask.make_empty();
+        self.validate_mesh_output_type(ep, mesh_info, module, MeshOutputType::VertexOutput)?;
+        self.validate_mesh_output_type(ep, mesh_info, module, MeshOutputType::PrimitiveOutput)
+    }
+
     fn validate_mesh_output_type(
         &mut self,
         ep: &crate::EntryPoint,
+        mesh_info: &crate::MeshStageInfo,
         module: &crate::Module,
-        ty: Handle<crate::Type>,
         mesh_output_type: MeshOutputType,
     ) -> Result<(), WithSpan<EntryPointError>> {
+        let is_vertex = mesh_output_type == MeshOutputType::VertexOutput;
+        let (output, ty) = if is_vertex {
+            ("vertex", mesh_info.vertex_output_type)
+        } else {
+            match mesh_info.primitive_output_type {
+                Some(ty) => ("primitive", ty),
+                None => return Ok(()),
+            }
+        };
         if !matches!(module.types[ty].inner, crate::TypeInner::Struct { .. }) {
-            return Err(EntryPointError::InvalidMeshOutputType.with_span_handle(ty, &module.types));
+            return Err(EntryPointError::InvalidMeshOutputType {
+                output,
+                ty: crate::common::DiagnosticDisplay((ty, module.to_ctx())).to_string(),
+            }
+            .with_span_handle(ty, &module.types));
         }
+
         let mut result_built_ins = crate::FastHashSet::default();
         let mut ctx = VaryingContext {
             stage: ep.stage,
@@ -1182,13 +1373,22 @@ impl super::Validator {
             mesh_output_type,
             has_task_payload: ep.task_payload.is_some(),
         };
-        ctx.validate(ep, ty, None)
-            .map_err_inner(|e| EntryPointError::Result(e).with_span())?;
-        if mesh_output_type == MeshOutputType::VertexOutput
-            && !result_built_ins.contains(&crate::BuiltIn::Position { invariant: false })
-        {
+        ctx.validate(ep, ty, None).map_err(|error| {
+            let vertex_type = mesh_info.vertex_output_type;
+            match *error.as_inner() {
+                VaryingError::BindingCollision { location }
+                    if !is_vertex && uses_location(&module.types[vertex_type], location) =>
+                {
+                    EntryPointError::MeshOutputLocationCollision { location }
+                        .with_span_handle(ty, &module.types)
+                        .with_handle(vertex_type, &module.types)
+                }
+                _ => error.into_other(),
+            }
+        })?;
+        if is_vertex && !result_built_ins.contains(&crate::BuiltIn::Position { invariant: false }) {
             return Err(
-                EntryPointError::MissingVertexOutputPosition.with_span_handle(ty, &module.types)
+                EntryPointError::MissingMeshVertexPosition.with_span_handle(ty, &module.types)
             );
         }
 
@@ -1260,9 +1460,13 @@ impl super::Validator {
             }
             (_, _) => {}
         }
+        // The function's setters are compared to these types.
+        if let Some(ref mesh_info) = ep.mesh_info {
+            self.validate_mesh_info(ep, mesh_info, module, mod_info)?;
+        }
 
         let mut info = self
-            .validate_function(&ep.function, module, mod_info, true)
+            .validate_function(&ep.function, module, mod_info, Some(ep))
             .map_err(WithSpan::into_other)?;
 
         // Validate the task shader payload.
@@ -1300,22 +1504,23 @@ impl super::Validator {
         }
 
         {
-            use super::ShaderStages;
+            if !info.available_stages.contains(ep.stage.into()) {
+                return Err(EntryPointError::ForbiddenStageOperations.with_span_static(
+                    self.forbidden_operation.unwrap_or_default(),
+                    "not available at this stage",
+                ));
+            }
+        }
 
-            let stage_bit = match ep.stage {
-                crate::ShaderStage::Vertex => ShaderStages::VERTEX,
-                crate::ShaderStage::Fragment => ShaderStages::FRAGMENT,
-                crate::ShaderStage::Compute => ShaderStages::COMPUTE,
-                crate::ShaderStage::Mesh => ShaderStages::MESH,
-                crate::ShaderStage::Task => ShaderStages::TASK,
-                crate::ShaderStage::RayGeneration => ShaderStages::RAY_GENERATION,
-                crate::ShaderStage::AnyHit => ShaderStages::ANY_HIT,
-                crate::ShaderStage::ClosestHit => ShaderStages::CLOSEST_HIT,
-                crate::ShaderStage::Miss => ShaderStages::MISS,
-            };
-
-            if !info.available_stages.contains(stage_bit) {
-                return Err(EntryPointError::ForbiddenStageOperations.with_span());
+        if self.flags.contains(super::ValidationFlags::BLOCKS) {
+            match ep.stage {
+                crate::ShaderStage::Task => mesh::validate_task_body(&ep.function.body)?,
+                crate::ShaderStage::Mesh => mesh::validate_mesh_body(
+                    &ep.function.body,
+                    &module.functions,
+                    &mod_info.functions,
+                )?,
+                _ => {}
             }
         }
 
@@ -1449,8 +1654,10 @@ impl super::Validator {
 
             if var.space == crate::AddressSpace::TaskPayload {
                 if ep.task_payload != Some(var_handle) {
+                    let span = first_global_use(&ep.function, var_handle, &mod_info.functions);
                     return Err(EntryPointError::WrongTaskPayloadUsed
-                        .with_span_handle(var_handle, &module.global_variables));
+                        .with_span_static(span, "not the payload of this entry point")
+                        .with_handle(var_handle, &module.global_variables));
                 }
             }
 
@@ -1510,6 +1717,25 @@ impl super::Validator {
                     GlobalUse::READ | GlobalUse::QUERY | GlobalUse::WRITE
                 }
             };
+            if var.space == crate::AddressSpace::TaskPayload
+                && ep.stage == crate::ShaderStage::Mesh
+                && usage.contains(GlobalUse::WRITE)
+            {
+                let mut is_write = |statement: &crate::Statement| {
+                    info.statement_writes_global(statement, var_handle, &mod_info.functions)
+                };
+                let span = ep
+                    .function
+                    .body
+                    .span_iter()
+                    .find_map(|(statement, &span)| find_statement(statement, span, &mut is_write))
+                    .map_or(crate::Span::UNDEFINED, |(_, span)| span);
+                return Err(EntryPointError::TaskPayloadWriteInMeshShader {
+                    name: var.name.clone().unwrap_or_default(),
+                }
+                .with_span_static(span, "this writes to the payload")
+                .with_handle(var_handle, &module.global_variables));
+            }
             if !allowed_usage.contains(usage) {
                 log::warn!("\tUsage error for: {var:?}");
                 log::warn!("\tAllowed usage: {allowed_usage:?}, requested: {usage:?}");
@@ -1524,36 +1750,6 @@ impl super::Validator {
                             .with_span_handle(var_handle, &module.global_variables));
                     }
                 }
-            }
-        }
-
-        // If this is a `Mesh` entry point, check its vertex and primitive output types.
-        // We verified previously that only mesh shaders can have `mesh_info`.
-        if let &Some(ref mesh_info) = &ep.mesh_info {
-            if mesh_info.topology == crate::MeshOutputTopology::Points
-                && !self
-                    .capabilities
-                    .contains(Capabilities::MESH_SHADER_POINT_TOPOLOGY)
-            {
-                return Err(EntryPointError::UnsupportedCapability(
-                    Capabilities::MESH_SHADER_POINT_TOPOLOGY,
-                )
-                .with_span());
-            }
-
-            self.validate_mesh_output_type(
-                ep,
-                module,
-                mesh_info.vertex_output_type,
-                MeshOutputType::VertexOutput,
-            )?;
-            if let Some(primitive_output_type) = mesh_info.primitive_output_type {
-                self.validate_mesh_output_type(
-                    ep,
-                    module,
-                    primitive_output_type,
-                    MeshOutputType::PrimitiveOutput,
-                )?;
             }
         }
 

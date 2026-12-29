@@ -254,6 +254,8 @@ pub struct FunctionInfo {
     pub uniformity: Uniformity,
     /// Function may kill the invocation.
     pub may_kill: bool,
+    /// The mesh shader outputs that this function and its callees set.
+    pub mesh_setters: super::MeshSetterUse,
 
     /// All pairs of (texture, sampler) globals that may be used together in
     /// sampling operations by this function and its callees. This includes
@@ -353,6 +355,34 @@ impl FunctionInfo {
     /// pointer argument at `index`.
     pub fn writes_argument(&self, index: usize) -> bool {
         self.written_arguments[index]
+    }
+    /// Return `true` if `statement`, which belongs to this function, may write
+    /// to `global`. This doesn't look at nested statements.
+    pub(super) fn statement_writes_global(
+        &self,
+        statement: &crate::Statement,
+        global: Handle<crate::GlobalVariable>,
+        functions: &[FunctionInfo],
+    ) -> bool {
+        use crate::Statement as S;
+        let is_global =
+            |pointer: Handle<crate::Expression>| self[pointer].assignable_global == Some(global);
+        match *statement {
+            S::Store { pointer, .. } | S::Atomic { pointer, .. } => is_global(pointer),
+            S::CooperativeStore { ref data, .. } => is_global(data.pointer),
+            S::Call {
+                function,
+                ref arguments,
+                ..
+            } => {
+                let callee = &functions[function.index()];
+                callee[global].contains(GlobalUse::WRITE)
+                    || arguments.iter().enumerate().any(|(index, &argument)| {
+                        callee.written_arguments.get(index) == Some(&true) && is_global(argument)
+                    })
+            }
+            _ => false,
+        }
     }
     pub fn dominates_global_use(&self, other: &Self) -> bool {
         for (self_global_uses, other_global_uses) in
@@ -1175,7 +1205,9 @@ impl FunctionInfo {
                 } => {
                     let info = &other_functions[function.index()];
                     for (index, &argument) in arguments.iter().enumerate() {
-                        let usage = if info.written_arguments[index] {
+                        // The validator reports a wrong number of arguments later.
+                        let is_written = info.written_arguments.get(index) == Some(&true);
+                        let usage = if is_written {
                             GlobalUse::READ | GlobalUse::WRITE
                         } else {
                             GlobalUse::READ
@@ -1418,6 +1450,7 @@ impl ModuleInfo {
             available_stages: ShaderStages::all(),
             uniformity: Uniformity::new(),
             may_kill: false,
+            mesh_setters: super::MeshSetterUse::default(),
             sampling_set: crate::FastHashSet::default(),
             global_uses: vec![GlobalUse::empty(); module.global_variables.len()].into_boxed_slice(),
             written_arguments: vec![false; fun.arguments.len()].into_boxed_slice(),
@@ -1555,6 +1588,7 @@ fn uniform_control_flow() {
         available_stages: ShaderStages::all(),
         uniformity: Uniformity::new(),
         may_kill: false,
+        mesh_setters: super::MeshSetterUse::default(),
         sampling_set: crate::FastHashSet::default(),
         global_uses: vec![GlobalUse::empty(); global_var_arena.len()].into_boxed_slice(),
         written_arguments: Box::new([]),

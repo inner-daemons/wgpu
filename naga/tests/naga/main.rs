@@ -4,6 +4,7 @@ mod example_wgsl;
 mod glsl_reflection;
 mod inline;
 mod mesh_shader;
+mod mesh_shader_validation;
 mod mesh_shader_wgsl;
 mod snapshots;
 mod spirv_capabilities;

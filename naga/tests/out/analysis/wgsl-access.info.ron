@@ -48,6 +48,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -1298,6 +1303,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -2731,6 +2741,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -2777,6 +2792,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -2833,6 +2853,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -2882,6 +2907,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -2986,6 +3016,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3117,6 +3152,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3176,6 +3216,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3238,6 +3283,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3297,6 +3347,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3359,6 +3414,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3429,6 +3489,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3511,6 +3576,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3594,6 +3664,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3704,6 +3779,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -3920,6 +4000,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 ("READ"),
@@ -4674,6 +4759,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),
@@ -5160,6 +5250,11 @@
                 requirements: (""),
             ),
             may_kill: false,
+            mesh_setters: (
+                vertex_type: None,
+                primitive_type: None,
+                topology: None,
+            ),
             sampling_set: [],
             global_uses: [
                 (""),

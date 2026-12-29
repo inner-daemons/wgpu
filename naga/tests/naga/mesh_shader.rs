@@ -9,8 +9,8 @@ use naga::{
     back::pipeline_constants::{process_overrides, PipelineConstantError},
     compact::{compact, KeepUnused},
     valid::{
-        Capabilities, EntryPointError, FunctionError, ModuleInfo, ValidationError, ValidationFlags,
-        Validator, VaryingError,
+        Capabilities, EntryPointError, FunctionError, MeshStatementError, ModuleInfo,
+        ValidationError, ValidationFlags, Validator, VaryingError,
     },
     Expression, Function, Handle, Literal, Module, ShaderStage, Span, Statement, Type, TypeInner,
 };
@@ -179,6 +179,18 @@ fn valid_modules() {
         .as_mut()
         .unwrap()
         .primitive_output_type = None;
+    let error = function_error(&module);
+    assert!(
+        matches!(
+            error,
+            FunctionError::MeshStatement(MeshStatementError::NoPrimitiveType { .. })
+        ),
+        "{error:?}"
+    );
+
+    let body = &mut module.entry_points[0].function.body;
+    assert!(matches!(body[2], Statement::SetMeshPrimitive { .. }));
+    body.cull(2..3);
     validate(&module).unwrap();
 }
 
@@ -319,7 +331,7 @@ fn compaction_keeps_what_only_mesh_info_uses() {
     let expression = module
         .global_expressions
         .append(Expression::Override(r#override), Span::UNDEFINED);
-    module.entry_points[0].function = Function::default();
+    module.entry_points[0].function.body.cull(1..);
     let mesh_info = module.entry_points[0].mesh_info.as_mut().unwrap();
     mesh_info.max_vertices = 0;
     mesh_info.max_vertices_override = Some(expression);
@@ -383,19 +395,25 @@ fn statements_in_wrong_stages() {
             for in_helper in [false, true] {
                 let mut module = naga::front::wgsl::parse_str(SOURCE).unwrap();
                 let mut function = Function::default();
-                let statement = statements(&module, &mut function)[i].clone();
-                push(&mut function, statement);
+                let mut statement = statements(&module, &mut function)[i].clone();
                 if in_helper {
-                    let helper = module.functions.append(function, Span::UNDEFINED);
+                    push(&mut function, statement);
+                    statement = Statement::Call {
+                        function: module.functions.append(function, Span::UNDEFINED),
+                        arguments: Vec::new(),
+                        result: None,
+                    };
                     function = Function::default();
-                    push(
-                        &mut function,
-                        Statement::Call {
-                            function: helper,
-                            arguments: Vec::new(),
-                            result: None,
-                        },
-                    );
+                }
+
+                // What the stage needs besides `statement`.
+                let [emit, set, ..] = statements(&module, &mut function);
+                if stage == ShaderStage::Mesh && (i != 1 || in_helper) {
+                    push(&mut function, set);
+                }
+                push(&mut function, statement);
+                if stage == ShaderStage::Task && (i != 0 || in_helper) {
+                    push(&mut function, emit);
                 }
                 let entry_point = entry_point(&module, stage, function);
                 module.entry_points.push(entry_point);
@@ -406,19 +424,33 @@ fn statements_in_wrong_stages() {
                 } else {
                     ShaderStage::Mesh
                 };
-                if stage == expected {
-                    result.unwrap();
-                } else {
+                if i < 2 && in_helper {
                     assert!(
                         matches!(
                             result,
-                            Err(ValidationError::EntryPoint {
-                                source: EntryPointError::ForbiddenStageOperations,
+                            Err(ValidationError::Function {
+                                source: FunctionError::MeshStatement(
+                                    MeshStatementError::NotInEntryPoint(_)
+                                ),
                                 ..
                             })
                         ),
                         "{result:?}"
                     );
+                } else if stage == expected {
+                    result.unwrap();
+                } else {
+                    let error = function_error(&module);
+                    let FunctionError::MeshStatement(MeshStatementError::WrongStage {
+                        call,
+                        required,
+                        stage: found,
+                    }) = error
+                    else {
+                        panic!("{error:?}");
+                    };
+                    assert_eq!((required, found), (expected, stage));
+                    assert_eq!(call.callee.is_some(), in_helper);
                 }
             }
         }
@@ -498,7 +530,10 @@ fn wrong_operand_types() {
                 }
             }
         });
-        assert!(matches!(error, FunctionError::InvalidMeshOutputValue(_)));
+        assert!(matches!(
+            error,
+            FunctionError::MeshStatement(MeshStatementError::ValueNotStruct { .. })
+        ));
     }
 
     let error = with_statement(ShaderStage::Mesh, &|module, function, good| {
@@ -664,7 +699,13 @@ fn invalid_interfaces() {
         .vertex_output_type = u32_type;
     let error = entry_point_error(&module);
     assert!(
-        matches!(error, EntryPointError::InvalidMeshOutputType),
+        matches!(
+            error,
+            EntryPointError::InvalidMeshOutputType {
+                output: "vertex",
+                ..
+            }
+        ),
         "{error:?}"
     );
 }
@@ -789,18 +830,13 @@ fn backends_reject_task_and_mesh_shaders() {
         for (backend, result) in write(&module(stage), stage) {
             assert!(result.is_err(), "{backend}: {result:?}");
         }
-
-        let mut module = module(stage);
-        module.entry_points[0].function = Function::default();
-        for (backend, result) in write(&module, stage) {
-            assert!(result.is_err(), "{backend}: {result:?}");
-        }
     }
 }
 
 #[test]
 fn backends_reject_mesh_statements_in_functions() {
-    for i in 0..5 {
+    // The validator rejects the first two in a function.
+    for i in 2..5 {
         let mut module = naga::front::wgsl::parse_str(SOURCE).unwrap();
         let mut function = Function::default();
         let statement = statements(&module, &mut function)[i].clone();
