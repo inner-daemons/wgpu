@@ -1,7 +1,7 @@
 # Mesh shader rework: test plan
 
 Status: plan for the prototype described in [mesh-shader-rework.md](mesh-shader-rework.md) ("the spec").
-Nothing here is implemented, and none of the WGSL below has been compiled, because the syntax doesn't
+Only R01 and the two extra validator runs from section 2.2 are implemented, with the old syntax. None of the WGSL below has been compiled, because the new syntax doesn't
 exist yet. Section numbers such as "spec 5.2" refer to the spec.
 
 How to read this:
@@ -176,17 +176,17 @@ Errors raised while recording commands only appear when the encoder is finished,
 
 ### 2.2 What checks the snapshots
 
-| Backend | Command                                      | Checks                                              | Doesn't check                                                                           |
-| ------- | -------------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| SPIR-V  | `cargo xtask validate spv` (Linux CI)        | `spirv-val` with general SPIR-V rules               | Vulkan rules. The command passes no `--target-env`, so `VUID-RuntimeSpirv-*` is skipped |
-| HLSL    | `cargo xtask validate hlsl dxc` (Windows CI) | DXC and its validator, profiles `as_6_5` / `ms_6_5` | Optimized builds, as it passes `-Od`                                                    |
-| MSL     | `cargo xtask validate msl` (macOS CI)        | The Metal compiler                                  | Pipeline creation, where Metal checks the output and memory limits                      |
-| WGSL    | `cargo xtask validate wgsl` (Linux CI)       | naga reads its own output                           |                                                                                         |
+| Backend | Command                                      | Checks                                                                                                            | Doesn't check                                                      |
+| ------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| SPIR-V  | `cargo xtask validate spv` (Linux CI)        | `spirv-val` with general SPIR-V rules. With Vulkan 1.3 rules too for modules with the `MeshShadingEXT` capability | Vulkan rules for all other modules                                 |
+| HLSL    | `cargo xtask validate hlsl dxc` (Windows CI) | DXC and its validator, profiles `as_6_5` / `ms_6_5`, with `-Od` and `-O3`                                         | Optimized builds of all other stages                               |
+| MSL     | `cargo xtask validate msl` (macOS CI)        | The Metal compiler                                                                                                | Pipeline creation, where Metal checks the output and memory limits |
+| WGSL    | `cargo xtask validate wgsl` (Linux CI)       | naga reads its own output                                                                                         |                                                                    |
 
-FXC doesn't support mesh shaders and is skipped for these profiles. Two additions are worth making for
-the mesh snapshots: `spirv-val --target-env vulkan1.3`, and a second DXC run with `-O3`. The first rejects all six current mesh snapshots, because naga
+FXC doesn't support mesh shaders and is skipped for these profiles. Step 0 added two runs for
+the mesh snapshots: `spirv-val --target-env vulkan1.3`, and a second DXC run with `-O3`. The first rejected all seven snapshots with mesh shaders, because naga
 puts `Offset` and `ArrayStride` on types of workgroup variables (VUID-StandaloneSpirv-None-10684, #7696). #11173 fixes that for mesh shaders too, so don't write
-another fix. Until it lands, the run ignores this VUID and no other. Don't just filter the message: `spirv-val` reports only one error per module, so this one can hide another. When a module hits it, validate a copy without these decorations on the types of workgroup variables as well.
+another fix. Until it lands, the run ignores this VUID and no other. `spirv-val` reports only one error per module, so this one can hide another. When a module hits it, the command therefore validates a copy without these decorations on the types of workgroup variables.
 
 A `.toml` for these tests looks like this. Leave out HLSL for points and `clip_distances`:
 
@@ -207,11 +207,11 @@ shader_model = "V6_5"
 
 ### 2.3 GPU coverage in CI
 
-| Runner  | Mesh shaders today                                                                                                                                  | Plan                                                                |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Linux   | Skipped. The tests exclude Mesa's vendor ID `0x10005` because of a lavapipe bug. Local runs with Mesa 26.2.3 passed after lifting it. CI has 26.2.6 | Lift the skip first (R01). lavapipe is then the main CI device      |
-| Windows | WARP on D3D12, and lavapipe with the same skip. Not verified: that CI's WARP reports mesh shader support. Check the "Print GPU configurations" step | WARP is the only D3D12 device in CI                                 |
-| macOS   | None. wgpu-hal turns mesh shaders off on virtual devices                                                                                            | Metal runs only by hand. In CI it is limited to compiling snapshots |
+| Runner  | Mesh shaders today                                                                                                                                         | Plan                                                                |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Linux   | lavapipe. Step 0 removed the skip for Mesa (R01). Those in `mesh_shader/` pass on a Mac with Mesa 26.2.6, the version in CI. They haven't run in CI yet    | lavapipe is the main CI device                                      |
+| Windows | WARP on D3D12, and lavapipe, without the skip as well. Not verified: that CI's WARP reports mesh shader support. Check the "Print GPU configurations" step | WARP is the only D3D12 device in CI                                 |
+| macOS   | None. wgpu-hal turns mesh shaders off on virtual devices                                                                                                   | Metal runs only by hand. In CI it is limited to compiling snapshots |
 
 Mesa's source shows lavapipe with a granularity of 1, 32768 bytes of output and 128 components, which
 gives it 31 locations. It can therefore test the whole location rule. It was read in a checkout from March
@@ -1059,7 +1059,7 @@ From the research file, earlier debugging and the existing code.
 
 | ID  | Pri | Test                         | Background                                                                                                                                                                                 | Test and expected result                                                                                                                                |
 | --- | --- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R01 | M   | lavapipe                     | Mesa 25.2 drew nothing when `LocalInvocationIndex` was read before a barrier. The tests have skipped Mesa since then                                                                       | Remove the skip for vendor `0x10005`. If it fails, limit the skip to old versions. Run a shader that reads the index, then a barrier, then sets outputs |
+| R01 | M   | lavapipe                     | Mesa 25.2 drew nothing when `LocalInvocationIndex` was read before a barrier. The tests skipped Mesa until step 0                                                                          | Remove the skip for vendor `0x10005`. If it fails, limit the skip to old versions. Run a shader that reads the index, then a barrier, then sets outputs |
 | R02 | M   | Payload copies in DXC        | DXC crashes when a payload with certain types is copied as a whole, even for `let p = payload;`, or passed to a function. The triggers are in `/Volumes/ExternalSSD/tmp/dxc-payload-crash` | S11 and S19 under DXC with `-Od` and `-O3`, and with shader model 6.9. O19 with the same payloads on WARP                                               |
 | R03 | M   | Duplicate built-in in SPIR-V | With polyfilled zero-initialization, `LocalInvocationIndex` was declared twice. AMD's Windows driver uses the polyfill                                                                     | A snapshot with the polyfill mode, workgroup variables, and a shader that also reads the index. `spirv-val --target-env vulkan1.3` passes               |
 | R04 | M   | Small payloads in DXC        | DXC's validator rejects task payloads under 4 bytes                                                                                                                                        | S10 and L10                                                                                                                                             |
@@ -1243,7 +1243,6 @@ A row counts as one test, although many rows have several cases.
 - **The largest grids**, if the estimate skips them.
 - **Multiview on Vulkan**, because lavapipe doesn't support it in mesh shaders.
 - **Uninitialized data.** A passing test doesn't prove that no leftover data can appear.
-- **DXC with optimizations**, unless the extra run is added. GPU tests on WARP partly cover it.
 
 ### Not verified for this plan
 

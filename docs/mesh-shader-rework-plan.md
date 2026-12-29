@@ -1,6 +1,6 @@
 # Mesh shader rework: implementation plan
 
-Status: plan for the prototype. Nothing here is implemented, built or run. The design is in
+Status: plan for the prototype. Steps 0 and 1 are done. Nothing else here is implemented, built or run. The design is in
 [mesh-shader-rework.md](mesh-shader-rework.md), called "the spec" here, and "spec 5.2" means its section 5.2. Tests are designed in
 [mesh-shader-rework-tests.md](mesh-shader-rework-tests.md), called "the test plan". IDs such as W03 or O14 are its
 tests, and Q1 to Q19 are the spec problems in its section 1. This plan only says what has to pass.
@@ -176,7 +176,7 @@ only value on D3D12.
 
 #11056 already solved this for overrides: `pipeline_constants::revalidate` removes the flag.
 
-**Recommendation**: remove the flag in both places in step 1, and tell the owners of the two PRs, since
+Step 1 removed the flag in both places, with a test. Tell the owners of the two PRs, since
 whichever lands second needs the change. This is a wgpu decision, not a spec one.
 
 ### 1.9 Copies of the payload in HLSL
@@ -430,8 +430,11 @@ based on (a0c9d51b7), the last two on older ones. The work that was handed over 
    #11379, #9679. One merge commit for each of the first four. Every pushed commit must have the user's signature, which the commits of the last two, by another
    contributor, can't have. Add each with `git merge --squash` as one signed commit that names the pull request, the commit and the author.
 3. Resolve the three small textual conflicts. For `multi_draw_indirect_dawn.rs`, which #11379 and #9679 both add, take the version from #11379 with
-   #9679's condition in `assert_icb_used`. In the others, keep both sides.
-4. Fix the conflict in meaning from section 1.8 in a separate commit. How #9679 draws the validated copies of #11379 on Metal was not checked.
+   #9679's condition in `assert_icb_used`. In the others, keep both sides. The test from step 0 adds a fourth, in the test list of `mesh_shader/mod.rs`.
+4. Fix the conflict in meaning from section 1.8 in a separate commit. #9679 and #11379 work together on Metal, tested on an M3 with macOS 26.5: count draws read the
+   validated copies through indirect command buffers, and the tests that compare pixels pass, also for indexed draws and for draws split into chunks. Pipelines
+   that can't use these buffers, such as those with textures, fall back to single draws, which pass too. For count draws of mesh shaders, it was only checked that counts of 1 and 512
+   draw something and 0 draws nothing, not which pixels. Indirect mesh draws have no validation yet (#9124).
 5. Run the naga tests. Snapshots that both sides changed may differ from both, so regenerate them, and check
    that every change is explained by one of the merged pull requests.
 
@@ -1831,7 +1834,7 @@ now is lavapipe's or CI's, not the prototype's. It is a small change against tru
 the shader that reads the index before a barrier, can use the current syntax too. In the same step, add the two validator runs from
 the test plan's section 2.2: `spirv-val --target-env vulkan1.3`, and DXC with `-O3`.
 
-With `--target-env vulkan1.3`, `spirv-val` rejects all six of today's mesh snapshots (VUID-StandaloneSpirv-None-10684, #7696), because naga puts `Offset` and
+With `--target-env vulkan1.3`, `spirv-val` rejected all seven snapshots with mesh shaders in step 0 (VUID-StandaloneSpirv-None-10684, #7696), because naga puts `Offset` and
 `ArrayStride` on types of workgroup variables. S15 and S17 will still have such types. **Decided**: don't write a fix here. #11173 covers mesh shaders, and #11034
 covers a part. Both are open and have conflicts. wgpu-hal already hides the error. Until a fix lands, the run ignores this VUID and no other.
 Don't just filter the message: `spirv-val` reports only one error per module, so this one can hide another. When a module hits it, validate a copy without these decorations on the types of workgroup variables as well.
@@ -1925,7 +1928,7 @@ Done. The spec has all of them, in sections 3.3 and 5.2.
 
 ## 12. Not verified
 
-No naga or wgpu code was compiled or run for this plan. Small HLSL shaders were compiled with DXC 1.9.0.5512 (sections 1.2, 1.5, 1.9, 1.23 and 8.2). Open are:
+Apart from steps 0 and 1, no naga or wgpu code was compiled or run for this plan. Small HLSL shaders were compiled with DXC 1.9.0.5512 (sections 1.2, 1.5, 1.9, 1.23 and 8.2). Open are:
 
 - Section 1.12: that D3D12 accepts outputs that nobody reads. This comes from its specification. B14 checks it.
 - Section 1.5: that `num_workgroups` behind a task shader is the emitted grid on Vulkan and Metal. G14 checks it.
@@ -1938,5 +1941,5 @@ No naga or wgpu code was compiled or run for this plan. Small HLSL shaders were 
 - Section 8: all shader output. It is based on current snapshots and the specifications.
 - Section 6.5 and spec 5.2, multiview: nothing ran on a Vulkan device. D3D12's checks come from the specification. Metal's output size with two
   views is unknown.
-- Section 9.4: the handed-over work. It comes from reading code. How #9679 and #11379 work together on Metal wasn't checked either.
-- 2.1: the combined base. The merges were only compared as text.
+- Section 9.4: the handed-over work. It comes from reading code. For count draws of mesh shaders on Metal, it was only checked whether anything is drawn (section 2.1).
+- Section 2.1: the combined base on D3D12, on Vulkan hardware and in CI. It was only tested on a Mac, with Metal, lavapipe and KosmicKrisp.
