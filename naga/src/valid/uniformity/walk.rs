@@ -1132,7 +1132,7 @@ const fn is_read_only(space: crate::AddressSpace) -> bool {
 }
 
 /// Push the operands of `expr` whose values affect its result.
-fn push_operands(expr: &Expression, out: &mut Vec<Handle<Expression>>) {
+pub(in crate::valid) fn push_operands(expr: &Expression, out: &mut Vec<Handle<Expression>>) {
     use Expression as E;
     match *expr {
         E::Literal(_)

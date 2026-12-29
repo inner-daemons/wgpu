@@ -9,6 +9,7 @@ use bit_set::BitSet;
 use super::{
     analyzer::{FunctionInfo, GlobalUse},
     mesh, Capabilities, Disalignment, FunctionError, ImmediateError, MeshCall, ModuleInfo,
+    ViewDependenceError,
 };
 use crate::arena::{Handle, HandleSet, UniqueArena};
 use crate::proc::find_statement;
@@ -224,6 +225,8 @@ pub enum EntryPointError {
     ReturnBeforeSetMeshOutputs,
     #[error("{0} must come after `setMeshOutputs`")]
     SetterBeforeSetMeshOutputs(MeshCall),
+    #[error(transparent)]
+    ViewDependent(#[from] ViewDependenceError),
     #[error("Mesh shaders can't write to the task payload `{name}`")]
     TaskPayloadWriteInMeshShader { name: String },
     #[error("Only the `ray_generation`, `closest_hit`, and `any_hit` shader stages can access a global variable in the `ray_payload` address space")]

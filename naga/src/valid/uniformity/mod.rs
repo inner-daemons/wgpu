@@ -25,6 +25,7 @@ use crate::valid::FunctionInfo;
 use crate::{Function, Module};
 
 pub(super) use tags::FunctionSummary;
+pub(super) use walk::push_operands;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum FunctionKind {

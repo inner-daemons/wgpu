@@ -12,6 +12,7 @@ mod interface;
 mod mesh;
 mod r#type;
 mod uniformity;
+mod view_dependence;
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::ops;
@@ -40,6 +41,7 @@ pub use interface::{EntryPointError, GlobalVariableError, VaryingError};
 pub use mesh::{MeshCall, MeshSetterUse, MeshStatementError};
 pub use r#type::{Disalignment, ImmediateError, TypeError, TypeFlags, WidthError};
 pub use uniformity::{NonUniformCause, Operation as UniformityOperation, UniformityError};
+pub use view_dependence::ViewDependenceError;
 
 use self::handles::InvalidHandleError;
 
@@ -82,7 +84,8 @@ bitflags::bitflags! {
         ///
         /// The analysis applies WGSL's rules to modules from every frontend.
         /// It also requires uniform arguments for `emitMeshTasks` and
-        /// `setMeshOutputs`.
+        /// `setMeshOutputs`. The same flag enables the check of how mesh
+        /// shaders use `view_index`.
         ///
         /// [uniformity analysis]: https://www.w3.org/TR/WGSL/#uniformity
         const CONTROL_FLOW_UNIFORMITY = 0x4;
@@ -1020,6 +1023,15 @@ impl Validator {
                                 .into_other::<FunctionError>()
                                 .into_other::<EntryPointError>()
                         })?;
+                        if ep.stage == crate::ShaderStage::Mesh {
+                            view_dependence::check_entry_point(
+                                module,
+                                &ep.function,
+                                &info,
+                                &mod_info.functions,
+                            )
+                            .map_err(WithSpan::into_other)?;
+                        }
                     }
                     Ok(info)
                 });

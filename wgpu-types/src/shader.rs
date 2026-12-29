@@ -73,7 +73,11 @@ pub struct ShaderRuntimeChecks {
     ///
     /// For task and mesh shaders, the caller **MUST** also ensure that the
     /// arguments of `emitMeshTasks` and `setMeshOutputs` are the same in all
-    /// invocations of a workgroup. Otherwise, the behavior is undefined.
+    /// invocations of a workgroup. In a mesh shader, `view_index` must not
+    /// affect the arguments of `setMeshOutputs`, the indices of vertices and
+    /// primitives, the values of `setPrimitiveIndices` and whether it runs, or
+    /// any index into workgroup, private, function or task payload memory, or
+    /// into a value that isn't constant. Otherwise, the behavior is undefined.
     ///
     /// This should usually be false for shaders translated from SPIR-V or other
     /// languages. SPIR-V doesn't carry WGSL's uniformity guarantees, and the
