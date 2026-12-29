@@ -416,3 +416,43 @@ fn requires_unrestricted_pointer_parameters_is_optional() {
     assert!(!with.is_empty(), "no backends enabled");
     assert_eq!(with, outputs(&without));
 }
+
+/// A module that was accepted without the uniformity analysis isn't rejected
+/// after inlining.
+#[test]
+fn inline_without_uniformity_analysis() {
+    let module = naga::front::wgsl::parse_str(
+        "
+        @group(0) @binding(0) var<storage, read_write> buf: array<u32, 4>;
+
+        fn store(p: ptr<storage, u32, read_write>) {
+            *p = 1u;
+        }
+
+        @compute @workgroup_size(4)
+        fn main(@builtin(local_invocation_index) index: u32) {
+            if index > 1u {
+                workgroupBarrier();
+            }
+            store(&buf[1]);
+        }
+        ",
+    )
+    .unwrap();
+    let flags = ValidationFlags::all() - ValidationFlags::CONTROL_FLOW_UNIFORMITY;
+    let info = Validator::new(flags, Capabilities::all())
+        .validate(&module)
+        .unwrap();
+    Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module)
+        .unwrap_err();
+
+    assert!(inline(&module, InlineStrategy::All).is_some());
+
+    #[cfg(spv_out)]
+    naga::back::spv::write_vec(Cow::Borrowed(&module), &info, &Default::default(), None).unwrap();
+    #[cfg(hlsl_out)]
+    naga::back::hlsl::Writer::new(&mut String::new(), &Default::default(), &Default::default())
+        .write(Cow::Borrowed(&module), &info, None)
+        .unwrap();
+}

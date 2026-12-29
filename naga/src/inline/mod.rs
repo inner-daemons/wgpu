@@ -65,6 +65,9 @@ pub type InlineError = Box<WithSpan<ValidationError>>;
 /// Inline calls in `module` according to `strategy`, then compact and
 /// revalidate it, and return its new [`ModuleInfo`].
 ///
+/// Revalidation skips the uniformity analysis, so validate `module` before
+/// inlining if you need it.
+///
 /// If nothing needs to be inlined, leave `module` unchanged and return `None`.
 /// If revalidation fails, `module` has still been changed.
 pub fn process(
@@ -76,8 +79,9 @@ pub fn process(
     }
     inline(module, strategy);
     compact(module, KeepUnused::No);
-    let module_info =
-        Validator::new(ValidationFlags::all(), Capabilities::all()).validate(module)?;
+    // Inlining can change the result of the uniformity analysis.
+    let flags = ValidationFlags::all() - ValidationFlags::CONTROL_FLOW_UNIFORMITY;
+    let module_info = Validator::new(flags, Capabilities::all()).validate(module)?;
     Ok(Some(module_info))
 }
 

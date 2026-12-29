@@ -126,6 +126,9 @@ fn finish<'a>(
     } else {
         return Ok((module, Cow::Borrowed(info)));
     }
-    let info = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module)?;
+    // The caller already validated the module, maybe without the uniformity
+    // analysis, which can also give another answer after inlining.
+    let flags = ValidationFlags::all() - ValidationFlags::CONTROL_FLOW_UNIFORMITY;
+    let info = Validator::new(flags, Capabilities::all()).validate(&module)?;
     Ok((module, Cow::Owned(info)))
 }
