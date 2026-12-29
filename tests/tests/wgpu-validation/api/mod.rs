@@ -25,3 +25,4 @@ mod render_pipeline;
 mod texture;
 mod trace_rays_indirect;
 mod unrestricted_pointer_parameters;
+mod workgroup_memory_limits;

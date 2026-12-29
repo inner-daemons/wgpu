@@ -450,6 +450,60 @@ impl RayTracingPayloadType {
     }
 }
 
+/// Returns the size of every type in `module`, indexed by handle, using
+/// [WGSL's layout rules] for `bool`, which naga lays out as a single byte.
+/// No size is smaller than naga's.
+///
+/// [WGSL's layout rules]: https://www.w3.org/TR/WGSL/#alignment-and-size
+fn wgsl_type_sizes(module: &naga::Module) -> Vec<u64> {
+    let mut layouter = naga::proc::Layouter::default();
+    layouter
+        .update(module.to_ctx())
+        .expect("module was validated");
+
+    // Types only refer to earlier types, so one pass in arena order suffices.
+    let mut layouts = Vec::<(u64, u64)>::with_capacity(module.types.len());
+    for (handle, ty) in module.types.iter() {
+        let naga_layout = layouter[handle];
+        let naga_size = u64::from(naga_layout.size);
+        let naga_align = u64::from(naga_layout.alignment * 1);
+        let (size, align) = match ty.inner {
+            naga::TypeInner::Scalar(naga::Scalar::BOOL) => (4, 4),
+            naga::TypeInner::Vector {
+                size,
+                scalar: naga::Scalar::BOOL,
+            } => (
+                size as u64 * 4,
+                u64::from(naga::proc::Alignment::from(size) * 4),
+            ),
+            naga::TypeInner::Array { base, stride, .. } => {
+                let (base_size, base_align) = layouts[base.index()];
+                let count = naga_size.checked_div(u64::from(stride)).unwrap_or(0);
+                let stride = base_size
+                    .next_multiple_of(base_align)
+                    .max(u64::from(stride));
+                (count.saturating_mul(stride), base_align)
+            }
+            naga::TypeInner::Struct { ref members, .. } => {
+                let mut end = 0u64;
+                let mut align = 1;
+                for member in members {
+                    let (member_size, member_align) = layouts[member.ty.index()];
+                    let offset = end
+                        .next_multiple_of(member_align)
+                        .max(u64::from(member.offset));
+                    end = offset.saturating_add(member_size);
+                    align = align.max(member_align);
+                }
+                (end.next_multiple_of(align), align)
+            }
+            _ => (naga_size, naga_align),
+        };
+        layouts.push((size.max(naga_size), align));
+    }
+    layouts.into_iter().map(|(size, _)| size).collect()
+}
+
 /// A summary of the [shader interfaces][si] of the entry points in a [`naga::Module`].
 ///
 /// [si]: https://www.w3.org/TR/WGSL/#shader-interface
@@ -1488,6 +1542,8 @@ impl Interface {
             resource_mapping.insert(var_handle, handle);
         }
 
+        let type_sizes = wgsl_type_sizes(module);
+
         let mut entry_points = FastHashMap::default();
         entry_points.reserve(module.entry_points.len());
         for (index, entry_point) in module.entry_points.iter().enumerate() {
@@ -1513,9 +1569,9 @@ impl Interface {
                         ep.resources.push(resource_mapping[&var_handle]);
                     }
                     if var.space == naga::AddressSpace::WorkGroup {
-                        let size = module.types[var.ty].inner.size(module.to_ctx());
-                        workgroup_storage_size = workgroup_storage_size
-                            .saturating_add(u64::from(size).next_multiple_of(16));
+                        let size = type_sizes[var.ty.index()];
+                        workgroup_storage_size =
+                            workgroup_storage_size.saturating_add(size.next_multiple_of(16));
                     }
                 }
             }
@@ -1549,11 +1605,8 @@ impl Interface {
             assert!(used_immediates.next().is_none());
 
             if let Some(task_payload) = entry_point.task_payload {
-                ep.task_payload_size = Some(
-                    module.types[module.global_variables[task_payload].ty]
-                        .inner
-                        .size(module.to_ctx()),
-                );
+                let size = type_sizes[module.global_variables[task_payload].ty.index()];
+                ep.task_payload_size = Some(u32::try_from(size).unwrap_or(u32::MAX));
             }
             if let Some(ref mesh_info) = entry_point.mesh_info {
                 ep.mesh_info = Some(EntryPointMeshInfo {
