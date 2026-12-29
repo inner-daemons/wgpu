@@ -229,33 +229,25 @@ impl super::CommandEncoder {
         unsafe {
             self.prepare_vertex_buffers();
         }
-        if let Some(root_index) = self
-            .pass
-            .layout
-            .special_constants
-            .as_ref()
-            .map(|sc| sc.root_index)
-        {
-            let special_constants = super::SpecialConstants::from_indirect_draw_call_params(
-                first_vertex,
-                first_instance,
-            );
-            let needs_update = match self.pass.root_elements[root_index as usize] {
-                super::RootElement::SpecialConstants(old_special_constants) => {
-                    old_special_constants != special_constants
-                }
-                _ => true,
-            };
-            if needs_update {
-                self.pass.dirty_root_elements |= 1 << root_index;
-                self.pass.root_elements[root_index as usize] =
-                    super::RootElement::SpecialConstants(special_constants);
-            }
-        }
-        self.update_root_elements();
+        self.prepare_special_constants(super::SpecialConstants::from_draw_call_params(
+            first_vertex,
+            first_instance,
+        ));
+    }
+
+    fn prepare_mesh_draw(&mut self, workgroup_count: [u32; 3]) {
+        self.prepare_special_constants(super::SpecialConstants::from_mesh_draw_params(
+            workgroup_count,
+        ));
     }
 
     fn prepare_dispatch(&mut self, workgroup_count: [u32; 3]) {
+        self.prepare_special_constants(super::SpecialConstants::from_compute_dispatch_params(
+            workgroup_count,
+        ));
+    }
+
+    fn prepare_special_constants(&mut self, special_constants: super::SpecialConstants) {
         if let Some(root_index) = self
             .pass
             .layout
@@ -263,8 +255,6 @@ impl super::CommandEncoder {
             .as_ref()
             .map(|sc| sc.root_index)
         {
-            let special_constants =
-                super::SpecialConstants::from_compute_dispatch_params(workgroup_count);
             let needs_update = match self.pass.root_elements[root_index as usize] {
                 super::RootElement::SpecialConstants(old_special_constants) => {
                     old_special_constants != special_constants
@@ -323,21 +313,21 @@ impl super::CommandEncoder {
                 super::RootElement::SpecialConstants(super::SpecialConstants {
                     first_vertex_or_x,
                     first_instance_or_y,
-                    unused_or_z,
+                    draw_index_or_z,
                 }) => match self.pass.kind {
                     Pk::Render => {
                         unsafe {
                             list.SetGraphicsRoot32BitConstant(index, first_vertex_or_x as u32, 0)
                         };
                         unsafe { list.SetGraphicsRoot32BitConstant(index, first_instance_or_y, 1) };
-                        unsafe { list.SetGraphicsRoot32BitConstant(index, unused_or_z, 2) };
+                        unsafe { list.SetGraphicsRoot32BitConstant(index, draw_index_or_z, 2) };
                     }
                     Pk::Compute => {
                         unsafe {
                             list.SetComputeRoot32BitConstant(index, first_vertex_or_x as u32, 0)
                         };
                         unsafe { list.SetComputeRoot32BitConstant(index, first_instance_or_y, 1) };
-                        unsafe { list.SetComputeRoot32BitConstant(index, unused_or_z, 2) };
+                        unsafe { list.SetComputeRoot32BitConstant(index, draw_index_or_z, 2) };
                     }
                     Pk::Transfer => (),
                 },
@@ -1564,7 +1554,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         group_count_y: u32,
         group_count_z: u32,
     ) {
-        self.prepare_dispatch([group_count_x, group_count_y, group_count_z]);
+        self.prepare_mesh_draw([group_count_x, group_count_y, group_count_z]);
         let cmd_list6: Direct3D12::ID3D12GraphicsCommandList6 =
             self.list.as_ref().unwrap().cast().unwrap();
         unsafe {
@@ -1657,7 +1647,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
-        self.prepare_dispatch([0; 3]);
+        self.prepare_mesh_draw([0; 3]);
         let cmd_list6: Direct3D12::ID3D12GraphicsCommandList6 =
             self.list.as_ref().unwrap().cast().unwrap();
         let Some(cmd_signature) = &self.shared.cmd_signatures.draw_mesh else {
@@ -1757,7 +1747,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         count_offset: wgt::BufferAddress,
         max_count: u32,
     ) {
-        self.prepare_dispatch([0; 3]);
+        self.prepare_mesh_draw([0; 3]);
         let cmd_list6: Direct3D12::ID3D12GraphicsCommandList6 =
             self.list.as_ref().unwrap().cast().unwrap();
         let Some(ref command_signature) = self.shared.cmd_signatures.draw_mesh else {

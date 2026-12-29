@@ -588,6 +588,12 @@ impl super::Adapter {
             wgt::Features::UNRESTRICTED_BYTES_PER_ROW,
             unrestricted_buffer_texture_copy_pitch_supported,
         );
+        // Indirect draws get `draw_index` from the arguments that the indirect validation
+        // of wgpu-core writes.
+        features.set(
+            wgt::Features::SHADER_DRAW_INDEX,
+            instance_flags.contains(wgt::InstanceFlags::VALIDATION_INDIRECT_CALL),
+        );
 
         //TODO: in order to expose this, we need to run a compute shader
         // that extract the necessary statistics out of the D3D12 result.

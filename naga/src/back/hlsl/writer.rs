@@ -76,6 +76,8 @@ pub(super) struct EntryPointBinding {
     /// Members of generated structure
     pub(super) members: Vec<EpStructMember>,
     pub(super) local_invocation_index_name: Option<String>,
+    /// An input struct whose members are all emulated is neither declared nor passed.
+    pub(super) is_empty: bool,
 }
 
 pub(super) struct EntryPointInterface {
@@ -113,7 +115,9 @@ pub(super) enum Io {
     Output,
 }
 
-const fn is_subgroup_builtin_binding(binding: &Option<crate::Binding>) -> bool {
+/// Whether the binding is a built-in that has no HLSL semantic, and whose value
+/// the entry point computes instead.
+const fn is_emulated_builtin_binding(binding: &Option<crate::Binding>) -> bool {
     let &Some(crate::Binding::BuiltIn(builtin)) = binding else {
         return false;
     };
@@ -123,6 +127,7 @@ const fn is_subgroup_builtin_binding(binding: &Option<crate::Binding>) -> bool {
             | crate::BuiltIn::SubgroupInvocationId
             | crate::BuiltIn::NumSubgroups
             | crate::BuiltIn::SubgroupId
+            | crate::BuiltIn::DrawIndex
     )
 }
 
@@ -668,7 +673,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         stage: Option<(ShaderStage, Io)>,
     ) -> BackendResult {
         match *binding {
-            Some(crate::Binding::BuiltIn(builtin)) if !is_subgroup_builtin_binding(binding) => {
+            Some(crate::Binding::BuiltIn(builtin)) if !is_emulated_builtin_binding(binding) => {
                 if builtin == crate::BuiltIn::ViewIndex
                     && self.options.shader_model < ShaderModel::V6_1
                 {
@@ -720,8 +725,15 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         // interfaces to match with regards to order.
         members.sort_by_key(|m| InterfaceKey::new(m.binding.as_ref()));
 
-        write!(self.out, "struct {struct_name}")?;
-        writeln!(self.out, " {{")?;
+        let is_empty = shader_stage.1 == Io::Input
+            && members.iter().all(|m| {
+                is_emulated_builtin_binding(&m.binding)
+                    && m.binding != Some(crate::Binding::BuiltIn(crate::BuiltIn::SubgroupId))
+            });
+        if !is_empty {
+            write!(self.out, "struct {struct_name}")?;
+            writeln!(self.out, " {{")?;
+        }
         let mut local_invocation_index_name = None;
         let mut subgroup_id_used = false;
         for m in members.iter() {
@@ -739,7 +751,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 _ => (),
             }
 
-            if is_subgroup_builtin_binding(&m.binding) {
+            if is_emulated_builtin_binding(&m.binding) {
                 continue;
             }
             write!(self.out, "{}", back::INDENT)?;
@@ -756,8 +768,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             writeln!(self.out, "{}uint {name} : SV_GroupIndex;", back::INDENT)?;
             local_invocation_index_name = Some(name);
         }
-        writeln!(self.out, "}};")?;
-        writeln!(self.out)?;
+        if !is_empty {
+            writeln!(self.out, "}};")?;
+            writeln!(self.out)?;
+        }
 
         // See ordering notes on EntryPointInterface fields
         match shader_stage.1 {
@@ -777,6 +791,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             ty_name: struct_name,
             members,
             local_invocation_index_name,
+            is_empty,
         })
     }
 
@@ -908,33 +923,32 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         self.write_interface_struct(module, (stage, Io::Output), struct_name, None, fake_members)
     }
 
-    /// Whether a vertex entry point declares a `vertex_index` or `instance_index` input, which
-    /// must be offset by the draw's first vertex or instance.
-    fn has_offset_builtin(
+    /// Whether an entry point declares an input that is computed from the special constants:
+    /// `vertex_index` or `instance_index` of a vertex entry point, which must be offset by the
+    /// draw's first vertex or instance, or `draw_index`.
+    fn has_special_constant_builtin(
         &self,
         module: &Module,
         func: &crate::Function,
         stage: ShaderStage,
     ) -> bool {
-        let is_offset = |binding: &Option<crate::Binding>| {
-            matches!(
-                binding,
-                Some(crate::Binding::BuiltIn(
-                    crate::BuiltIn::VertexIndex | crate::BuiltIn::InstanceIndex
-                ))
-            )
+        let offsets =
+            self.options.special_constants_binding.is_some() && stage == ShaderStage::Vertex;
+        let is_special = |binding: &Option<crate::Binding>| match *binding {
+            Some(crate::Binding::BuiltIn(
+                crate::BuiltIn::VertexIndex | crate::BuiltIn::InstanceIndex,
+            )) => offsets,
+            Some(crate::Binding::BuiltIn(crate::BuiltIn::DrawIndex)) => true,
+            _ => false,
         };
-        self.options.special_constants_binding.is_some()
-            && stage == ShaderStage::Vertex
-            && func
-                .arguments
-                .iter()
-                .any(|arg| match module.types[arg.ty].inner {
-                    TypeInner::Struct { ref members, .. } => {
-                        members.iter().any(|member| is_offset(&member.binding))
-                    }
-                    _ => is_offset(&arg.binding),
-                })
+        func.arguments
+            .iter()
+            .any(|arg| match module.types[arg.ty].inner {
+                TypeInner::Struct { ref members, .. } => {
+                    members.iter().any(|member| is_special(&member.binding))
+                }
+                _ => is_special(&arg.binding),
+            })
     }
 
     /// Writes special interface structures for an entry point. The special structures have
@@ -958,8 +972,8 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     || func
                         .arguments
                         .iter()
-                        .any(|arg| is_subgroup_builtin_binding(&arg.binding))
-                    || self.has_offset_builtin(module, func, stage))
+                        .any(|arg| is_emulated_builtin_binding(&arg.binding))
+                    || self.has_special_constant_builtin(module, func, stage))
             {
                 Some(self.with_early_depth_test(ep.early_depth_test, |this| {
                     this.write_ep_input_struct(module, func, stage, ep_name)
@@ -1027,6 +1041,14 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     "({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE} + {}.{})",
                     ep_input.arg_name, fake_member.name
                 )?;
+            }
+            Some(crate::Binding::BuiltIn(crate::BuiltIn::DrawIndex)) => {
+                if self.options.special_constants_binding.is_none() {
+                    return Err(Error::Custom(
+                        "`draw_index` requires `special_constants_binding`".to_string(),
+                    ));
+                }
+                write!(self.out, "{SPECIAL_CBUF_VAR}.{SPECIAL_OTHER}")?;
             }
             // WGSL's fragment `position.w` is 1/w of the clip position, D3D's `SV_Position.w` is w.
             Some(crate::Binding::BuiltIn(crate::BuiltIn::Position { .. }))
@@ -1792,8 +1814,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 if let Some(ref ep_input) =
                     self.entry_point_io.get(&(ep_index as usize)).unwrap().input
                 {
-                    write!(self.out, "{} {}", ep_input.ty_name, ep_input.arg_name)?;
-                    separator();
+                    if !ep_input.is_empty {
+                        write!(self.out, "{} {}", ep_input.ty_name, ep_input.arg_name)?;
+                        separator();
+                    }
                     local_invocation_index_name = ep_input
                         .local_invocation_index_name
                         .as_ref()
@@ -3998,10 +4022,23 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             // Note: despite their names (`FIRST_VERTEX` and `FIRST_INSTANCE`),
             // in compute shaders the special constants contain the number
             // of workgroups, which we are using here.
-            write!(
-                self.out,
-                "uint3({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}, {SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE}, {SPECIAL_CBUF_VAR}.{SPECIAL_OTHER})",
-            )?;
+            let stage = match func_ctx.ty {
+                back::FunctionType::EntryPoint(index) => module.entry_points[index as usize].stage,
+                back::FunctionType::Function(_) => unreachable!(),
+            };
+            if matches!(stage, ShaderStage::Task | ShaderStage::Mesh) {
+                // Task and mesh draws pack `x` and `y` into one constant, to leave
+                // `SPECIAL_OTHER` for `draw_index`.
+                write!(
+                    self.out,
+                    "uint3(uint({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}) & 0xFFFFu, uint({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}) >> 16u, {SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE})",
+                )?;
+            } else {
+                write!(
+                    self.out,
+                    "uint3({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}, {SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE}, {SPECIAL_CBUF_VAR}.{SPECIAL_OTHER})",
+                )?;
+            }
             return Ok(());
         }
 

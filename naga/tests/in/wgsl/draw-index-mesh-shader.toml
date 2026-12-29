@@ -1,0 +1,2 @@
+capabilities = "MESH_SHADER | DRAW_INDEX"
+targets = "WGSL"

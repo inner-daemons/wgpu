@@ -38,9 +38,6 @@ RWByteAddressBuffer output : register(u3);
 RWByteAddressBuffer output_arrays : register(u4);
 groupshared uint16_t shared_val;
 
-struct ComputeInput_main {
-};
-
 int16_t naga_div(int16_t lhs, int16_t rhs) {
     return lhs / (((lhs == int16_t(-32768) & rhs == -1) | (rhs == 0)) ? 1 : rhs);
 }
@@ -256,7 +253,7 @@ uint16_t uint16_function(uint16_t x_1)
 }
 
 [numthreads(64, 1, 1)]
-void main(ComputeInput_main computeinput_main, uint local_invocation_index : SV_GroupIndex)
+void main(uint local_invocation_index : SV_GroupIndex)
 {
     if (local_invocation_index == 0) {
         shared_val = (uint16_t)0;

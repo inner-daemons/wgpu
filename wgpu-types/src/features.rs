@@ -1174,9 +1174,11 @@ features! {
         /// Supported platforms:
         /// - GLES
         /// - Vulkan
+        /// - DX12, only with
+        ///   [`InstanceFlags::VALIDATION_INDIRECT_CALL`](crate::InstanceFlags::VALIDATION_INDIRECT_CALL).
+        ///   `draw_index` is 0 in every indirect mesh draw.
         ///
         /// Potential platforms:
-        /// - DX12
         /// - Metal
         ///
         /// This is a native only feature.

@@ -5,9 +5,6 @@ struct type_1 {
 static uint global = (uint)0;
 RWByteAddressBuffer global_1 : register(u0);
 
-struct ComputeInput_main {
-};
-
 void function()
 {
     uint _e3 = global;
@@ -27,7 +24,7 @@ void function()
 }
 
 [numthreads(1, 1, 1)]
-void main(ComputeInput_main computeinput_main)
+void main()
 {
     uint param = WaveGetLaneIndex();
     global = param;
