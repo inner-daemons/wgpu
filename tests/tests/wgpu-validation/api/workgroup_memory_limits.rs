@@ -186,7 +186,7 @@ fn task_payload(task_ty: &str, mesh_ty: &str, expected_error: Option<&str>) {
                 bias: DepthBiasState::default(),
             }),
             multisample: MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         })
     };
