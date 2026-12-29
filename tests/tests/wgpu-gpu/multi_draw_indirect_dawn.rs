@@ -583,6 +583,7 @@ static MULTI_DRAW_INDIRECT_DAWN: GpuTestConfiguration = GpuTestConfiguration::ne
     )
     .run_async(|ctx| async move {
         let mut failures = Vec::new();
+        let mut icb_used = true;
         for variant in Variant::ALL {
             for pass in FIXED_COUNT_PASSES
                 .iter()
@@ -595,10 +596,11 @@ static MULTI_DRAW_INDIRECT_DAWN: GpuTestConfiguration = GpuTestConfiguration::ne
             // Textured variants can't use ICBs, and wgpu-hal frees ICBs that
             // were unused for 2 seconds, so don't wait for those variants.
             if variant.padded && !variant.textured {
-                assert_icb_used(&ctx);
+                icb_used &= is_icb_used(&ctx);
             }
         }
         report(failures);
+        assert!(icb_used, "no multi-draw used an indirect command buffer");
     });
 
 #[apply(gpu_test!)]
@@ -997,28 +999,22 @@ impl Variant {
     }
 }
 
-/// Checks that the padded multi-draws took Metal's ICB path, where there is
-/// one. Only Apple GPUs are expected to have it: the Intel Iris Plus 655
+/// Whether the padded multi-draws took Metal's ICB path. Also true where there
+/// is none. Only Apple GPUs are expected to have it: the Intel Iris Plus 655
 /// fails wgpu-hal's ICB execution probe and keeps the per-draw loop.
-fn assert_icb_used(ctx: &TestingContext) {
+fn is_icb_used(ctx: &TestingContext) -> bool {
     let has_icbs = ctx.adapter_info.backend == wgpu::Backend::Metal
         && ctx.adapter_info.name.starts_with("Apple")
         && ctx
             .adapter
             .features()
             .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
-    if has_icbs {
-        let icb_memory = ctx
-            .device
-            .get_internal_counters()
-            .hal
-            .indirect_command_buffer_memory
-            .read();
-        assert!(
-            icb_memory > 0,
-            "no multi-draw used an indirect command buffer"
-        );
-    }
+    let icb_memory = &ctx
+        .device
+        .get_internal_counters()
+        .hal
+        .indirect_command_buffer_memory;
+    !has_icbs || icb_memory.read() > 0
 }
 
 fn report(failures: Vec<String>) {
