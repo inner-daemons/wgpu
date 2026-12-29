@@ -576,6 +576,11 @@ pub(crate) enum Error<'a> {
     /// The variable in `@payload` has another address space.
     ExpectedTaskPayload(Span),
     PerPrimitiveSampling(Span),
+    /// The vertex or primitive type of a mesh shader isn't a structure.
+    ExpectedMeshOutputStruct {
+        span: Span,
+        what: &'static str,
+    },
     /// The maximum number of vertices or primitives is 0 or negative.
     NonPositiveMeshOutputMax {
         span: Span,
@@ -1081,6 +1086,7 @@ impl<'a> Error<'a> {
                 | Error::EnableExtensionNotSupported { span, .. }
                 | Error::InvalidUnaryOperandType { span, .. }
                 | Error::MissingTemplateArg { span, .. }
+                | Error::ExpectedMeshOutputStruct { span, .. }
                 | Error::NonPositiveMeshOutputMax { span, .. }
                 | Error::TooLargeMeshOutputMax { span, .. }
                 | Error::NonIntegerMeshOutputMax { span, .. } => {
@@ -1134,6 +1140,10 @@ impl<'a> Error<'a> {
                             kind.to_ident()
                         ),
                         "unsupported enable-extension"
+                    ),
+                    Error::ExpectedMeshOutputStruct { what, .. } => (
+                        format!("the {what} type of a mesh shader must be a structure"),
+                        "not a structure"
                     ),
                     Error::NonPositiveMeshOutputMax { what, .. } => (
                         format!("the maximum number of {what} must be greater than 0"),

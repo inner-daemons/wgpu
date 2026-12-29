@@ -1770,13 +1770,29 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
             max_vertices_override,
             max_primitives,
             max_primitives_override,
-            vertex_output_type: self.resolve_ast_type(&mesh.vertex_type, &mut ctx.as_const())?,
+            vertex_output_type: self.mesh_output_type(&mesh.vertex_type, "vertex", ctx)?,
             primitive_output_type: mesh
                 .primitive_type
                 .as_ref()
-                .map(|ty| self.resolve_ast_type(ty, &mut ctx.as_const()))
+                .map(|ty| self.mesh_output_type(ty, "primitive", ctx))
                 .transpose()?,
         })
+    }
+
+    fn mesh_output_type(
+        &mut self,
+        ident: &ast::TemplateElaboratedIdent<'source>,
+        what: &'static str,
+        ctx: &mut GlobalContext<'source, '_, '_>,
+    ) -> Result<'source, Handle<ir::Type>> {
+        let ty = self.resolve_ast_type(ident, &mut ctx.as_const())?;
+        if let ir::TypeInner::Struct { .. } = ctx.module.types[ty].inner {
+            Ok(ty)
+        } else {
+            let mut span = ident.ident_span;
+            span.subsume(ident.template_list_span);
+            Err(Box::new(Error::ExpectedMeshOutputStruct { span, what }))
+        }
     }
 
     /// Lower the maximum number of vertices or primitives of a mesh shader.
