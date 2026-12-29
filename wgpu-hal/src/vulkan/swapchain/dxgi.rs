@@ -66,8 +66,14 @@ use windows::{
 
 use crate::{
     auxil::dxgi::{
-        self, d3d12_lib::D3D12Lib, dcomp::DCompLib, device_factory::DeviceFactory,
-        dxgi_lib::DxgiLib, factory::DxgiFactory, handles::OwnedHandle, result::HResult as _,
+        self,
+        d3d12_lib::D3D12Lib,
+        dcomp::DCompLib,
+        device_factory::DeviceFactory,
+        dxgi_lib::DxgiLib,
+        factory::DxgiFactory,
+        handles::OwnedHandle,
+        result::{get_completed_value, HResult as _},
         swapchain::SurfaceTarget,
     },
     vulkan::{
@@ -1023,7 +1029,7 @@ impl DxgiSwapchain {
         use windows::Win32::{Foundation, System::Threading};
 
         let fence = &self.interop_progress.d3d;
-        if unsafe { fence.GetCompletedValue() } >= value {
+        if get_completed_value(fence)? >= value {
             return Ok(());
         }
         let event = unsafe { Threading::CreateEventW(None, false, false, PCWSTR::null()) }
@@ -1034,7 +1040,7 @@ impl DxgiSwapchain {
         match unsafe {
             Threading::WaitForSingleObject(event.0, INTEROP_WAIT_TIMEOUT.as_millis() as u32)
         } {
-            Foundation::WAIT_OBJECT_0 => Ok(()),
+            Foundation::WAIT_OBJECT_0 => get_completed_value(fence).map(|_| ()),
             status => {
                 log::error!(
                     "DXGI swapchain on Vulkan: the wait for interop fence value {value} failed \

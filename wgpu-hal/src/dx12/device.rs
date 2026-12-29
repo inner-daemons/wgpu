@@ -24,7 +24,11 @@ use super::{conv, descriptor, D3D12Lib, D3DBlob};
 use crate::{
     auxil::{
         self,
-        dxgi::{borrow_optional_interface_temporarily, name::ObjectExt as _, result::HResult as _},
+        dxgi::{
+            borrow_optional_interface_temporarily,
+            name::ObjectExt as _,
+            result::{get_completed_value, HResult as _},
+        },
     },
     dx12::{
         pipeline_desc::RenderPipelineStateStreamDesc, shader_compilation, suballocation, DCompLib,
@@ -2465,7 +2469,7 @@ impl crate::Device for super::Device {
         &self,
         fence: &super::Fence,
     ) -> Result<crate::FenceValue, crate::DeviceError> {
-        Ok(unsafe { fence.raw.GetCompletedValue() })
+        get_completed_value(&fence.raw)
     }
     unsafe fn wait(
         &self,
@@ -2741,7 +2745,7 @@ unsafe fn wait_raw_fence(
     let timeout = timeout.unwrap_or(Duration::MAX);
 
     // We first check if the fence has already reached the value we're waiting for.
-    let mut fence_value = unsafe { raw.GetCompletedValue() };
+    let mut fence_value = get_completed_value(raw)?;
     if fence_value >= value {
         return Ok(true);
     }
@@ -2802,7 +2806,7 @@ unsafe fn wait_raw_fence(
             }
         };
 
-        fence_value = unsafe { raw.GetCompletedValue() };
+        fence_value = get_completed_value(raw)?;
         log::trace!("Wait complete! Fence actual value: {fence_value}");
 
         if fence_value >= value {

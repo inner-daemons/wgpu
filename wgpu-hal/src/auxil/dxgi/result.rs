@@ -1,4 +1,7 @@
-use windows::Win32::{Foundation, Graphics::Dxgi};
+use windows::Win32::{
+    Foundation,
+    Graphics::{Direct3D12, Dxgi},
+};
 
 pub(crate) trait HResult<O> {
     fn into_device_result(self, description: &str) -> Result<O, crate::DeviceError>;
@@ -25,4 +28,19 @@ impl<T> HResult<T> for windows::core::Result<T> {
             }
         })
     }
+}
+
+pub(crate) fn get_completed_value(
+    raw: &Direct3D12::ID3D12Fence,
+) -> Result<crate::FenceValue, crate::DeviceError> {
+    let value = unsafe { raw.GetCompletedValue() };
+    // D3D12 sets every fence to `u64::MAX` when the device is removed.
+    if value == u64::MAX {
+        log::error!("Device removed: fence completed value is u64::MAX");
+        #[cfg(feature = "device_lost_panic")]
+        panic!("Device lost");
+        #[allow(unreachable_code)]
+        return Err(crate::DeviceError::Lost);
+    }
+    Ok(value)
 }
