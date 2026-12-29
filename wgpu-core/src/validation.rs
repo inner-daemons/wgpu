@@ -707,8 +707,6 @@ pub enum StageError {
     },
     #[error("Primitive index can only be used in a fragment shader if the preceding shader was a vertex shader or a mesh shader that writes to primitive index.")]
     InvalidPrimitiveIndex,
-    #[error("If a mesh shader writes to primitive index, it must be read by the fragment shader.")]
-    MissingPrimitiveIndex,
     #[error("DrawId cannot be used in a mesh shader in a pipeline with a task shader")]
     DrawIdError,
     #[error("Pipeline uses dual-source blending, but the shader does not support it")]
@@ -758,7 +756,6 @@ impl WebGpuError for StageError {
             | Self::TaskPayloadTooLarge { .. }
             | Self::TaskPayloadMustMatch { .. }
             | Self::InvalidPrimitiveIndex
-            | Self::MissingPrimitiveIndex
             | Self::DrawIdError
             | Self::InvalidDualSourceBlending
             | Self::MissingFragDepthAttachment
@@ -1306,8 +1303,8 @@ pub struct StageIo {
     /// If the prior was a mesh shader, whether it output
     /// [`BuiltIn::PrimitiveIndex`].
     ///
-    /// In a mesh pipeline on DX12, the mesh shader and fragment shader must
-    /// agree on whether `PrimitiveIndex` is passed between them.
+    /// In a mesh pipeline, the fragment shader can only read `PrimitiveIndex`
+    /// if the mesh shader writes it.
     ///
     /// This is `None` if the prior stage was not a mesh shader.
     pub primitive_index: Option<bool>,
@@ -2190,11 +2187,6 @@ impl Interface {
             && inputs.primitive_index == Some(false)
         {
             return Err(StageError::InvalidPrimitiveIndex);
-        } else if shader_stage.to_naga() == naga::ShaderStage::Fragment
-            && !this_stage_primitive_index
-            && inputs.primitive_index == Some(true)
-        {
-            return Err(StageError::MissingPrimitiveIndex);
         }
         if shader_stage.to_naga() == naga::ShaderStage::Mesh
             && inputs.task_payload_size.is_some()
