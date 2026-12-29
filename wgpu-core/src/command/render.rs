@@ -3343,6 +3343,12 @@ fn multi_draw_indirect(
             }
         }
 
+        indirect_draw_validation_batcher.keep_together(
+            state.pass.base.device.backend(),
+            family,
+            count,
+        );
+
         let mut draw_ctx = DrawContext {
             raw_encoder: state.pass.base.raw_encoder,
             device: state.pass.base.device,

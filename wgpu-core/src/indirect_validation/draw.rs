@@ -1000,6 +1000,25 @@ impl DrawBatcher {
         }
     }
 
+    /// Makes the next `count` draws of `family` contiguous, by moving to a new
+    /// destination buffer if they don't fit in the rest of the current one.
+    ///
+    /// Has no effect if they don't fit in an empty buffer.
+    pub(crate) fn keep_together(
+        &mut self,
+        backend: wgt::Backend,
+        family: crate::command::DrawCommandFamily,
+        count: u32,
+    ) {
+        let size =
+            crate::command::get_dst_stride_of_indirect_args(backend, family) * u64::from(count);
+        if let Some(current_entry) = self.current_dst_entry.as_mut() {
+            if size <= BUFFER_SIZE.get() && current_entry.offset + size > BUFFER_SIZE.get() {
+                current_entry.offset = BUFFER_SIZE.get();
+            }
+        }
+    }
+
     /// Add an indirect draw to be validated.
     ///
     /// Returns the index of the indirect buffer in `indirect_draw_validation_resources`
@@ -1076,6 +1095,32 @@ fn u64_offset_to_u32_offset(offset: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_together_test() {
+        use crate::command::DrawCommandFamily::Draw;
+
+        let next_subrange = |used: u64, count: u32| {
+            let mut batcher = DrawBatcher::new();
+            batcher.current_dst_entry = Some(CurrentEntry {
+                index: 0,
+                offset: used,
+            });
+            batcher.keep_together(wgt::Backend::Vulkan, Draw, count);
+            let entry =
+                DrawResources::get_subrange_impl(|_| Ok(()), &mut batcher.current_dst_entry, 16)
+                    .unwrap();
+            (entry.index, entry.offset)
+        };
+        let one_left = BUFFER_SIZE.get() - 16;
+
+        assert_eq!(next_subrange(one_left, 1), (0, one_left));
+        assert_eq!(next_subrange(one_left, 2), (1, 0));
+        assert_eq!(next_subrange(16, 65534), (0, 16));
+        assert_eq!(next_subrange(16, 65535), (1, 0));
+        // Too large for an empty buffer, so split anyway.
+        assert_eq!(next_subrange(one_left, 65536), (0, one_left));
+    }
 
     #[test]
     fn calculate_src_offsets_test() {
