@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::Context as _;
 use nanorand::{Rng, WyRand};
 use wgpu::util::DeviceExt;
 use wgpu_benchmark::{iter_many, BenchmarkContext, SubBenchResult};
@@ -15,9 +16,13 @@ const MESHLET_VERTICES: u32 = 64;
 const MESHLET_TRIANGLES: u32 = 124;
 const WORKGROUP_SIZES: [u32; 2] = [64, 128];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Pixels per meshlet and dimension when the images are compared. With this size and the tilt of
-/// `meshlet`, each triangle covers at least one pixel.
-const CHECK_CELL: u32 = 40;
+/// The meshlets that are drawn when the images are compared.
+const CHECK_GRID: [u32; 2] = [4, 2];
+/// Pixels per meshlet and dimension when the images are compared.
+const CHECK_CELL: u32 = 256;
+/// Images count as different if all pixels in a square of this many pixels per side are. Rounding
+/// can only change pixels whose center is almost on an edge.
+const CHECK_BLOCK: usize = 3;
 const WARM_UP: Duration = Duration::from_secs(1);
 
 /// A kind of mesh shader, and how much each of its workgroups outputs.
@@ -149,17 +154,25 @@ struct Vertex {
 }
 
 /// A closed drum of two rings and two poles, which has exactly 64 vertices and 124 triangles.
-fn meshlet() -> (Vec<Vertex>, Vec<[u32; 3]>) {
+///
+/// If it is `spread`, one ring is inside of the other, so that no triangle is too narrow for
+/// `CHECK_BLOCK`.
+fn meshlet(spread: bool) -> (Vec<Vertex>, Vec<[u32; 3]>) {
     const RING: u32 = (MESHLET_VERTICES - 2) / 2;
 
     let vertex = |x: f32, y: f32, z: f32| {
         let length = (x * x + y * y + z * z).sqrt();
-        // Tilted, so that no triangle is seen exactly from the side. See also `CHECK_CELL`.
+        let spread_position = [x * (0.8 - z * 0.7), y * (0.8 - z * 0.7), 0.5, 1.0];
+        // Tilted, so that no triangle is seen exactly from the side.
         let (sin, cos) = 0.6_f32.sin_cos();
         let (y, z) = (y * cos - z * sin, y * sin + z * cos);
         let (x, z) = (x * cos - z * sin, x * sin + z * cos);
         Vertex {
-            position: [x, y, z * 0.4 + 0.5, 1.0],
+            position: if spread {
+                spread_position
+            } else {
+                [x, y, z * 0.4 + 0.5, 1.0]
+            },
             normal: [x / length, y / length, z / length, 0.0],
             color: [x * 0.5 + 0.5, y * 0.5 + 0.5, z * 0.5 + 0.5, 1.0],
         }
@@ -195,7 +208,7 @@ struct State {
     grid: [u32; 2],
     scenes: Vec<Scene>,
     variants: Vec<Variant>,
-    /// For each scene, as it is and with everything visible.
+    /// For each scene, as it is and for comparing the images.
     bind_groups: Vec<[wgpu::BindGroup; 2]>,
     index_buffer: wgpu::Buffer,
     query_set: wgpu::QuerySet,
@@ -226,8 +239,9 @@ impl State {
 
         let grid = if is_test { [8, 8] } else { [128, 64] };
         let meshlets = grid[0] * grid[1];
+        check_limits(&device.limits(), meshlets)?;
 
-        let (vertices, triangles) = meshlet();
+        let (vertices, triangles) = meshlet(false);
         let packed: Vec<u32> = triangles
             .iter()
             .map(|[a, b, c]| a | b << 8 | c << 16)
@@ -245,12 +259,15 @@ impl State {
                 usage,
             })
         };
-        let vertices = vertices.repeat(meshlets as usize);
-        let vertex_buffer = buffer(
-            "vertices",
-            bytemuck::cast_slice(&vertices),
-            wgpu::BufferUsages::STORAGE,
-        );
+        let vertex_buffer = |label, vertices: &[Vertex], [x, y]: [u32; 2]| {
+            let vertices = vertices.repeat((x * y) as usize);
+            let contents = bytemuck::cast_slice(&vertices);
+            buffer(label, contents, wgpu::BufferUsages::STORAGE)
+        };
+        let vertex_buffers = [
+            vertex_buffer("vertices", &vertices, grid),
+            vertex_buffer("spread vertices", &meshlet(true).0, CHECK_GRID),
+        ];
         let triangle_buffer = buffer(
             "triangles",
             bytemuck::cast_slice(&packed.repeat(meshlets as usize)),
@@ -286,7 +303,11 @@ impl State {
         let bind_groups = scenes
             .iter()
             .map(|scene| {
-                [scene.visible, true].map(|visible| {
+                let views = [
+                    (grid, scene.visible, &vertex_buffers[0]),
+                    (CHECK_GRID, true, &vertex_buffers[1]),
+                ];
+                views.map(|(grid, visible, vertex_buffer)| {
                     let params = buffer(
                         &scene.name,
                         bytemuck::bytes_of(&Params {
@@ -380,6 +401,7 @@ impl State {
         &self,
         case: &Case,
         bind_group: &wgpu::BindGroup,
+        [x, y]: [u32; 2],
         draws: u32,
         target: &wgpu::Texture,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
@@ -402,7 +424,6 @@ impl State {
             ..Default::default()
         });
         let variant = &self.variants[case.variant];
-        let [x, y] = self.grid;
         pass.set_pipeline(&variant.pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -435,6 +456,7 @@ impl State {
             .encode(
                 case,
                 &self.bind_groups[case.scene][0],
+                self.grid,
                 draws,
                 target,
                 Some(writes),
@@ -472,10 +494,10 @@ impl State {
         }
     }
 
-    fn render(&self, case: &Case, bind_group: &wgpu::BindGroup) -> Vec<u8> {
-        let size = self.grid.map(|cells| cells * CHECK_CELL);
+    fn render(&self, case: &Case, bind_group: &wgpu::BindGroup, grid: [u32; 2]) -> Vec<u8> {
+        let size = CHECK_GRID.map(|cells| cells * CHECK_CELL);
         let target = self.create_target(size);
-        let mut encoder = self.encode(case, bind_group, 1, &target, None);
+        let mut encoder = self.encode(case, bind_group, grid, 1, &target, None);
         let bytes_per_row = size[0] * 8;
         let buffer = self
             .device_state
@@ -504,41 +526,46 @@ impl State {
         buffer.get_mapped_range(..).unwrap().to_vec()
     }
 
-    /// Checks that all variants of a form draw the same image, in which every triangle adds to the
-    /// pixels that it covers, and that culled scenes draw nothing.
+    /// Checks that all variants of a form draw the same image except for rounding, in which every
+    /// triangle adds to the pixels that it covers, and that culled scenes draw nothing.
     fn check(&self, output: Option<&PathBuf>) {
-        let mut expected: [Option<Vec<u8>>; FORMS.len()] = Default::default();
+        let mut expected: [Option<Vec<[f32; 4]>>; FORMS.len()] = Default::default();
         for case in self.cases() {
             let scene = &self.scenes[case.scene];
             let name = &self.variants[case.variant].name;
-            let [bind_group, visible] = &self.bind_groups[case.scene];
+            let [bind_group, check] = &self.bind_groups[case.scene];
             if !scene.visible {
+                let image = self.render(&case, bind_group, self.grid);
                 assert!(
-                    self.render(&case, bind_group).iter().all(|&byte| byte == 0),
+                    image.iter().all(|&byte| byte == 0),
                     "{name} draws something in the scene \"{}\"",
                     scene.name
                 );
             }
 
-            let image = self.render(&case, visible);
-            let expected = expected[scene.form].get_or_insert_with(|| {
+            let image = self.render(&case, check, CHECK_GRID);
+            let pixels: Vec<_> = image
+                .chunks_exact(8)
+                .map(|pixel| {
+                    let pixel: [half::f16; 4] = bytemuck::pod_read_unaligned(pixel);
+                    pixel.map(f32::from)
+                })
+                .collect();
+            let Some(expected) = &expected[scene.form] else {
                 assert!(image.iter().any(|&byte| byte != 0), "{name} draws nothing");
                 if let Some(directory) = output {
                     let file = format!("{}.rgba16f", FORMS[scene.form].name);
                     std::fs::write(directory.join(file), &image).unwrap();
                 }
-                image.clone()
-            });
-            let different = image
-                .chunks(8)
-                .zip(expected.chunks(8))
-                .filter(|(a, b)| a != b)
-                .count();
-            assert_eq!(
-                different, 0,
-                "{name} draws {different} pixels differently in the scene \"{}\"",
-                scene.name
-            );
+                expected[scene.form] = Some(pixels);
+                continue;
+            };
+            if let Some([x, y]) = find_difference(&pixels, expected) {
+                panic!(
+                    "{name} draws something else at ({x}, {y}) in the scene \"{}\"",
+                    scene.name
+                );
+            }
         }
         println!("  All variants of each form draw the same image");
     }
@@ -554,6 +581,57 @@ impl State {
         }
         cases
     }
+}
+
+fn check_limits(limits: &wgpu::Limits, meshlets: u32) -> anyhow::Result<()> {
+    // Every device with mesh shaders supports these.
+    const {
+        assert!(WORKGROUP_SIZES[1] <= wgpu::MAX_MESH_INVOCATIONS_PER_WORKGROUP);
+        let mut i = 0;
+        while i < FORMS.len() {
+            assert!(FORMS[i].vertices <= wgpu::MAX_MESH_OUTPUT_VERTICES);
+            assert!(FORMS[i].triangles <= wgpu::MAX_MESH_OUTPUT_PRIMITIVES);
+            i += 1;
+        }
+    }
+
+    let vertices = u64::from(meshlets * MESHLET_VERTICES) * size_of::<Vertex>() as u64;
+    let required = wgpu::Limits {
+        max_mesh_workgroup_total_count: meshlets,
+        // The position and 6 user-defined locations.
+        max_mesh_output_locations: 7,
+        max_storage_buffers_per_shader_stage: 2,
+        max_storage_buffers_in_vertex_stage: 2,
+        max_storage_buffer_binding_size: vertices,
+        max_buffer_size: vertices,
+        ..wgpu::Limits::downlevel_webgl2_defaults()
+    };
+    let mut missing = Vec::new();
+    required.check_limits_with_fail_fn(limits, false, |name, required, limit| {
+        missing.push(format!("{name} is {limit}, but {required} is needed"));
+    });
+    if !missing.is_empty() {
+        anyhow::bail!("Device limits are too low: {}", missing.join(", "));
+    }
+    Ok(())
+}
+
+/// Finds a block of `CHECK_BLOCK` in which all pixels differ by more than rounding.
+fn find_difference(a: &[[f32; 4]], b: &[[f32; 4]]) -> Option<[usize; 2]> {
+    let [width, height] = CHECK_GRID.map(|cells| (cells * CHECK_CELL) as usize);
+    let different: Vec<bool> = std::iter::zip(a, b)
+        .map(|(a, b)| {
+            std::iter::zip(a, b).any(|(a, b)| (a - b).abs() > 0.02 + 0.02 * a.abs().max(b.abs()))
+        })
+        .collect();
+    (0..=height - CHECK_BLOCK)
+        .flat_map(|y| (0..=width - CHECK_BLOCK).map(move |x| [x, y]))
+        .find(|[x, y]| {
+            (0..CHECK_BLOCK).all(|row| {
+                let start = (y + row) * width + x;
+                different[start..start + CHECK_BLOCK].iter().all(|&d| d)
+            })
+        })
 }
 
 fn create_variants(
@@ -697,8 +775,20 @@ fn create_variants(
     variants
 }
 
+/// The seed for the order of the variants, which should differ between processes.
+fn seed() -> anyhow::Result<u64> {
+    if let Some(seed) = std::env::var_os("WGPU_MESH_BENCH_SEED") {
+        let seed = seed.to_str().and_then(|seed| seed.parse().ok());
+        return seed.context("WGPU_MESH_BENCH_SEED isn't a number");
+    }
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    Ok(time.as_nanos() as u64)
+}
+
 pub fn run_bench(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
+    let seed = seed()?;
     let state = State::new(ctx.is_test())?;
+    println!("  WGPU_MESH_BENCH_SEED={seed}");
     let output = std::env::var_os("WGPU_MESH_BENCH_DIR").map(PathBuf::from);
     if std::env::var_os("WGPU_MESH_BENCH_SKIP_CHECK").is_none() {
         state.check(output.as_ref());
@@ -711,7 +801,7 @@ pub fn run_bench(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
         .map(|scene| state.create_target(if scene.visible { [1024, 512] } else { [16, 16] }))
         .collect();
     let mut order: Vec<usize> = (0..cases.len()).collect();
-    let mut random = WyRand::new_seed(0x8BADF00D);
+    let mut random = WyRand::new_seed(seed);
 
     if !ctx.is_test() {
         let start = Instant::now();

@@ -4690,6 +4690,7 @@ dependencies = [
  "bincode 2.0.1",
  "bytemuck",
  "env_logger",
+ "half",
  "naga",
  "naga-test",
  "nanorand",

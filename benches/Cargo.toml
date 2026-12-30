@@ -37,6 +37,7 @@ tracy-client = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 bincode = { workspace = true, features = ["serde"] }
 bytemuck.workspace = true
+half = { workspace = true, features = ["bytemuck"] }
 naga = { workspace = true, features = [
     "deserialize",
     "serialize",
