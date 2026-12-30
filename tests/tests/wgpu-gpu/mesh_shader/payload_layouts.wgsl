@@ -100,12 +100,25 @@ fn wrong(a: Payload, b: Payload) -> u32 {
 
 // `a` with component `row` of column `column` replaced, or the whole column if `row` is 3.
 // This stores nothing through an index that isn't constant.
+// Each component has a `select` of its own, because WARP 1.0.20 crashes on some `select`s with a
+// vector condition. 1.0.16.1 and 1.0.23 don't.
+fn is_row(row: u32, index: u32) -> bool { return (row == index) | (row == 3); }
 fn with2(a: mat2x2<f32>, column: u32, row: u32, value: vec2<f32>) -> mat2x2<f32> {
-    let rows = vec2(0u, 1u) == vec2(row) | vec2(row == 3);
-    return mat2x2(select(a[0], value, rows & vec2(column == 0)), select(a[1], value, rows & vec2(column == 1)));
+    let x = is_row(row, 0);
+    let y = is_row(row, 1);
+    return mat2x2(
+        select(a[0].x, value.x, (column == 0) & x),
+        select(a[0].y, value.y, (column == 0) & y),
+        select(a[1].x, value.x, (column == 1) & x),
+        select(a[1].y, value.y, (column == 1) & y),
+    );
 }
 fn with3(a: vec3<f32>, is_column: bool, row: u32, value: vec3<f32>) -> vec3<f32> {
-    return select(a, value, (vec3(0u, 1u, 2u) == vec3(row) | vec3(row == 3)) & vec3(is_column));
+    return vec3(
+        select(a.x, value.x, is_column & is_row(row, 0)),
+        select(a.y, value.y, is_column & is_row(row, 1)),
+        select(a.z, value.z, is_column & is_row(row, 2)),
+    );
 }
 fn with33(a: mat3x3<f32>, column: u32, row: u32, value: vec3<f32>) -> mat3x3<f32> {
     return mat3x3(
@@ -140,7 +153,8 @@ fn m22_after(a: mat2x2<f32>, index: u32) -> mat2x2<f32> {
     return with2(a, params.z, params.w, vec2(6.0));
 }
 fn vector_after(a: vec2<f32>, index: u32) -> vec2<f32> {
-    return select(a, vec2(8.0), (vec2(0u, 1u) == vec2(params.w)) & vec2(index == params.y));
+    let here = index == params.y;
+    return vec2(select(a.x, 8.0, here & (params.w == 0)), select(a.y, 8.0, here & (params.w == 1)));
 }
 // The payload after the partial stores in `ts_main`
 fn after_stores() -> Payload {
