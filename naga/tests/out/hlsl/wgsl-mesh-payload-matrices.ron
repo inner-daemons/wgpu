@@ -1,0 +1,36 @@
+(
+    vertex:[
+    ],
+    fragment:[
+    ],
+    compute:[
+    ],
+    task:[
+        (
+            entry_point:"ts_main",
+            target_profile:"as_6_5",
+        ),
+        (
+            entry_point:"ts_array",
+            target_profile:"as_6_5",
+        ),
+        (
+            entry_point:"ts_matrix",
+            target_profile:"as_6_5",
+        ),
+    ],
+    mesh:[
+        (
+            entry_point:"ms_main",
+            target_profile:"ms_6_5",
+        ),
+        (
+            entry_point:"ms_array",
+            target_profile:"ms_6_5",
+        ),
+        (
+            entry_point:"ms_matrix",
+            target_profile:"ms_6_5",
+        ),
+    ],
+)
