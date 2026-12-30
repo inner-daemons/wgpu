@@ -211,11 +211,11 @@ shader_model = "V6_5"
 
 ### 2.3 GPU coverage in CI
 
-| Runner  | Mesh shaders today                                                                                                                                         | Plan                                                                |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Linux   | lavapipe. Step 0 removed the skip for Mesa (R01). Those in `mesh_shader/` pass on a Mac with Mesa 26.2.6, the version in CI. They haven't run in CI yet    | lavapipe is the main CI device                                      |
-| Windows | WARP on D3D12, and lavapipe, without the skip as well. Not verified: that CI's WARP reports mesh shader support. Check the "Print GPU configurations" step | WARP is the only D3D12 device in CI                                 |
-| macOS   | None. wgpu-hal turns mesh shaders off on virtual devices                                                                                                   | Metal runs only by hand. In CI it is limited to compiling snapshots |
+| Runner  | Mesh shaders today                                                                                                                   | Plan                                                                |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| Linux   | lavapipe. Step 0 removed the skip for Mesa (R01). Those in `mesh_shader/` pass in CI with Mesa 26.2.6, the last time at ee3c1f10c    | lavapipe is the main CI device                                      |
+| Windows | WARP on D3D12, and lavapipe, without the skip as well. Those in `mesh_shader/` pass on WARP 1.0.20 in CI, the last time at ee3c1f10c | WARP is the only D3D12 device in CI                                 |
+| macOS   | None. wgpu-hal turns mesh shaders off on virtual devices                                                                             | Metal runs only by hand. In CI it is limited to compiling snapshots |
 
 Mesa's source shows lavapipe with a granularity of 1, 32768 bytes of output and 128 components, which
 gives it 31 locations. It can therefore test the whole location rule. It was read in a checkout from March
