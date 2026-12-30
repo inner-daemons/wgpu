@@ -121,8 +121,8 @@ The others are culled too, and compute their output instead of reading it:
 - `many vertices`: 256 vertices with 5 user-defined locations, and 16 triangles with 1.
 - `many primitives`: 64 vertices, and 256 triangles with 5 user-defined locations.
 
-They repeat a small calculation for each vertex or primitive. With 64 steps, the shader is the slowest part on an M3, so the differences show the full cost of the checks in time.
-The scenes with 128 steps confirm that: each step must take as long as before.
+They repeat a small calculation for each vertex or primitive. If the shader is the slowest part of the draw, each step takes as long as the one before, and the differences show the full cost of the checks in time.
+On an M3, that is so for `typical` and `many primitives` from 64 steps on, but not clearly for `many vertices`.
 
 It first checks that all variants draw the same image, unless `WGPU_MESH_BENCH_SKIP_CHECK` is set. The results are averages. To get every sample, set
 `WGPU_MESH_BENCH_DIR` to an existing directory, where it writes `samples.csv` and the images.

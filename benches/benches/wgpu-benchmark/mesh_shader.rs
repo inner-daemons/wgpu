@@ -28,8 +28,8 @@ struct Form {
     vertices: u32,
     triangles: u32,
     /// A small calculation is repeated this often for each vertex or primitive. The first of
-    /// `BUSY_STEPS` is enough to make the shader the slowest part of the draw, so that the checks
-    /// show their full cost. The second proves it, because the time must grow in proportion.
+    /// `BUSY_STEPS` should make the shader the slowest part of the draw, so that the checks show
+    /// their full cost. If it does, each step up to the second takes as long as those before.
     steps: &'static [u32],
 }
 
