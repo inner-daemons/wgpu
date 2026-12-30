@@ -885,7 +885,11 @@ fn backends_reject_setters_in_functions() {
                 .validate(&module)
                 .unwrap();
             for (backend, result) in write_with_info(&module, &info, stage) {
-                assert!(result.is_err(), "{backend}: {result:?}");
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains("isn't a mesh shader entry point"),
+                    "{backend}: {error}"
+                );
             }
         }
     }

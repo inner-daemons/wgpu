@@ -31,7 +31,7 @@ the step.
 | 4: validator                     | Done        | a6d32eb40 | The rules of sections 6.1, 6.2 and 6.4 in `valid/mesh.rs` and `valid/interface.rs`, with a span on the statement at fault. Maximums from expressions are always checked. Quad operations only in fragment and compute shaders, so vertex and ray tracing shaders lose them too, as the WGSL spec says | Clippy, 565 naga tests (with the rest of W, I01, I02, I03, I19 and V01) and 69 wgpu-core tests pass. Six analysis snapshots changed, only by the new `mesh_setters` field. No GPU tests ran, because nothing outside naga changed                  |
 | 4b: check of `view_index`        | Done        | e2ff99f0c | The check of section 6.5 in `valid/view_dependence.rs`, for mesh shaders with a `view_index` input. It takes linear time. The errors show the operand, the write or condition that it depends on, and `view_index`                                                                                    | Clippy, 595 naga tests (with V02 to V10) and 234 tests of wgpu-core and wgpu-validation pass. No snapshot changed. No GPU tests ran, because no backend writes the new statements yet                                                              |
 | 5: uniformity                    | Done        | e2ff99f0c | Uniform arguments for `emitMeshTasks` and `setMeshOutputs`, also through helpers and pointers. The payload is uniform in mesh shaders and non-uniform in task shaders. Modules with these stages are analyzed more strictly in four cases (section 6.3)                                               | The same run as step 4b, with all of U. No snapshot changed                                                                                                                                                                                        |
-| 6: shared pass and SPIR-V        | In progress |           | The shared pass of section 7, without SPIR-V. Every backend inlines functions with setters, and SPIR-V, HLSL and MSL run the checks and zeroing with their `mesh_output` options. The backends still return an error for the new statements | Clippy, 778 tests of naga, wgpu-types, wgpu-hal, wgpu-naga-bridge and wgpu-core, and 167 of wgpu-validation pass. I04, I05, I07 and I09 pass on the IR, partly by running it in a small interpreter, and I06 for the two mesh flags. S01 to S24 stay valid with all flags. I10 passes. No snapshot changed. Left for the backends: I13, `task_shader_dispatch_tracking` in I06, and the workgroup variables in I09 |
+| 6: shared pass and SPIR-V        | In progress | 98e574427 (first half) | The shared pass of section 7, without SPIR-V. Every backend inlines functions with setters, and SPIR-V, HLSL and MSL run the checks and zeroing with their `mesh_output` options. The backends still return an error for the new statements | Clippy, 778 tests of naga, wgpu-types, wgpu-hal, wgpu-naga-bridge and wgpu-core, and 167 of wgpu-validation pass. I04, I05, I07 and I09 pass on the IR, partly by running it in a small interpreter, and I06 for the two mesh flags. S01 to S24 stay valid with all flags. I10 passes. No snapshot changed. Left for the backends: I13, `task_shader_dispatch_tracking` in I06, and the workgroup variables in I09 |
 | 7: HLSL                          | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 8: MSL                           | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
 | 8b: early benchmark              | Not started |           |                                                                                                                                                                                                                                                                                                       |                                                                                                                                                                                                                                                    |
@@ -1096,8 +1096,8 @@ The options of the SPIR-V, HLSL and MSL backends get `mesh_output: MeshOutputOpt
 sets them from `ShaderRuntimeChecks`. With both off, the pass only inlines.
 
 `PassError` gets a `MeshOutputError`, for a maximum or workgroup size that still comes from an override, sizes that overflow (section 7.4), and an entry point without
-`SetMeshOutputs`, which is only possible if the module was validated without `ValidationFlags::BLOCKS`. An unresolved maximum is an error with both flags off too, because the
-backends need the number.
+`SetMeshOutputs`, which is only possible if the module was validated without `ValidationFlags::BLOCKS`. An unresolved maximum and a missing `SetMeshOutputs` are errors with both
+flags off too, because the backends rely on them.
 
 ### 7.2 Order
 
@@ -1107,7 +1107,8 @@ backends need the number.
    condition: `Checker::new` returned `None` for `Never`, and got only the module. The runner now passes it the `ModuleInfo`, which has `MeshSetterUse`, and
    it returns `None` only if no function has a setter either. HLSL's condition for payloads (section 8.2) goes into `function_needs_inline`. The public
    functions of `naga::inline` have no `ModuleInfo` and don't inline setters. The backends do it later anyway. A `ModuleInfo` from a validation without `ValidationFlags::BLOCKS`
-   doesn't record setters, so the runner returns an error if a function outside the entry points still has one at the end.
+   doesn't record setters, so the runner returns an error if anything but a mesh entry point still has one at the end. It looks at the function bodies for that, not at the
+   `ModuleInfo`: if no pass changed the module, that is still the caller's own, which may have nothing recorded.
 2. **Mesh outputs**, for every mesh entry point.
 3. Later passes, such as workgroup zero-initialization or a uniform layout pass.
 4. **Compaction and validation**, once at the end, in `finish`. Without the uniformity flag (section 1.8).
@@ -1201,7 +1202,9 @@ Details:
   there is nothing left to do at the end. No wrapper is needed.
 - **Setters in loops of a helper**: #10355 turns `return` into a `break` from a `switch` with one case. A `continue` in the caller's
   loop then crosses that `switch`, which HLSL needs its forwarding for (`back/continue_forward.rs`). The inliner handles that already.
-- **Multiview**: nothing changes (section 6.5).
+- **Multiview**: nothing changes for the backends (section 6.5). But an inlined module can fail the check of `view_index`, although the shader was valid: an early `return` in a helper becomes
+  a `break` out of a `switch`, and all of a `switch` that is left in control flow that depends on the view counts as dependent, also a setter before the `break`. `finish` skips the check, because it
+  doesn't set `CONTROL_FLOW_UNIFORMITY`. Never turn it on there.
 - **Flags off**: `nv` and `np` are the shader's own values.
 
 | `checks` | `zero_init` | What the pass does                                                  |

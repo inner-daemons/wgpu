@@ -36,7 +36,7 @@ use crate::{
     compact::{try_compact, Dropped, KeepUnused, ReorderError},
     inline::InlineStrategy,
     valid::{Capabilities, ModuleInfo, ValidationError, ValidationFlags, Validator},
-    Module, WithSpan,
+    Block, Module, ShaderStage, Statement, WithSpan,
 };
 
 /// An error produced while running the passes a backend requested.
@@ -46,10 +46,8 @@ pub enum PassError {
     Reorder(#[from] ReorderError),
     #[error("module failed revalidation after backend passes")]
     Validation(#[from] Box<WithSpan<ValidationError>>),
-    #[error(
-        "function `{0}` sets mesh shader outputs, but the module's validation didn't record it"
-    )]
-    SetterOutsideEntryPoint(String),
+    #[error("`{0}` sets mesh shader outputs, but isn't a mesh shader entry point")]
+    SetterOutsideMeshShader(String),
     #[error(transparent)]
     MeshOutput(#[from] MeshOutputError),
 }
@@ -123,16 +121,50 @@ pub(crate) fn run<'a>(
     }
     let (module, info) = finish(module, info, changed, compact, &dropped)?;
 
-    // Possible if `info` comes from a validation without `ValidationFlags::BLOCKS`.
-    if let Some((_, function)) = module
+    // Possible if `info` comes from a validation without `ValidationFlags::BLOCKS`,
+    // which doesn't record setters. So look at the functions themselves.
+    let functions = module
         .functions
         .iter()
-        .find(|&(handle, _)| !info[handle].mesh_setters.is_empty())
+        .map(|(_, function)| (function.name.as_ref(), function));
+    let entry_points = module
+        .entry_points
+        .iter()
+        .filter(|ep| ep.stage != ShaderStage::Mesh)
+        .map(|ep| (Some(&ep.name), &ep.function));
+    if let Some((name, _)) = functions
+        .chain(entry_points)
+        .find(|&(_, function)| sets_mesh_outputs(&function.body))
     {
-        let name = function.name.clone().unwrap_or_default();
-        return Err(PassError::SetterOutsideEntryPoint(name));
+        let name = name.cloned().unwrap_or_default();
+        return Err(PassError::SetterOutsideMeshShader(name));
     }
     Ok((module, info))
+}
+
+/// Return whether `block` or a block in it has a statement for mesh shader outputs.
+fn sets_mesh_outputs(block: &Block) -> bool {
+    block.iter().any(|statement| match *statement {
+        Statement::SetMeshOutputs { .. }
+        | Statement::SetMeshVertex { .. }
+        | Statement::SetMeshPrimitive { .. }
+        | Statement::SetMeshPrimitiveIndices { .. } => true,
+        Statement::Block(ref block) => sets_mesh_outputs(block),
+        Statement::If {
+            ref accept,
+            ref reject,
+            ..
+        } => sets_mesh_outputs(accept) || sets_mesh_outputs(reject),
+        Statement::Switch { ref cases, .. } => {
+            cases.iter().any(|case| sets_mesh_outputs(&case.body))
+        }
+        Statement::Loop {
+            ref body,
+            ref continuing,
+            ..
+        } => sets_mesh_outputs(body) || sets_mesh_outputs(continuing),
+        _ => false,
+    })
 }
 
 /// Compact `module` if a pass `changed` it or `compact` is set, and validate

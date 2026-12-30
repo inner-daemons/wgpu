@@ -39,8 +39,15 @@ const STRATEGIES: [InlineStrategy; 4] = [
 const HEADER: &str = "
     enable wgpu_mesh_shader;
 
-    struct V { @builtin(position) position: vec4<f32> }
-    struct P { @builtin(cull_primitive) cull: bool }
+    struct V {
+        @builtin(position) position: vec4<f32>,
+        @location(0) color: vec3<f32>,
+        @location(1) @interpolate(flat) id: u32,
+    }
+    struct P {
+        @builtin(cull_primitive) cull: bool,
+        @location(2) @interpolate(per_primitive) weight: f32,
+    }
 
     @group(0) @binding(0) var<uniform> counts: vec4<u32>;
 ";
@@ -176,14 +183,17 @@ fn contents(function: &crate::Function) -> Contents {
     contents
 }
 
-/// A value while a shader runs. Floats don't matter here, so they have no value.
+/// A value while a shader runs.
 #[derive(Clone, Debug, PartialEq)]
 enum Value {
     U32(u32),
     I32(i32),
+    F32(f32),
     Bool(bool),
-    F32,
     Composite(Vec<Value>),
+    /// An index into [`Invocation::memory`], and the path to a part of that
+    /// variable.
+    Pointer(usize, Vec<usize>),
 }
 
 impl Value {
@@ -197,8 +207,9 @@ impl Value {
             Ti::Scalar(scalar) => match scalar.kind {
                 ScalarKind::Uint => Self::U32(0),
                 ScalarKind::Sint => Self::I32(0),
+                ScalarKind::Float => Self::F32(0.0),
                 ScalarKind::Bool => Self::Bool(false),
-                _ => Self::F32,
+                ref other => unimplemented!("{other:?}"),
             },
             Ti::Vector { size, scalar } => {
                 Self::Composite(vec![
@@ -206,6 +217,11 @@ impl Value {
                     size as usize
                 ])
             }
+            Ti::Array {
+                base,
+                size: crate::ArraySize::Constant(size),
+                ..
+            } => Self::Composite(vec![Self::zero(module, base); size.get() as usize]),
             Ti::Struct { ref members, .. } => Self::Composite(
                 members
                     .iter()
@@ -227,6 +243,42 @@ impl Value {
         match *self {
             Self::Bool(value) => value,
             ref other => panic!("{other:?}"),
+        }
+    }
+
+    fn member(&mut self, index: usize) -> &mut Self {
+        match *self {
+            Self::Composite(ref mut members) => &mut members[index],
+            ref other => panic!("{other:?}"),
+        }
+    }
+
+    /// Apply `f` to each pair of scalars.
+    fn zip(&self, other: &Self, f: &impl Fn(&Self, &Self) -> Self) -> Self {
+        match (self, other) {
+            (&Self::Composite(ref a), &Self::Composite(ref b)) => {
+                Self::Composite(a.iter().zip(b).map(|(a, b)| a.zip(b, f)).collect())
+            }
+            (&Self::Composite(ref a), b) => {
+                Self::Composite(a.iter().map(|a| a.zip(b, f)).collect())
+            }
+            (a, &Self::Composite(ref b)) => {
+                Self::Composite(b.iter().map(|b| a.zip(b, f)).collect())
+            }
+            (a, b) => f(a, b),
+        }
+    }
+
+    fn convert(&self, kind: crate::ScalarKind) -> Self {
+        use crate::ScalarKind as Sk;
+        match (self, kind) {
+            (&Self::Composite(ref members), _) => {
+                Self::Composite(members.iter().map(|m| m.convert(kind)).collect())
+            }
+            (&Self::U32(value), Sk::Uint) => Self::U32(value),
+            (&Self::U32(value), Sk::Sint) => Self::I32(value as i32),
+            (&Self::U32(value), Sk::Float) => Self::F32(value as f32),
+            other => unimplemented!("{other:?}"),
         }
     }
 }
@@ -259,26 +311,31 @@ enum Flow {
     Next,
     Break,
     Continue,
-    Return,
+    Return(Option<Value>),
 }
 
-/// Runs one invocation of an entry point without calls. This is enough because
-/// no test reads what another invocation writes.
-struct Invocation<'a> {
-    module: &'a Module,
+/// A call that is running.
+struct Frame<'a> {
     function: &'a crate::Function,
     arguments: Vec<Value>,
-    /// The value of the uniform buffer.
-    uniform: Value,
-    locals: Vec<Value>,
+    /// Where the local variables start in [`Invocation::memory`].
+    first_local: usize,
     values: crate::FastHashMap<Handle<Expression>, Value>,
+}
+
+/// Runs one invocation of an entry point. This is enough because no test reads
+/// what another invocation writes.
+struct Invocation<'a> {
+    module: &'a Module,
+    /// The global variables, then the local variables of each running call.
+    memory: Vec<Value>,
     counts: Option<[u32; 2]>,
     writes: Vec<Write>,
     phase: u32,
     steps: u32,
 }
 
-impl Invocation<'_> {
+impl<'a> Invocation<'a> {
     fn constant(&self, handle: Handle<Expression>) -> Value {
         match self.module.global_expressions[handle] {
             Expression::Literal(literal) => Self::literal(literal),
@@ -287,117 +344,138 @@ impl Invocation<'_> {
             Expression::Compose { ref components, .. } => {
                 Value::Composite(components.iter().map(|&c| self.constant(c)).collect())
             }
+            Expression::Splat { size, value } => {
+                Value::Composite(vec![self.constant(value); size as usize])
+            }
             ref other => unimplemented!("{other:?}"),
         }
     }
 
-    const fn literal(literal: Literal) -> Value {
+    fn literal(literal: Literal) -> Value {
         match literal {
             Literal::U32(value) => Value::U32(value),
             Literal::I32(value) => Value::I32(value),
+            Literal::F32(value) => Value::F32(value),
             Literal::Bool(value) => Value::Bool(value),
-            _ => Value::F32,
+            other => unimplemented!("{other:?}"),
         }
     }
 
-    fn value(&self, handle: Handle<Expression>) -> Value {
-        match self.function.expressions[handle] {
+    fn value(&self, frame: &Frame, handle: Handle<Expression>) -> Value {
+        match frame.function.expressions[handle] {
             Expression::Literal(literal) => Self::literal(literal),
             Expression::Constant(constant) => self.constant(self.module.constants[constant].init),
             Expression::ZeroValue(ty) => Value::zero(self.module, ty),
-            Expression::FunctionArgument(index) => self.arguments[index as usize].clone(),
-            _ => match self.values.get(&handle) {
+            Expression::FunctionArgument(index) => frame.arguments[index as usize].clone(),
+            Expression::GlobalVariable(global) => Value::Pointer(global.index(), vec![]),
+            Expression::LocalVariable(local) => {
+                Value::Pointer(frame.first_local + local.index(), vec![])
+            }
+            _ => match frame.values.get(&handle) {
                 Some(value) => value.clone(),
                 None => panic!("{handle:?} is used before it is emitted"),
             },
         }
     }
 
-    fn load(&self, pointer: Handle<Expression>) -> Value {
-        match self.function.expressions[pointer] {
-            Expression::LocalVariable(local) => self.locals[local.index()].clone(),
-            Expression::GlobalVariable(_) => self.uniform.clone(),
-            Expression::AccessIndex { base, index } => match self.load(base) {
-                Value::Composite(members) => members[index as usize].clone(),
-                other => panic!("{other:?}"),
-            },
-            ref other => unimplemented!("{other:?}"),
-        }
+    fn deref(&mut self, pointer: &Value) -> &mut Value {
+        let Value::Pointer(variable, ref path) = *pointer else {
+            panic!("{pointer:?}");
+        };
+        path.iter()
+            .fold(&mut self.memory[variable], |value, &i| value.member(i))
     }
 
-    fn is_pointer(&self, handle: Handle<Expression>) -> bool {
-        match self.function.expressions[handle] {
-            Expression::LocalVariable(_) | Expression::GlobalVariable(_) => true,
-            Expression::Access { base, .. } | Expression::AccessIndex { base, .. } => {
-                self.is_pointer(base)
+    fn access(mut base: Value, index: usize) -> Value {
+        if let Value::Pointer(_, ref mut path) = base {
+            path.push(index);
+            return base;
+        }
+        base.member(index).clone()
+    }
+
+    fn evaluate(&mut self, frame: &Frame, handle: Handle<Expression>) -> Value {
+        match frame.function.expressions[handle] {
+            Expression::Load { pointer } => {
+                let pointer = self.value(frame, pointer);
+                self.deref(&pointer).clone()
             }
-            _ => false,
-        }
-    }
-
-    fn evaluate(&self, handle: Handle<Expression>) -> Value {
-        match self.function.expressions[handle] {
-            Expression::Load { pointer } => self.load(pointer),
-            Expression::AccessIndex { base, index } => match self.value(base) {
-                Value::Composite(members) => members[index as usize].clone(),
-                other => panic!("{other:?}"),
-            },
-            Expression::Compose { ref components, .. } => {
-                Value::Composite(components.iter().map(|&c| self.value(c)).collect())
+            Expression::Access { base, index } => Self::access(
+                self.value(frame, base),
+                self.value(frame, index).u32() as usize,
+            ),
+            Expression::AccessIndex { base, index } => {
+                Self::access(self.value(frame, base), index as usize)
+            }
+            Expression::Compose { ty, ref components } => {
+                let is_vector =
+                    matches!(self.module.types[ty].inner, crate::TypeInner::Vector { .. });
+                let mut values = Vec::new();
+                for &component in components {
+                    match self.value(frame, component) {
+                        // Vectors can be composed from vectors.
+                        Value::Composite(inner) if is_vector => values.extend(inner),
+                        value => values.push(value),
+                    }
+                }
+                Value::Composite(values)
             }
             Expression::Splat { size, value } => {
-                Value::Composite(vec![self.value(value); size as usize])
+                Value::Composite(vec![self.value(frame, value); size as usize])
             }
             Expression::Select {
                 condition,
                 accept,
                 reject,
-            } => self.value(if self.value(condition).bool() {
-                accept
-            } else {
-                reject
-            }),
+            } => {
+                let condition = self.value(frame, condition).bool();
+                self.value(frame, if condition { accept } else { reject })
+            }
             Expression::Unary {
                 op: crate::UnaryOperator::LogicalNot,
                 expr,
-            } => Value::Bool(!self.value(expr).bool()),
-            Expression::Binary { op, left, right } => {
-                Self::binary(op, &self.value(left), &self.value(right))
-            }
+            } => Value::Bool(!self.value(frame, expr).bool()),
+            Expression::Binary { op, left, right } => self
+                .value(frame, left)
+                .zip(&self.value(frame, right), &|a, b| Self::binary(op, a, b)),
             Expression::Math {
                 fun: crate::MathFunction::Min,
                 arg,
                 arg1: Some(arg1),
                 ..
-            } => match (self.value(arg), self.value(arg1)) {
-                (Value::Composite(a), Value::Composite(b)) => Value::Composite(
-                    a.iter()
-                        .zip(b)
-                        .map(|(a, b)| Value::U32(a.u32().min(b.u32())))
-                        .collect(),
-                ),
-                (a, b) => Value::U32(a.u32().min(b.u32())),
-            },
+            } => self
+                .value(frame, arg)
+                .zip(&self.value(frame, arg1), &|a, b| {
+                    Value::U32(a.u32().min(b.u32()))
+                }),
             Expression::As {
-                target:
-                    crate::Scalar {
-                        kind: crate::ScalarKind::Float,
-                        ..
-                    },
-                ..
-            } => Value::F32,
+                expr,
+                target: crate::Scalar { kind, width: 4 },
+            } => self.value(frame, expr).convert(kind),
             ref other => unimplemented!("{other:?}"),
         }
     }
 
     fn binary(op: BinaryOperator, left: &Value, right: &Value) -> Value {
         use BinaryOperator as Bo;
-        if let (&Value::Bool(left), &Value::Bool(right)) = (left, right) {
-            return Value::Bool(match op {
-                Bo::LogicalOr | Bo::InclusiveOr => left | right,
-                Bo::LogicalAnd | Bo::And => left & right,
-                _ => unimplemented!("{op:?}"),
-            });
+        match (left, right) {
+            (&Value::Bool(left), &Value::Bool(right)) => {
+                return Value::Bool(match op {
+                    Bo::LogicalOr | Bo::InclusiveOr => left | right,
+                    Bo::LogicalAnd | Bo::And => left & right,
+                    _ => unimplemented!("{op:?}"),
+                })
+            }
+            (&Value::F32(left), &Value::F32(right)) => {
+                return Value::F32(match op {
+                    Bo::Add => left + right,
+                    Bo::Subtract => left - right,
+                    Bo::Multiply => left * right,
+                    Bo::Divide => left / right,
+                    _ => unimplemented!("{op:?}"),
+                })
+            }
+            _ => {}
         }
         let (left, right) = (left.u32(), right.u32());
         match op {
@@ -405,6 +483,7 @@ impl Invocation<'_> {
             Bo::Subtract => Value::U32(left.wrapping_sub(right)),
             Bo::Multiply => Value::U32(left.wrapping_mul(right)),
             Bo::Modulo => Value::U32(left % right),
+            Bo::And => Value::U32(left & right),
             Bo::Equal => Value::Bool(left == right),
             Bo::NotEqual => Value::Bool(left != right),
             Bo::Less => Value::Bool(left < right),
@@ -415,69 +494,109 @@ impl Invocation<'_> {
         }
     }
 
-    fn write(&mut self, output: Output, index: Handle<Expression>, value: Handle<Expression>) {
+    fn write(
+        &mut self,
+        frame: &Frame,
+        output: Output,
+        index: Handle<Expression>,
+        value: Handle<Expression>,
+    ) -> Flow {
         self.writes.push(Write {
             output,
-            index: self.value(index).u32(),
-            value: self.value(value),
+            index: self.value(frame, index).u32(),
+            value: self.value(frame, value),
             phase: self.phase,
         });
+        Flow::Next
     }
 
-    fn block(&mut self, block: &Block) -> Flow {
+    fn call(&mut self, function: &'a crate::Function, arguments: Vec<Value>) -> Option<Value> {
+        let mut frame = Frame {
+            function,
+            arguments,
+            first_local: self.memory.len(),
+            values: Default::default(),
+        };
+        for (_, local) in function.local_variables.iter() {
+            let value = match local.init {
+                Some(init) => self.value(&frame, init),
+                None => Value::zero(self.module, local.ty),
+            };
+            self.memory.push(value);
+        }
+        let flow = self.block(&mut frame, &function.body);
+        self.memory.truncate(frame.first_local);
+        match flow {
+            Flow::Next => None,
+            Flow::Return(value) => value,
+            Flow::Break | Flow::Continue => panic!("jump out of a function"),
+        }
+    }
+
+    fn block(&mut self, frame: &mut Frame<'a>, block: &'a Block) -> Flow {
         for statement in block {
             self.steps += 1;
             assert!(self.steps < 100_000, "endless loop");
             let flow = match *statement {
                 Statement::Emit(ref range) => {
                     for handle in range.clone() {
-                        if !self.is_pointer(handle) {
-                            let value = self.evaluate(handle);
-                            self.values.insert(handle, value);
-                        }
+                        let value = self.evaluate(frame, handle);
+                        frame.values.insert(handle, value);
                     }
                     Flow::Next
                 }
-                Statement::Block(ref block) => self.block(block),
+                Statement::Block(ref block) => self.block(frame, block),
                 Statement::If {
                     condition,
                     ref accept,
                     ref reject,
                 } => {
-                    if self.value(condition).bool() {
-                        self.block(accept)
-                    } else {
-                        self.block(reject)
-                    }
+                    let condition = self.value(frame, condition).bool();
+                    self.block(frame, if condition { accept } else { reject })
                 }
                 Statement::Switch {
                     selector,
                     ref cases,
-                } => self.switch(&self.value(selector), cases),
+                } => {
+                    let selector = self.value(frame, selector);
+                    self.switch(frame, &selector, cases)
+                }
                 Statement::Loop {
                     ref body,
                     ref continuing,
                     break_if,
                 } => loop {
-                    match self.block(body) {
+                    match self.block(frame, body) {
                         Flow::Break => break Flow::Next,
-                        Flow::Return => break Flow::Return,
+                        Flow::Return(value) => break Flow::Return(value),
                         Flow::Next | Flow::Continue => {}
                     }
-                    assert!(matches!(self.block(continuing), Flow::Next));
-                    if break_if.is_some_and(|condition| self.value(condition).bool()) {
+                    assert!(matches!(self.block(frame, continuing), Flow::Next));
+                    if break_if.is_some_and(|condition| self.value(frame, condition).bool()) {
                         break Flow::Next;
                     }
                 },
                 Statement::Break => Flow::Break,
                 Statement::Continue => Flow::Continue,
-                Statement::Return { .. } => Flow::Return,
+                Statement::Return { value } => {
+                    Flow::Return(value.map(|value| self.value(frame, value)))
+                }
                 Statement::Store { pointer, value } => {
-                    let Expression::LocalVariable(local) = self.function.expressions[pointer]
-                    else {
-                        unimplemented!();
-                    };
-                    self.locals[local.index()] = self.value(value);
+                    let pointer = self.value(frame, pointer);
+                    let value = self.value(frame, value);
+                    *self.deref(&pointer) = value;
+                    Flow::Next
+                }
+                Statement::Call {
+                    function,
+                    ref arguments,
+                    result,
+                } => {
+                    let arguments = arguments.iter().map(|&a| self.value(frame, a)).collect();
+                    let value = self.call(&self.module.functions[function], arguments);
+                    if let Some(result) = result {
+                        frame.values.insert(result, value.unwrap());
+                    }
                     Flow::Next
                 }
                 Statement::ControlBarrier(_) => {
@@ -488,21 +607,19 @@ impl Invocation<'_> {
                     vertex_count,
                     primitive_count,
                 } => {
-                    let counts = [vertex_count, primitive_count].map(|c| self.value(c).u32());
+                    let counts =
+                        [vertex_count, primitive_count].map(|c| self.value(frame, c).u32());
                     assert_eq!(self.counts.replace(counts), None);
                     Flow::Next
                 }
                 Statement::SetMeshVertex { index, value } => {
-                    self.write(Output::Vertex, index, value);
-                    Flow::Next
+                    self.write(frame, Output::Vertex, index, value)
                 }
                 Statement::SetMeshPrimitive { index, value } => {
-                    self.write(Output::Primitive, index, value);
-                    Flow::Next
+                    self.write(frame, Output::Primitive, index, value)
                 }
                 Statement::SetMeshPrimitiveIndices { index, value } => {
-                    self.write(Output::Indices, index, value);
-                    Flow::Next
+                    self.write(frame, Output::Indices, index, value)
                 }
                 ref other => unimplemented!("{other:?}"),
             };
@@ -513,7 +630,12 @@ impl Invocation<'_> {
         Flow::Next
     }
 
-    fn switch(&mut self, selector: &Value, cases: &[crate::SwitchCase]) -> Flow {
+    fn switch(
+        &mut self,
+        frame: &mut Frame<'a>,
+        selector: &Value,
+        cases: &'a [crate::SwitchCase],
+    ) -> Flow {
         use crate::SwitchValue;
         let start = cases
             .iter()
@@ -525,7 +647,7 @@ impl Invocation<'_> {
             .or_else(|| cases.iter().position(|c| c.value == SwitchValue::Default))
             .unwrap();
         for case in &cases[start..] {
-            match self.block(&case.body) {
+            match self.block(frame, &case.body) {
                 Flow::Break => return Flow::Next,
                 Flow::Next if case.fall_through => {}
                 flow => return flow,
@@ -535,7 +657,8 @@ impl Invocation<'_> {
     }
 }
 
-/// Run the workgroup of the entry point at `index` of a module from [`prepare`].
+/// Run the workgroup of the entry point at `index` of `module`. Uniform buffers
+/// contain `uniform`, and all other memory starts zeroed.
 fn execute(module: &Module, index: usize, uniform: [u32; 4]) -> Run {
     let ep = &module.entry_points[index];
     let mut counts = None;
@@ -552,41 +675,31 @@ fn execute(module: &Module, index: usize, uniform: [u32; 4]) -> Run {
                     return Value::U32(id);
                 }
                 let mut value = Value::zero(module, argument.ty);
-                if let (
-                    &crate::TypeInner::Struct { ref members, .. },
-                    &mut Value::Composite(ref mut values),
-                ) = (&module.types[argument.ty].inner, &mut value)
+                if let crate::TypeInner::Struct { ref members, .. } =
+                    module.types[argument.ty].inner
                 {
-                    for (member, value) in members.iter().zip(values) {
-                        if is_id(&member.binding) {
-                            *value = Value::U32(id);
-                        }
+                    if let Some(member) = members.iter().position(|m| is_id(&m.binding)) {
+                        *value.member(member) = Value::U32(id);
                     }
                 }
                 value
             });
+            let globals = module.global_variables.iter().map(|(_, global)| {
+                if global.space == crate::AddressSpace::Uniform {
+                    Value::Composite(uniform.map(Value::U32).to_vec())
+                } else {
+                    Value::zero(module, global.ty)
+                }
+            });
             let mut invocation = Invocation {
                 module,
-                function: &ep.function,
-                arguments: arguments.collect(),
-                uniform: Value::Composite(uniform.map(Value::U32).to_vec()),
-                locals: Vec::new(),
-                values: Default::default(),
+                memory: globals.collect(),
                 counts: None,
                 writes: Vec::new(),
                 phase: 0,
                 steps: 0,
             };
-            invocation.locals = ep
-                .function
-                .local_variables
-                .iter()
-                .map(|(_, local)| match local.init {
-                    Some(init) => invocation.value(init),
-                    None => Value::zero(module, local.ty),
-                })
-                .collect();
-            invocation.block(&ep.function.body);
+            assert_eq!(invocation.call(&ep.function, arguments.collect()), None);
             let own_counts = invocation.counts.unwrap();
             assert_eq!(*counts.get_or_insert(own_counts), own_counts);
             invocation.writes
@@ -599,12 +712,12 @@ fn execute(module: &Module, index: usize, uniform: [u32; 4]) -> Run {
 }
 
 /// Run the entry point at `index` of `source` with every combination of options, and compare the
-/// outputs with those of the shader without the pass.
+/// outputs with those of the shader before inlining and the pass.
 fn check_behavior(source: &str, index: usize, uniform: [u32; 4]) {
     let context = format!("entry point {index}, {uniform:?}");
-    let original = execute(&prepare(source, OFF), index, uniform);
+    let original = execute(&parse(source).0, index, uniform);
 
-    for options in [ON, CHECKS, ZERO_INIT] {
+    for options in ALL_OPTIONS {
         let module = prepare(source, options);
         let ep = &module.entry_points[index];
         let info = ep.mesh_info.as_ref().unwrap();
@@ -721,7 +834,8 @@ fn helpers() {
         "{HEADER}
         fn leaf(i: u32) {{
             if i == counts.z {{ return; }}
-            setVertex(i, V());
+            let x = f32(i);
+            setVertex(i, V(vec4(x, 0.5, x * 2.0, 1.0), vec3(x + 0.25), i + 7));
         }}
         fn middle(i: u32) {{
             for (var j = 0u; j < 5; j++) {{
@@ -738,7 +852,7 @@ fn helpers() {
                 case 7: {{ middle(100); }}
                 default: {{}}
             }}
-            setPrimitive(i, P(true));
+            setPrimitive(i, P(i < 5, f32(i) - 0.5));
             return i + 1;
         }}
 
@@ -777,6 +891,54 @@ fn helpers() {
     }
 }
 
+/// The local variables of a helper start with their initial values in each call,
+/// and its pointer parameters refer to the caller's variables.
+#[test]
+fn variables_of_helpers() {
+    let source = format!(
+        "{HEADER}
+        fn count_up(total: ptr<function, u32>, color: ptr<function, vec3<f32>>) -> bool {{
+            var calls: u32;
+            calls += 1;
+            *total += calls;
+            (*color).y += 0.5;
+            return *total > counts.z;
+        }}
+        fn write(i: u32, total: ptr<function, u32>) -> u32 {{
+            var vertex: V;
+            var weight = 1.0;
+            if i % 2 == 0 {{
+                vertex.color.x = f32(i);
+                weight += 1.0;
+            }}
+            if count_up(total, &vertex.color) {{
+                vertex.id += i;
+            }}
+            vertex.position.w += 1.0;
+            setVertex(i, vertex);
+            setPrimitive(i, P(false, weight));
+            return *total;
+        }}
+
+        @mesh(points) @vertices(64, V) @primitives(64, P) @workgroup_size(2)
+        fn main(@builtin(local_invocation_index) id: u32) {{
+            setMeshOutputs(counts.x, counts.y);
+            var total = id;
+            for (var i = 0u; i < 6; i++) {{
+                let sum = write(i, &total);
+                setPrimitiveIndices(sum, write(sum, &total));
+            }}
+            setPrimitiveIndices(0, total);
+        }}
+        "
+    );
+    for [x, y] in COUNTS {
+        for z in [0, 5, 100] {
+            check_behavior(&source, 0, [x, y, z, 0]);
+        }
+    }
+}
+
 /// I05
 #[test]
 fn checks() {
@@ -785,7 +947,9 @@ fn checks() {
         @mesh(triangles) @vertices(256, V) @primitives(100, P) @workgroup_size(64)
         fn main(@builtin(local_invocation_index) id: u32) {{
             setMeshOutputs(counts.x, counts.y);
-            for (var i = id; i < counts.x; i += 64) {{ setVertex(i, V()); }}
+            for (var i = id; i < counts.x; i += 64) {{
+                setVertex(i, V(vec4(1.0), vec3(f32(i)), i));
+            }}
             for (var i = id; i < counts.y; i += 64) {{
                 setPrimitiveIndices(i, vec3(i, i + 1, 999));
                 setPrimitive(i, P());
@@ -977,7 +1141,8 @@ fn unresolved_overrides() {
     }
 }
 
-/// Modules that were validated without `ValidationFlags::BLOCKS` give errors.
+/// Modules that were validated without `ValidationFlags::BLOCKS` give errors, also
+/// if no pass changes them.
 #[test]
 fn unvalidated_modules() {
     let source = |body: &str| {
@@ -994,11 +1159,17 @@ fn unvalidated_modules() {
             .unwrap();
         (module, info)
     };
-    for body in ["", "if true { setMeshOutputs(1, 1); }"] {
-        assert_eq!(
-            mesh_output_error(&source(body), ON),
-            MeshOutputError::MissingSetMeshOutputs("main".into())
-        );
+    for body in [
+        "",
+        "if true { setMeshOutputs(1, 1); }",
+        "setVertex(0, V());",
+    ] {
+        for options in ALL_OPTIONS {
+            assert_eq!(
+                mesh_output_error(&source(body), options),
+                MeshOutputError::MissingSetMeshOutputs("main".into())
+            );
+        }
     }
     for body in [
         "setVertex(0, V()); setMeshOutputs(1, 1);",
@@ -1010,9 +1181,43 @@ fn unvalidated_modules() {
             assert!(matches!(result, Err(PassError::Validation(_))), "{body}");
         }
     }
-    for options in [ON, CHECKS, ZERO_INIT] {
+    for options in ALL_OPTIONS {
         let result = try_prepare(&source("setMeshOutputs(1, 1); helper();"), options);
-        assert!(matches!(result, Err(PassError::SetterOutsideEntryPoint(_))));
+        assert!(
+            matches!(result, Err(PassError::SetterOutsideMeshShader(name)) if name == "helper")
+        );
+    }
+}
+
+/// The same for setters that are only used in compute shaders.
+#[test]
+fn setters_in_other_stages() {
+    for (body, name) in [("helper();", "helper"), ("setVertex(0, V());", "main")] {
+        let source = format!(
+            "{HEADER}
+            fn helper() {{ if counts.x == 1 {{ setVertex(0, V()); }} }}
+            @compute @workgroup_size(1)
+            fn main() {{ {body} }}
+            "
+        );
+        let mut module = crate::front::wgsl::parse_str(&source).unwrap();
+        if name == "main" {
+            module.functions.clear();
+        }
+        let info = Validator::new(!ValidationFlags::BLOCKS, Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        for mesh_output in ALL_OPTIONS.map(Some).into_iter().chain([None]) {
+            let passes = Passes {
+                compact: false,
+                inline: InlineStrategy::Never,
+                mesh_output,
+            };
+            let result = run(Cow::Borrowed(&module), &info, &passes);
+            assert!(
+                matches!(result, Err(PassError::SetterOutsideMeshShader(ref found)) if found == name)
+            );
+        }
     }
 }
 
@@ -1169,6 +1374,15 @@ fn snapshot_behavior() {
     }
     check_behavior(source("mesh-constant-indices"), 0, [0; 4]);
     check_behavior(source("mesh-shader-empty"), 0, [0; 4]);
+    check_behavior(source("mesh-shader"), 1, [0; 4]);
+    check_behavior(source("mesh-shader-locations"), 0, [0; 4]);
+    check_behavior(source("mesh-shader-points"), 0, [0; 4]);
+    for index in 0..3 {
+        check_behavior(source("mesh-shader-builtins"), index, [0; 4]);
+    }
+    for index in 0..2 {
+        check_behavior(source("mesh-shader-clip"), index, [0; 4]);
+    }
     for [x, y] in COUNTS {
         for z in 0..4 {
             // The loops of the shader run up to the counts.

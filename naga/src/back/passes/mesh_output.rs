@@ -72,6 +72,14 @@ pub(super) fn run(
         if info.max_vertices_override.is_some() || info.max_primitives_override.is_some() {
             return Err(MeshOutputError::UnresolvedMaximum(ep.name.clone()));
         }
+        if !ep
+            .function
+            .body
+            .iter()
+            .any(|statement| matches!(*statement, Statement::SetMeshOutputs { .. }))
+        {
+            return Err(MeshOutputError::MissingSetMeshOutputs(ep.name.clone()));
+        }
         if options.checks || options.zero_init {
             let module = module.to_mut();
             prepare(&mut module.entry_points[index], &mut module.types, options)?;
@@ -116,7 +124,7 @@ fn prepare(
                 break (counts, span);
             }
             Some((statement, span)) => body.push(statement, span),
-            None => return Err(MeshOutputError::MissingSetMeshOutputs(ep.name.clone())),
+            None => unreachable!("`run` checks this"),
         }
     };
     let mut after = Block::new();
