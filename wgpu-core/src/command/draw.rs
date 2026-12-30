@@ -1,5 +1,4 @@
-use alloc::boxed::Box;
-use core::num::NonZeroU32;
+use alloc::{boxed::Box, sync::Arc};
 
 use thiserror::Error;
 
@@ -8,12 +7,11 @@ use wgt::error::{ErrorType, WebGpuError};
 use super::bind::BinderError;
 use crate::command::pass;
 use crate::resource::InvalidResourceError;
-use crate::validation::InvalidWorkgroupSizeError;
+use crate::validation::{InvalidWorkgroupSizeError, WorkgroupSizeCheck};
 use crate::{
     binding_model::{BindingError, ImmediateUploadError},
-    device::Device,
     resource::{
-        DestroyedResourceError, MissingBufferUsageError, MissingTextureUsageError,
+        DestroyedResourceError, MissingBufferUsageError, MissingTextureUsageError, QuerySet,
         ResourceErrorIdent,
     },
     track::ResourceUsageCompatibilityError,
@@ -66,12 +64,9 @@ pub enum DrawError {
     #[error(transparent)]
     InvalidGroupSize(#[from] InvalidWorkgroupSizeError),
     #[error(
-        "Mesh shader calls in multiview render passes require enabling the `EXPERIMENTAL_MESH_SHADER_MULTIVIEW` feature, and the highest bit ({highest_view_index}) in the multiview mask must be less than `Limits::max_mesh_multiview_view_count` ({max_multiviews})"
+        "Mesh shader draws are not allowed while a pipeline statistics query with {0:?} is active"
     )]
-    MeshPipelineMultiviewLimitsViolated {
-        highest_view_index: u32,
-        max_multiviews: u32,
-    },
+    MeshDrawDuringPipelineStatisticsQuery(wgt::PipelineStatisticsTypes),
     #[error("Not all immediate data required by the pipeline has been set via set_immediates (missing byte ranges: {missing})")]
     MissingImmediateData {
         missing: naga::valid::ImmediateSlots,
@@ -173,25 +168,72 @@ impl WebGpuError for RenderCommandError {
 
 pub use wgt::Rect;
 
-/// Validates a mesh shader draw against the multiview mask of the render pass or render bundle
-/// it is recorded in.
-pub(crate) fn validate_mesh_draw_multiview(
-    device: &Device,
-    multiview_mask: Option<NonZeroU32>,
-) -> Result<(), DrawError> {
-    if let Some(mv) = multiview_mask {
-        let highest_bit = 31 - mv.leading_zeros();
+/// Validates the grid of a direct mesh shader draw, and returns the total number of workgroups.
+pub(crate) fn validate_mesh_draw_grid(
+    limits: &wgt::Limits,
+    has_task_shader: bool,
+    grid: &[u32; 3],
+) -> Result<u32, DrawError> {
+    let check = if has_task_shader {
+        WorkgroupSizeCheck {
+            dimensions: grid,
+            per_dimension_limits: &[wgt::MAX_TASK_WORKGROUPS_PER_DIMENSION; 3],
+            per_dimension_limits_desc: "MAX_TASK_WORKGROUPS_PER_DIMENSION",
 
-        if !device
-            .features
-            .contains(wgt::Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW)
-            || highest_bit >= device.limits.max_mesh_multiview_view_count
-        {
-            return Err(DrawError::MeshPipelineMultiviewLimitsViolated {
-                highest_view_index: highest_bit,
-                max_multiviews: device.limits.max_mesh_multiview_view_count,
-            });
+            total_limit: wgt::MAX_TASK_WORKGROUP_TOTAL_COUNT,
+            total_limit_desc: "MAX_TASK_WORKGROUP_TOTAL_COUNT",
         }
+    } else {
+        WorkgroupSizeCheck {
+            dimensions: grid,
+            per_dimension_limits: &[wgt::MAX_MESH_WORKGROUPS_PER_DIMENSION; 3],
+            per_dimension_limits_desc: "MAX_MESH_WORKGROUPS_PER_DIMENSION",
+
+            total_limit: limits.max_mesh_workgroup_total_count,
+            total_limit_desc: "Limits::max_mesh_workgroup_total_count",
+        }
+    };
+    Ok(check.check_and_compute_total_invocations()?)
+}
+
+/// The pipeline statistics that must not be counted during a mesh shader draw.
+///
+/// See VUID-vkCmdDrawMeshTasksEXT-pipelineStatistics-07076.
+const STATISTICS_WITHOUT_MESH_DRAWS: wgt::PipelineStatisticsTypes =
+    wgt::PipelineStatisticsTypes::VERTEX_SHADER_INVOCATIONS
+        .union(wgt::PipelineStatisticsTypes::CLIPPER_INVOCATIONS)
+        .union(wgt::PipelineStatisticsTypes::CLIPPER_PRIMITIVES_OUT);
+
+/// Validates a mesh shader draw against the active pipeline statistics query, if there is one.
+pub(crate) fn validate_mesh_draw_query(
+    active_query: Option<&(Arc<QuerySet>, u32)>,
+) -> Result<(), DrawError> {
+    let Some(wgt::QueryType::PipelineStatistics(types)) = active_query.map(|(set, _)| set.desc.ty)
+    else {
+        return Ok(());
+    };
+    let forbidden = types & STATISTICS_WITHOUT_MESH_DRAWS;
+    if forbidden.is_empty() {
+        Ok(())
+    } else {
+        Err(DrawError::MeshDrawDuringPipelineStatisticsQuery(forbidden))
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The total must not stop at the highest value that the limit can have.
+    #[test]
+    fn mesh_draw_grid_with_highest_limit() {
+        let limits = wgt::Limits {
+            max_mesh_workgroup_total_count: u32::MAX,
+            ..Default::default()
+        };
+        let check = |grid| validate_mesh_draw_grid(&limits, false, &grid);
+        assert_eq!(check([65535, 257, 255]).unwrap(), 65535 * 65535);
+        assert!(check([32768, 32768, 4]).is_err());
+        assert!(check([65535; 3]).is_err());
+    }
 }

@@ -115,15 +115,12 @@ use crate::{
     resource_log,
     snatch::SnatchGuard,
     track::RenderBundleScope,
-    validation::{
-        check_color_attachment_count, validate_color_attachment_bytes_per_sample,
-        WorkgroupSizeCheck,
-    },
+    validation::{check_color_attachment_count, validate_color_attachment_bytes_per_sample},
     Label, LabelHelpers,
 };
 
 use super::{
-    draw::validate_mesh_draw_multiview, pass, render_command::ArcRenderCommand, DrawCommandFamily,
+    draw::validate_mesh_draw_grid, pass, render_command::ArcRenderCommand, DrawCommandFamily,
     DrawKind,
 };
 
@@ -385,7 +382,7 @@ impl RenderBundleEncoder {
             next_dynamic_offset: 0,
             binder: Binder::new(),
             immediate_state: ImmediateState::default(),
-            multiview_mask: self.context.multiview_mask,
+            has_mesh_draws: false,
         };
 
         let indices = &state.device.tracker_indices;
@@ -572,6 +569,7 @@ impl RenderBundleEncoder {
             commands,
             buffer_memory_init_actions,
             texture_memory_init_actions,
+            has_mesh_draws,
             ..
         } = state;
 
@@ -596,6 +594,7 @@ impl RenderBundleEncoder {
             },
             is_depth_read_only: self.is_depth_read_only,
             is_stencil_read_only: self.is_stencil_read_only,
+            has_mesh_draws,
             device: device.clone(),
             buffer_memory_init_actions,
             texture_memory_init_actions,
@@ -1245,36 +1244,14 @@ fn draw_mesh_tasks(
     group_count_z: u32,
 ) -> Result<(), RenderBundleErrorInner> {
     state.is_ready(DrawCommandFamily::DrawMeshTasks)?;
-    validate_mesh_draw_multiview(&state.device, state.multiview_mask)?;
+    state.has_mesh_draws = true;
 
-    let limits = &state.device.limits;
-    let (groups_size_limit, groups_size_desc, max_groups, max_groups_desc) =
-        if state.pipeline.as_ref().unwrap().has_task_shader {
-            (
-                wgt::MAX_TASK_WORKGROUPS_PER_DIMENSION,
-                "MAX_TASK_WORKGROUPS_PER_DIMENSION",
-                wgt::MAX_TASK_WORKGROUP_TOTAL_COUNT,
-                "MAX_TASK_WORKGROUP_TOTAL_COUNT",
-            )
-        } else {
-            (
-                wgt::MAX_MESH_WORKGROUPS_PER_DIMENSION,
-                "MAX_MESH_WORKGROUPS_PER_DIMENSION",
-                limits.max_mesh_workgroup_total_count,
-                "Limits::max_mesh_workgroup_total_count",
-            )
-        };
-
-    let total_count = WorkgroupSizeCheck {
-        dimensions: &[group_count_x, group_count_y, group_count_z],
-        per_dimension_limits: &[groups_size_limit, groups_size_limit, groups_size_limit],
-        per_dimension_limits_desc: groups_size_desc,
-
-        total_limit: max_groups,
-        total_limit_desc: max_groups_desc,
-    }
-    .check_and_compute_total_invocations()
-    .map_err(|err| RenderBundleErrorInner::Draw(err.into()))?;
+    let total_count = validate_mesh_draw_grid(
+        &state.device.limits,
+        state.pipeline.as_ref().unwrap().has_task_shader,
+        &[group_count_x, group_count_y, group_count_z],
+    )
+    .map_err(RenderBundleErrorInner::Draw)?;
 
     if total_count > 0 {
         state.flush_bindings();
@@ -1295,13 +1272,10 @@ fn multi_draw_indirect(
     family: DrawCommandFamily,
 ) -> Result<(), RenderBundleErrorInner> {
     state.is_ready(family)?;
+    state.has_mesh_draws |= family == DrawCommandFamily::DrawMeshTasks;
     state
         .device
         .require_downlevel_flags(wgt::DownlevelFlags::INDIRECT_EXECUTION)?;
-
-    if family == DrawCommandFamily::DrawMeshTasks {
-        validate_mesh_draw_multiview(&state.device, state.multiview_mask)?;
-    }
 
     buffer.check_is_valid()?;
     buffer.same_device(&state.device)?;
@@ -1444,6 +1418,8 @@ pub struct RenderBundle {
     base: BasePass<ArcRenderCommand, Infallible>,
     pub(super) is_depth_read_only: bool,
     pub(super) is_stencil_read_only: bool,
+    /// Whether the bundle has a mesh shader draw, also if its grid is empty.
+    pub(super) has_mesh_draws: bool,
     pub(crate) device: Arc<Device>,
     pub(super) buffer_memory_init_actions: Vec<BufferInitTrackerAction>,
     pub(super) texture_memory_init_actions: Vec<TextureInitTrackerAction>,
@@ -1497,6 +1473,7 @@ impl RenderBundle {
             },
             is_depth_read_only: false,
             is_stencil_read_only: false,
+            has_mesh_draws: false,
             buffer_memory_init_actions: Vec::new(),
             texture_memory_init_actions: Vec::new(),
             label: desc.label.to_string(),
@@ -1840,7 +1817,7 @@ struct State {
 
     device: Arc<Device>,
     commands: Vec<ArcRenderCommand>,
-    multiview_mask: Option<NonZeroU32>,
+    has_mesh_draws: bool,
     buffer_memory_init_actions: Vec<BufferInitTrackerAction>,
     texture_memory_init_actions: Vec<TextureInitTrackerAction>,
     next_dynamic_offset: usize,
@@ -1929,6 +1906,12 @@ impl State {
                         buffer_format: index_format,
                     });
                 }
+            }
+
+            if (family == DrawCommandFamily::DrawMeshTasks) != pipeline.is_mesh {
+                return Err(DrawError::WrongPipelineType {
+                    wanted_mesh_pipeline: !pipeline.is_mesh,
+                });
             }
 
             if !self
@@ -2045,6 +2028,311 @@ where
         RenderBundleError {
             scope,
             inner: Box::new(self.into()),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "noop", feature = "wgsl"))]
+mod tests {
+    use alloc::{string::ToString, vec};
+
+    use super::*;
+    use crate::{
+        command::{PassChannel, RenderPassDepthStencilAttachment, ResolvedRenderPassDescriptor},
+        device::{queue::Queue, DeviceDescriptor},
+        instance::Instance,
+        pipeline::{
+            MeshState, ProgrammableStageDescriptor, RenderPipelineVertexProcessor,
+            ResolvedGeneralRenderPipelineDescriptor, ShaderModuleDescriptor, ShaderModuleSource,
+            TaskState, VertexState,
+        },
+        resource::{
+            BufferDescriptor, QuerySetDescriptor, TextureDescriptor, TextureViewDescriptor,
+        },
+    };
+    use wgt::PipelineStatisticsTypes as Statistics;
+
+    const FORMAT: wgt::TextureFormat = wgt::TextureFormat::Depth32Float;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stages {
+        Vertex,
+        Mesh,
+        TaskAndMesh,
+    }
+
+    fn device() -> (Arc<Device>, Arc<Queue>) {
+        let instance = Instance::new(
+            "test",
+            wgt::InstanceDescriptor::new_without_display_handle(),
+            None,
+        );
+        // SAFETY: the adapter comes from the noop backend.
+        let adapter =
+            unsafe { instance.create_adapter_from_hal(crate::limits::tests::noop_adapter()) };
+        adapter
+            .request_device(&DeviceDescriptor {
+                required_features: wgt::Features::EXPERIMENTAL_MESH_SHADER
+                    | wgt::Features::PIPELINE_STATISTICS_QUERY,
+                required_limits: wgt::Limits::defaults()
+                    .using_recommended_minimum_mesh_shader_values(),
+                // SAFETY: the noop backend does not execute anything.
+                experimental_features: unsafe { wgt::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    fn pipeline(device: &Arc<Device>, stages: Stages) -> Arc<RenderPipeline> {
+        let payload = if stages == Stages::TaskAndMesh {
+            "@payload(payload)"
+        } else {
+            ""
+        };
+        let source = alloc::format!(
+            "enable wgpu_mesh_shader;
+            struct V {{ @builtin(position) position: vec4f }}
+            var<task_payload> payload: u32;
+            @vertex fn vs() -> V {{ return V(); }}
+            @task @payload(payload) @workgroup_size(1)
+            fn ts() {{ emitMeshTasks(1, 1, 1); }}
+            @mesh(triangles) @vertices(3, V) @primitives(1) {payload} @workgroup_size(1)
+            fn ms() {{ setMeshOutputs(0, 0); }}"
+        );
+        let module = device.create_shader_module(
+            &ShaderModuleDescriptor {
+                label: None,
+                runtime_checks: wgt::ShaderRuntimeChecks::checked(),
+            },
+            ShaderModuleSource::Wgsl(source.into()),
+        );
+        let stage = || ProgrammableStageDescriptor {
+            module: module.clone(),
+            entry_point: None,
+            constants: Default::default(),
+            zero_initialize_workgroup_memory: true,
+        };
+        let vertex = if stages == Stages::Vertex {
+            RenderPipelineVertexProcessor::Vertex(VertexState {
+                stage: stage(),
+                buffers: Cow::Borrowed(&[]),
+            })
+        } else {
+            let task = (stages == Stages::TaskAndMesh).then(|| TaskState { stage: stage() });
+            RenderPipelineVertexProcessor::Mesh(task, MeshState { stage: stage() })
+        };
+        device
+            .create_render_pipeline_or_error(ResolvedGeneralRenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex,
+                primitive: wgt::PrimitiveState::default(),
+                depth_stencil: Some(wgt::DepthStencilState {
+                    format: FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgt::CompareFunction::Always),
+                    stencil: wgt::StencilState::default(),
+                    bias: wgt::DepthBiasState::default(),
+                }),
+                multisample: wgt::MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+            .unwrap()
+    }
+
+    /// `wgpu` has no mesh shader draws in render bundles, so this adds the commands itself.
+    fn bundle(
+        device: &Arc<Device>,
+        pipeline: &Arc<RenderPipeline>,
+        draw: RenderCommand<ArcReferences>,
+    ) -> Result<Arc<RenderBundle>, RenderBundleError> {
+        let mut encoder = device.create_render_bundle_encoder(&RenderBundleEncoderDescriptor {
+            label: None,
+            color_formats: Cow::Borrowed(&[]),
+            depth_stencil: Some(wgt::RenderBundleDepthStencil {
+                format: FORMAT,
+                depth_read_only: false,
+                stencil_read_only: true,
+            }),
+            sample_count: 1,
+            multiview_mask: None,
+        });
+        encoder
+            .base
+            .commands
+            .push(RenderCommand::SetPipeline(pipeline.clone()));
+        encoder.base.commands.push(draw);
+        encoder.finish_inner(&RenderBundleDescriptor { label: None })
+    }
+
+    fn draw_mesh_tasks([x, y, z]: [u32; 3]) -> RenderCommand<ArcReferences> {
+        RenderCommand::DrawMeshTasks {
+            group_count_x: x,
+            group_count_y: y,
+            group_count_z: z,
+        }
+    }
+
+    /// Executes the bundle during a query or after it, and returns the error.
+    fn execute(
+        device: &Arc<Device>,
+        bundle: &Arc<RenderBundle>,
+        types: Statistics,
+        after_query: bool,
+    ) -> Option<String> {
+        let query_set = device.create_query_set(&QuerySetDescriptor {
+            label: None,
+            ty: wgt::QueryType::PipelineStatistics(types),
+            count: 1,
+        });
+        let texture = device.create_texture(&TextureDescriptor {
+            label: None,
+            size: wgt::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgt::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgt::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: vec![],
+            texture_binding_view_dimension: None,
+        });
+        let encoder = device.create_command_encoder(&wgt::CommandEncoderDescriptor::default());
+        let mut pass = encoder.begin_render_pass(ResolvedRenderPassDescriptor {
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: texture.create_view(&TextureViewDescriptor::default()),
+                depth: PassChannel {
+                    load_op: Some(wgt::LoadOp::Clear(Some(1.0))),
+                    store_op: Some(wgt::StoreOp::Store),
+                    read_only: false,
+                },
+                stencil: PassChannel {
+                    load_op: None,
+                    store_op: None,
+                    read_only: true,
+                },
+            }),
+            ..Default::default()
+        });
+        pass.begin_pipeline_statistics_query(query_set, 0);
+        if after_query {
+            pass.end_pipeline_statistics_query();
+        }
+        pass.execute_bundles(core::slice::from_ref(bundle));
+        if !after_query {
+            pass.end_pipeline_statistics_query();
+        }
+        pass.end();
+        let (_, error) = encoder.finish_inner(&wgt::CommandBufferDescriptor::default());
+        error.map(|error| alloc::format!("{error:?}"))
+    }
+
+    /// O31 of `docs/mesh-shader-rework-tests.md`, for render bundles.
+    #[test]
+    fn mesh_draws_during_pipeline_statistics_queries() {
+        let (device, _queue) = device();
+        let forbidden = Statistics::VERTEX_SHADER_INVOCATIONS
+            | Statistics::CLIPPER_INVOCATIONS
+            | Statistics::CLIPPER_PRIMITIVES_OUT;
+        let indirect = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgt::BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
+        let draw_indirect = |family| RenderCommand::DrawIndirect {
+            buffer: indirect.clone(),
+            offset: 0,
+            count: 1,
+            family,
+            vertex_or_index_limit: None,
+            instance_limit: None,
+        };
+        let mesh = pipeline(&device, Stages::Mesh);
+        for draw in [
+            draw_mesh_tasks([1, 1, 1]),
+            draw_mesh_tasks([0, 1, 1]),
+            draw_indirect(DrawCommandFamily::DrawMeshTasks),
+        ] {
+            let bundle = bundle(&device, &mesh, draw).unwrap();
+            for types in Statistics::all().iter() {
+                let error = execute(&device, &bundle, types, false);
+                if forbidden.contains(types) {
+                    let error = error.unwrap();
+                    assert!(
+                        error.contains("MeshDrawDuringPipelineStatisticsQuery"),
+                        "{error}"
+                    );
+                } else {
+                    assert_eq!(error, None);
+                }
+                assert_eq!(execute(&device, &bundle, types, true), None);
+            }
+        }
+
+        let vertex = pipeline(&device, Stages::Vertex);
+        for draw in [
+            RenderCommand::Draw {
+                vertex_count: 3,
+                instance_count: 1,
+                first_vertex: 0,
+                first_instance: 0,
+            },
+            draw_indirect(DrawCommandFamily::Draw),
+        ] {
+            let bundle = bundle(&device, &vertex, draw).unwrap();
+            assert_eq!(execute(&device, &bundle, Statistics::all(), false), None);
+        }
+    }
+
+    /// C30 and C31 of `docs/mesh-shader-rework-tests.md`, for render bundles.
+    #[test]
+    fn mesh_draw_grids() {
+        let (device, _queue) = device();
+        let mesh = pipeline(&device, Stages::Mesh);
+        let task = pipeline(&device, Stages::TaskAndMesh);
+        for (grid, mesh_is_valid, task_is_valid) in [
+            ([0, 0, 0], true, true),
+            ([65535, 1, 1], true, true),
+            ([1, 65536, 1], false, false),
+            ([1025, 1023, 1], true, true),
+            ([1024, 1024, 1], false, true),
+            ([2048, 2048, 1], false, true),
+            ([65535, 65, 1], false, false),
+            ([65535; 3], false, false),
+        ] {
+            for (pipeline, is_valid) in [(&mesh, mesh_is_valid), (&task, task_is_valid)] {
+                match bundle(&device, pipeline, draw_mesh_tasks(grid)) {
+                    Ok(_) => assert!(is_valid, "{grid:?}"),
+                    Err(error) => {
+                        assert!(!is_valid, "{grid:?}");
+                        assert!(matches!(
+                            *error.inner,
+                            RenderBundleErrorInner::Draw(DrawError::InvalidGroupSize(_))
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pipeline_kinds() {
+        let (device, _queue) = device();
+        let draw = RenderCommand::Draw {
+            vertex_count: 3,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        };
+        for (stages, draw) in [
+            (Stages::Vertex, draw_mesh_tasks([1, 1, 1])),
+            (Stages::Mesh, draw.clone()),
+            (Stages::TaskAndMesh, draw),
+        ] {
+            let error = bundle(&device, &pipeline(&device, stages), draw).unwrap_err();
+            assert!(error.inner.to_string().contains("Wrong pipeline type"));
         }
     }
 }

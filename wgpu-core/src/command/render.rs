@@ -15,7 +15,7 @@ use crate::{
     binding_model::{BindError, BindGroup, ImmediateUploadError},
     command::{
         bind::Binder,
-        draw::validate_mesh_draw_multiview,
+        draw::{validate_mesh_draw_grid, validate_mesh_draw_query},
         memory_init::{fixup_discarded_surfaces, SurfacesInDiscardState, TextureSurfaceDiscard},
         pass::{self, flush_bindings_helper, ImmediateState},
         pass_base, pass_try,
@@ -46,8 +46,7 @@ use crate::{
     },
     snatch::SnatchGuard,
     track::{ResourceUsageCompatibilityError, Tracker, UsageScope},
-    validation::{self, WorkgroupSizeCheck},
-    Label,
+    validation, Label,
 };
 
 #[cfg(feature = "serde")]
@@ -702,6 +701,9 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
                 return Err(DrawError::WrongPipelineType {
                     wanted_mesh_pipeline: !pipeline.is_mesh,
                 });
+            }
+            if family == DrawCommandFamily::DrawMeshTasks {
+                validate_mesh_draw_query(self.active_pipeline_statistics_query.as_ref())?;
             }
             if !self
                 .pass
@@ -3251,36 +3253,13 @@ fn draw_mesh_tasks(
 
     state.flush_bindings()?;
     state.flush_immediates();
-    validate_mesh_draw_multiview(state.pass.base.device, state.info.multiview_mask)?;
 
-    let limits = &state.pass.base.device.limits;
-    let (groups_size_limit, groups_size_desc, max_groups, max_groups_desc) =
-        if state.pipeline.as_ref().unwrap().has_task_shader {
-            (
-                wgt::MAX_TASK_WORKGROUPS_PER_DIMENSION,
-                "MAX_TASK_WORKGROUPS_PER_DIMENSION",
-                wgt::MAX_TASK_WORKGROUP_TOTAL_COUNT,
-                "MAX_TASK_WORKGROUP_TOTAL_COUNT",
-            )
-        } else {
-            (
-                wgt::MAX_MESH_WORKGROUPS_PER_DIMENSION,
-                "MAX_MESH_WORKGROUPS_PER_DIMENSION",
-                limits.max_mesh_workgroup_total_count,
-                "Limits::max_mesh_workgroup_total_count",
-            )
-        };
-
-    let total_count = WorkgroupSizeCheck {
-        dimensions: &[group_count_x, group_count_y, group_count_z],
-        per_dimension_limits: &[groups_size_limit, groups_size_limit, groups_size_limit],
-        per_dimension_limits_desc: groups_size_desc,
-
-        total_limit: max_groups,
-        total_limit_desc: max_groups_desc,
-    }
-    .check_and_compute_total_invocations()
-    .map_err(|err| RenderPassErrorInner::Draw(err.into()))?;
+    let total_count = validate_mesh_draw_grid(
+        &state.pass.base.device.limits,
+        state.pipeline.as_ref().unwrap().has_task_shader,
+        &[group_count_x, group_count_y, group_count_z],
+    )
+    .map_err(RenderPassErrorInner::Draw)?;
 
     unsafe {
         if total_count > 0 {
@@ -3312,10 +3291,6 @@ fn multi_draw_indirect(
     state.flush_vertex_buffers()?;
     state.flush_bindings()?;
     state.flush_immediates();
-
-    if family == DrawCommandFamily::DrawMeshTasks {
-        validate_mesh_draw_multiview(state.pass.base.device, state.info.multiview_mask)?;
-    }
 
     state
         .pass
@@ -3518,10 +3493,6 @@ fn multi_draw_indirect_count(
     state.flush_vertex_buffers()?;
     state.flush_bindings()?;
     state.flush_immediates();
-
-    if family == DrawCommandFamily::DrawMeshTasks {
-        validate_mesh_draw_multiview(state.pass.base.device, state.info.multiview_mask)?;
-    }
 
     let stride = get_src_stride_of_indirect_args(family);
 
@@ -3747,6 +3718,11 @@ fn execute_bundle(
                 bundle_stencil: bundle.is_stencil_read_only,
             },
         );
+    }
+
+    if bundle.has_mesh_draws {
+        validate_mesh_draw_query(state.active_pipeline_statistics_query.as_ref())
+            .map_err(RenderPassErrorInner::Draw)?;
     }
 
     state.pass.base.buffer_memory_init_actions.extend(

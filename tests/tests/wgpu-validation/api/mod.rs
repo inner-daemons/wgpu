@@ -14,6 +14,7 @@ mod immediates;
 mod inlined_size;
 mod instance;
 mod late_binding_size;
+mod mesh_draw;
 mod mesh_pipeline;
 mod mesh_shader;
 mod multiview;
