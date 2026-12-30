@@ -51,11 +51,9 @@ pub fn mesh_params() -> TestParameters {
         .features(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
         .downlevel_flags(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
         .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values())
-        // naga can't write mesh shaders in HLSL and MSL yet. Steps 7 and 8 of
-        // `docs/mesh-shader-rework-plan.md` remove these.
-        .skip(FailureCase::backend(
-            wgpu::Backends::DX12 | wgpu::Backends::METAL,
-        ))
+        // naga can't write mesh shaders in MSL yet. Step 8 of
+        // `docs/mesh-shader-rework-plan.md` removes this.
+        .skip(FailureCase::backend(wgpu::Backends::METAL))
         // Not tried yet. Step 8 of the plan does that, together with Metal.
         .skip(FailureCase::kosmic_krisp())
 }

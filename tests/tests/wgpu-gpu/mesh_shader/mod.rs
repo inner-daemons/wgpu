@@ -1,5 +1,6 @@
 mod basic;
 mod harness;
+mod payloads;
 mod regressions;
 mod safety;
 
@@ -28,6 +29,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     ]);
     basic::all_tests(tests);
     safety::all_tests(tests);
+    payloads::all_tests(tests);
     regressions::all_tests(tests);
 }
 
