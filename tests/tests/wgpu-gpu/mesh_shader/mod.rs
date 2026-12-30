@@ -1,3 +1,8 @@
+mod basic;
+mod harness;
+mod regressions;
+mod safety;
+
 use wgpu::util::DeviceExt;
 use wgpu_test::{
     apply, gpu_test, image::ReadbackBuffers, GpuTestConfiguration, GpuTestInitializer,
@@ -19,9 +24,11 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_MULTI_DRAW_INDIRECT_COUNT,
         MESH_PIPELINE_BASIC_MESH_NO_DRAW,
         MESH_PIPELINE_BASIC_TASK_MESH_FRAG_NO_DRAW,
-        MESH_INDEX_BEFORE_BARRIER,
         MESH_TASK_PAYLOAD_POINTER_PARAMETERS,
     ]);
+    basic::all_tests(tests);
+    safety::all_tests(tests);
+    regressions::all_tests(tests);
 }
 
 fn create_depth(
@@ -348,74 +355,6 @@ async fn mesh_multi_draw_indirect_color_readback(ctx: TestingContext) {
     );
 }
 
-async fn mesh_index_before_barrier(ctx: TestingContext) {
-    let device = &ctx.device;
-    let shader = device.create_shader_module(wgpu::include_wgsl!("index_before_barrier.wgsl"));
-    let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-        label: None,
-        layout: None,
-        task: None,
-        mesh: wgpu::MeshState {
-            module: &shader,
-            entry_point: Some("ms_main"),
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
-            compilation_options: Default::default(),
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: 64,
-            height: 64,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    let texture_view = texture.create_view(&Default::default());
-    let readback = ReadbackBuffers::new(device, &texture);
-
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &texture_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&pipeline);
-        pass.draw_mesh_tasks(1, 1, 1);
-    }
-    readback.copy_from(device, &mut encoder, &texture);
-    ctx.queue.submit([encoder.finish()]);
-
-    readback
-        .assert_buffer_contents(&ctx, &[0, 255, 0, 255].repeat(64 * 64))
-        .await;
-}
-
 fn default_gpu_test_config(draw_type: DrawType) -> GpuTestConfiguration {
     let params = TestParameters::default();
     // Metal's shader validation layer (MTL_SHADER_VALIDATION=1, which the
@@ -619,11 +558,6 @@ pub static MESH_MULTI_DRAW_INDIRECT_COUNT: GpuTestConfiguration =
             },
         );
     });
-
-// Mesa 25.2's lavapipe drew nothing for such a shader.
-#[apply(gpu_test!)]
-pub static MESH_INDEX_BEFORE_BARRIER: GpuTestConfiguration =
-    default_gpu_test_config(DrawType::Standard).run_async(mesh_index_before_barrier);
 
 /// Write and read the task payload through pointer parameters. The primitive is
 /// culled unless the mesh shader reads back what the task shader wrote.
