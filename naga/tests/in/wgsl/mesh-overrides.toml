@@ -1,8 +1,11 @@
 capabilities = "MESH_SHADER"
-targets = "IR | SPIRV | WGSL"
+targets = "IR | SPIRV | HLSL | WGSL"
 
 [pipeline_constants]
 max_triangles = 100
 
 [spv]
 version = [1, 4]
+
+[hlsl]
+shader_model = "V6_5"

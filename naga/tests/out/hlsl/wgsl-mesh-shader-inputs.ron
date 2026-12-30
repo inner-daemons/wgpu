@@ -1,0 +1,36 @@
+(
+    vertex:[
+    ],
+    fragment:[
+    ],
+    compute:[
+    ],
+    task:[
+        (
+            entry_point:"ts_parameters",
+            target_profile:"as_6_5",
+        ),
+        (
+            entry_point:"ts_structure",
+            target_profile:"as_6_5",
+        ),
+        (
+            entry_point:"ts_draw_index",
+            target_profile:"as_6_5",
+        ),
+    ],
+    mesh:[
+        (
+            entry_point:"ms_parameters",
+            target_profile:"ms_6_5",
+        ),
+        (
+            entry_point:"ms_structure",
+            target_profile:"ms_6_5",
+        ),
+        (
+            entry_point:"ms_two_structures",
+            target_profile:"ms_6_5",
+        ),
+    ],
+)

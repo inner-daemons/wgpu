@@ -1,0 +1,16 @@
+(
+    vertex:[
+    ],
+    fragment:[
+    ],
+    compute:[
+    ],
+    task:[
+    ],
+    mesh:[
+        (
+            entry_point:"ms_main",
+            target_profile:"ms_6_5",
+        ),
+    ],
+)

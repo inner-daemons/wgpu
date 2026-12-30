@@ -1,0 +1,24 @@
+(
+    vertex:[
+    ],
+    fragment:[
+        (
+            entry_point:"fs_structure",
+            target_profile:"ps_6_5",
+        ),
+        (
+            entry_point:"fs_parameters",
+            target_profile:"ps_6_5",
+        ),
+    ],
+    compute:[
+    ],
+    task:[
+    ],
+    mesh:[
+        (
+            entry_point:"ms_main",
+            target_profile:"ms_6_5",
+        ),
+    ],
+)

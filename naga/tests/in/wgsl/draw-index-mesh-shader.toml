@@ -1,2 +1,6 @@
 capabilities = "MESH_SHADER | DRAW_INDEX"
-targets = "WGSL"
+targets = "HLSL | WGSL"
+
+[hlsl]
+shader_model = "V6_5"
+special_constants_binding = { register = 0, space = 1 }

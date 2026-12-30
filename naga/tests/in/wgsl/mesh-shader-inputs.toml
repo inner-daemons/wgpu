@@ -1,5 +1,9 @@
 capabilities = "MESH_SHADER | DRAW_INDEX | MULTIVIEW | SUBGROUP"
-targets = "IR | SPIRV | WGSL"
+targets = "IR | SPIRV | HLSL | WGSL"
 
 [spv]
 version = [1, 4]
+
+[hlsl]
+shader_model = "V6_5"
+special_constants_binding = { register = 0, space = 1 }

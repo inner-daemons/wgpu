@@ -1,5 +1,8 @@
 capabilities = "MESH_SHADER | PRIMITIVE_INDEX | MULTIVIEW"
-targets = "IR | SPIRV | WGSL"
+targets = "IR | SPIRV | HLSL | WGSL"
 
 [spv]
 version = [1, 4]
+
+[hlsl]
+shader_model = "V6_5"

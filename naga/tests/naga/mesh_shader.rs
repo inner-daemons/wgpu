@@ -829,16 +829,20 @@ fn write_with_info(module: &Module, info: &ModuleInfo, stage: ShaderStage) -> Ba
 
 #[test]
 fn backends_reject_task_and_mesh_shaders() {
-    for (stage, instruction) in [
-        (ShaderStage::Task, "OpEmitMeshTasksEXT"),
-        (ShaderStage::Mesh, "OpSetMeshOutputsEXT"),
+    for (stage, spirv, hlsl) in [
+        (ShaderStage::Task, "OpEmitMeshTasksEXT", "DispatchMesh("),
+        (
+            ShaderStage::Mesh,
+            "OpSetMeshOutputsEXT",
+            "SetMeshOutputCounts(",
+        ),
     ] {
         for (backend, result) in write(&module(stage), stage) {
-            // TODO: HLSL and MSL
-            if backend == "spv" {
-                assert!(result.unwrap().contains(instruction));
-            } else {
-                assert!(result.is_err(), "{backend}: {result:?}");
+            // TODO: MSL
+            match backend {
+                "spv" => assert!(result.unwrap().contains(spirv)),
+                "hlsl" => assert!(result.unwrap().contains(hlsl)),
+                _ => assert!(result.is_err(), "{backend}: {result:?}"),
             }
         }
     }

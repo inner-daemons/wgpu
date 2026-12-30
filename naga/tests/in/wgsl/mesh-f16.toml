@@ -1,6 +1,9 @@
 capabilities = "MESH_SHADER | SHADER_FLOAT16"
-targets = "IR | SPIRV | WGSL"
+targets = "IR | SPIRV | HLSL | WGSL"
 
 [spv]
 version = [1, 4]
 use_storage_input_output_16 = false
+
+[hlsl]
+shader_model = "V6_5"

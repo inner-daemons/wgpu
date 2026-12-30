@@ -12,6 +12,7 @@ use super::{
         WrappedArrayLength, WrappedConstructor, WrappedImageQuery, WrappedStructMatrixAccess,
         WrappedZeroValue,
     },
+    mesh_shader::{self, MeshOutputs},
     storage::StoreValue,
     BackendResult, Error, FragmentEntryPoint, Options, PipelineOptions, ShaderModel,
 };
@@ -51,7 +52,7 @@ pub(crate) const RAY_QUERY_TRACKER_VARIABLE_PREFIX: &str = "naga_query_init_trac
 /// Prefix for variables in a naga statement
 pub(crate) const INTERNAL_PREFIX: &str = "naga_";
 
-enum Index {
+pub(super) enum Index {
     Expression(Handle<crate::Expression>),
     Static(u32),
 }
@@ -90,6 +91,8 @@ pub(super) struct EntryPointInterface {
     /// The `EntryPointBinding::members` array is sorted by binding,
     /// So that we can walk it in `Statement::Return` handler.
     pub(crate) output: Option<EntryPointBinding>,
+    /// `Some` for mesh shaders.
+    pub(super) mesh: Option<MeshOutputs>,
 }
 
 #[derive(Clone, Eq, PartialEq, PartialOrd, Ord)]
@@ -117,18 +120,25 @@ pub(super) enum Io {
 
 /// Whether the binding is a built-in that has no HLSL semantic, and whose value
 /// the entry point computes instead.
-const fn is_emulated_builtin_binding(binding: &Option<crate::Binding>) -> bool {
+const fn is_emulated_builtin_binding(
+    binding: &Option<crate::Binding>,
+    stage: Option<ShaderStage>,
+) -> bool {
     let &Some(crate::Binding::BuiltIn(builtin)) = binding else {
         return false;
     };
-    matches!(
-        builtin,
+    match builtin {
         crate::BuiltIn::SubgroupSize
-            | crate::BuiltIn::SubgroupInvocationId
-            | crate::BuiltIn::NumSubgroups
-            | crate::BuiltIn::SubgroupId
-            | crate::BuiltIn::DrawIndex
-    )
+        | crate::BuiltIn::SubgroupInvocationId
+        | crate::BuiltIn::NumSubgroups
+        | crate::BuiltIn::SubgroupId
+        | crate::BuiltIn::DrawIndex => true,
+        // Compute shaders replace it at each use, in `write_expr`.
+        crate::BuiltIn::NumWorkGroups => {
+            matches!(stage, Some(ShaderStage::Task | ShaderStage::Mesh))
+        }
+        _ => false,
+    }
 }
 
 /// The invocations that share the zero initialization of workgroup variables.
@@ -169,6 +179,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             temp_access_chain: Vec::new(),
             need_bake_expressions: Default::default(),
             immediate_raw_names: crate::FastHashMap::default(),
+            payloads: crate::FastHashMap::default(),
+            payload_parameter: None,
+            local_invocation_index: String::new(),
         }
     }
 
@@ -191,6 +204,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         self.continue_ctx.clear();
         self.need_bake_expressions.clear();
         self.immediate_raw_names.clear();
+        self.payloads.clear();
+        self.payload_parameter = None;
+        self.local_invocation_index.clear();
     }
 
     /// Generates statements to be inserted immediately before and at the very
@@ -230,9 +246,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         &mut self,
         module: &Module,
         func: &crate::Function,
-        info: &valid::FunctionInfo,
+        func_ctx: &back::FunctionCtx<'_>,
     ) {
         use crate::Expression;
+        let info = func_ctx.info;
         self.need_bake_expressions.clear();
         for (exp_handle, expr) in func.expressions.iter() {
             let expr_info = &info[exp_handle];
@@ -246,6 +263,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     .inner_with(&module.types)
                     .is_atomic_pointer(&module.types)
                 {
+                    self.need_bake_expressions.insert(exp_handle);
+                }
+                // Writing it takes several statements.
+                if mesh_shader::payload_composite(module, pointer, func_ctx).is_some() {
                     self.need_bake_expressions.insert(exp_handle);
                 }
             }
@@ -574,6 +595,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     "[numthreads({}, {}, {})]",
                     num_threads[0], num_threads[1], num_threads[2]
                 )?;
+                self.write_output_topology(ep)?;
             }
             if ep.stage == ShaderStage::Fragment
                 && ep.early_depth_test == Some(crate::EarlyDepthTest::Force)
@@ -673,7 +695,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         stage: Option<(ShaderStage, Io)>,
     ) -> BackendResult {
         match *binding {
-            Some(crate::Binding::BuiltIn(builtin)) if !is_emulated_builtin_binding(binding) => {
+            Some(crate::Binding::BuiltIn(builtin))
+                if !is_emulated_builtin_binding(binding, stage.map(|(stage, _)| stage)) =>
+            {
                 if builtin == crate::BuiltIn::ViewIndex
                     && self.options.shader_model < ShaderModel::V6_1
                 {
@@ -727,7 +751,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
         let is_empty = shader_stage.1 == Io::Input
             && members.iter().all(|m| {
-                is_emulated_builtin_binding(&m.binding)
+                is_emulated_builtin_binding(&m.binding, Some(shader_stage.0))
                     && m.binding != Some(crate::Binding::BuiltIn(crate::BuiltIn::SubgroupId))
             });
         if !is_empty {
@@ -751,7 +775,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 _ => (),
             }
 
-            if is_emulated_builtin_binding(&m.binding) {
+            if is_emulated_builtin_binding(&m.binding, Some(shader_stage.0)) {
                 continue;
             }
             write!(self.out, "{}", back::INDENT)?;
@@ -760,6 +784,12 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             }
             self.write_type(module, m.ty)?;
             write!(self.out, " {}", m.name)?;
+            // The array of a `PerVertex` input isn't part of its type in HLSL.
+            if let (&TypeInner::Array { base, size, .. }, Some(&crate::Binding::BuiltIn(_))) =
+                (&module.types[m.ty].inner, m.binding.as_ref())
+            {
+                self.write_array_size(module, base, size)?;
+            }
             self.write_semantic(&m.binding, Some(shader_stage))?;
             writeln!(self.out, ";")?;
         }
@@ -934,21 +964,13 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
     ) -> bool {
         let offsets =
             self.options.special_constants_binding.is_some() && stage == ShaderStage::Vertex;
-        let is_special = |binding: &Option<crate::Binding>| match *binding {
+        mesh_shader::any_input(module, func, |binding| match *binding {
             Some(crate::Binding::BuiltIn(
                 crate::BuiltIn::VertexIndex | crate::BuiltIn::InstanceIndex,
             )) => offsets,
             Some(crate::Binding::BuiltIn(crate::BuiltIn::DrawIndex)) => true,
             _ => false,
-        };
-        func.arguments
-            .iter()
-            .any(|arg| match module.types[arg.ty].inner {
-                TypeInner::Struct { ref members, .. } => {
-                    members.iter().any(|member| is_special(&member.binding))
-                }
-                _ => is_special(&arg.binding),
-            })
+        })
     }
 
     /// Writes special interface structures for an entry point. The special structures have
@@ -961,18 +983,19 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         ep_name: &str,
         frag_ep: Option<&FragmentEntryPoint<'_>>,
     ) -> Result<EntryPointInterface, Error> {
-        if matches!(ep.stage, ShaderStage::Task | ShaderStage::Mesh) {
-            return Err(Error::Unimplemented("task and mesh shaders".to_string()));
-        }
         let func = &ep.function;
         let stage = ep.stage;
+        let has_emulated = |binding: &_| is_emulated_builtin_binding(binding, Some(stage));
+        let is_task_or_mesh = matches!(stage, ShaderStage::Task | ShaderStage::Mesh);
+        let has_struct = func
+            .arguments
+            .iter()
+            .any(|arg| matches!(module.types[arg.ty].inner, TypeInner::Struct { .. }));
         Ok(EntryPointInterface {
             input: if !func.arguments.is_empty()
                 && (stage == ShaderStage::Fragment
-                    || func
-                        .arguments
-                        .iter()
-                        .any(|arg| is_emulated_builtin_binding(&arg.binding))
+                    || func.arguments.iter().any(|arg| has_emulated(&arg.binding))
+                    || (is_task_or_mesh && has_struct)
                     || self.has_special_constant_builtin(module, func, stage))
             {
                 Some(self.with_early_depth_test(ep.early_depth_test, |this| {
@@ -990,6 +1013,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 {
                     Some(self.write_ep_output_struct(module, ep, fr, ep_name, frag_ep)?)
                 }
+                _ => None,
+            },
+            mesh: match stage {
+                ShaderStage::Mesh => Some(self.write_mesh_output_structs(module, ep, ep_name)?),
                 _ => None,
             },
         })
@@ -1050,6 +1077,11 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 }
                 write!(self.out, "{SPECIAL_CBUF_VAR}.{SPECIAL_OTHER}")?;
             }
+            Some(crate::Binding::BuiltIn(crate::BuiltIn::NumWorkGroups))
+                if matches!(ep.stage, ShaderStage::Task | ShaderStage::Mesh) =>
+            {
+                self.write_mesh_num_workgroups(ep)?;
+            }
             // WGSL's fragment `position.w` is 1/w of the clip position, D3D's `SV_Position.w` is w.
             Some(crate::Binding::BuiltIn(crate::BuiltIn::Position { .. }))
                 if ep.stage == ShaderStage::Fragment =>
@@ -1081,6 +1113,24 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 write!(self.out, "{}.{}", ep_input.arg_name, fake_member.name)?;
             }
         }
+        Ok(())
+    }
+
+    /// Write the workgroup count of a draw with a task or mesh shader.
+    ///
+    /// Such draws pack `x` and `y` into one constant, to leave `SPECIAL_OTHER` for
+    /// `draw_index`.
+    pub(super) fn write_mesh_draw_grid(&mut self) -> BackendResult {
+        if self.options.special_constants_binding.is_none() {
+            return Err(Error::Custom(
+                "`num_workgroups` in task and mesh shaders requires `special_constants_binding`"
+                    .to_string(),
+            ));
+        }
+        write!(
+            self.out,
+            "uint3(uint({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}) & 0xFFFFu, uint({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}) >> 16u, {SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE})",
+        )?;
         Ok(())
     }
 
@@ -1195,6 +1245,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             return self.write_global_immediate(module, handle, global);
         }
 
+        if global.space == crate::AddressSpace::TaskPayload {
+            return self.write_global_task_payload(module, handle);
+        }
+
         // https://docs.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-variable-register
         let register_ty = match global.space {
             crate::AddressSpace::Function => unreachable!("Function address space"),
@@ -1203,7 +1257,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 self.write_type(module, global.ty)?;
                 ""
             }
-            crate::AddressSpace::WorkGroup | crate::AddressSpace::TaskPayload => {
+            crate::AddressSpace::WorkGroup => {
                 write!(self.out, "groupshared ")?;
                 self.write_type(module, global.ty)?;
                 ""
@@ -1243,6 +1297,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             }
             crate::AddressSpace::Immediate => {
                 unreachable!("Immediates are handled by `write_global_immediate`")
+            }
+            crate::AddressSpace::TaskPayload => {
+                unreachable!("payloads are handled by `write_global_task_payload`")
             }
             crate::AddressSpace::RayPayload | crate::AddressSpace::IncomingRayPayload => {
                 unimplemented!()
@@ -1727,7 +1784,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
     ) -> BackendResult {
         // Function Declaration Syntax - https://docs.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-function-syntax
 
-        self.update_expressions_to_bake(module, func, info);
+        self.update_expressions_to_bake(module, func, func_ctx);
         let ep = match func_ctx.ty {
             back::FunctionType::EntryPoint(idx) => Some(&module.entry_points[idx as usize]),
             back::FunctionType::Function(_) => None,
@@ -1847,12 +1904,19 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         self.write_semantic(&arg.binding, Some((stage, Io::Input)))?;
                     }
                 }
-                if need_workgroup_variables_initialization && local_invocation_index_name.is_none()
-                {
+                let needs_index = need_workgroup_variables_initialization
+                    || ep.stage == ShaderStage::Mesh
+                    || (ep.stage == ShaderStage::Task && self.options.mesh_grid_in_payload);
+                if needs_index && local_invocation_index_name.is_none() {
                     let name = self.namer.call("local_invocation_index");
                     write!(self.out, "{}uint {name}", separator())?;
                     write!(self.out, " : SV_GroupIndex")?;
                     local_invocation_index_name = Some(name);
+                }
+                self.local_invocation_index =
+                    local_invocation_index_name.clone().unwrap_or_default();
+                if ep.stage == ShaderStage::Mesh {
+                    self.write_mesh_parameters(ep_index, ep)?;
                 }
             }
         }
@@ -1947,6 +2011,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         writeln!(self.out, "}}")?;
 
         self.named_expressions.clear();
+        if let Some(ep) = ep.filter(|ep| ep.stage == ShaderStage::Mesh) {
+            self.leave_mesh_shader(ep);
+        }
 
         Ok(())
     }
@@ -2022,9 +2089,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
     ) -> bool {
         self.options.zero_initialize_workgroup_memory
             && func_ctx.ty.is_compute_like_entry_point(module)
-            && module.global_variables.iter().any(|(handle, var)| {
-                !func_ctx.info[handle].is_empty() && var.space.is_workgroup_like()
-            })
+            && module
+                .global_variables
+                .iter()
+                .any(|(handle, _)| needs_workgroup_initialization(module, func_ctx, handle))
     }
 
     /// Writes code that zeroes `access`, of type `ty`, with the work spread over the workgroup.
@@ -2171,12 +2239,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             .try_fold(1u32, |total, &size| total.checked_mul(size))
             .ok_or_else(|| Error::Custom("Workgroup invocation count overflow".into()))?;
         for (handle, var) in module.global_variables.iter() {
-            // The task payload is read-only in mesh shaders.
-            let task_needs_zero = var.space == crate::AddressSpace::TaskPayload
-                && entry_point.stage == ShaderStage::Task;
-            if !func_ctx.info[handle].is_empty()
-                && (var.space == crate::AddressSpace::WorkGroup || task_needs_zero)
-            {
+            if needs_workgroup_initialization(module, func_ctx, handle) {
                 let name = self.names[&NameKey::GlobalVariable(handle)].clone();
                 self.write_compute_workgroup_init(
                     module,
@@ -2392,7 +2455,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
                     if let Some(name) = expr_name {
                         write!(self.out, "{level}")?;
-                        self.write_named_expr(module, handle, name, handle, func_ctx)?;
+                        self.write_named_expr(module, handle, name, handle, func_ctx, level)?;
                     }
                 }
             }
@@ -2535,6 +2598,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         level,
                         None,
                     )?;
+                } else if self.try_write_payload_store(module, pointer, value, func_ctx, level)? {
                 } else {
                     // We treat matrices of the form `matCx2` as a sequence of C `vec2`s.
                     // See the module-level block comment in mod.rs for details.
@@ -2995,7 +3059,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 self.write_control_barrier(crate::Barrier::WORK_GROUP, level)?;
                 write!(self.out, "{level}")?;
                 let name = Baked(result).to_string();
-                self.write_named_expr(module, pointer, name, result, func_ctx)?;
+                self.write_named_expr(module, pointer, name, result, func_ctx, level)?;
 
                 self.write_control_barrier(crate::Barrier::WORK_GROUP, level)?;
             }
@@ -3263,12 +3327,29 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             Statement::CooperativeStore { .. } => unimplemented!(),
             Statement::RayPipelineFunction(_) | Statement::HitObject { .. } => unreachable!(),
             Statement::DebugPrintf { .. } => unimplemented!(),
-            Statement::EmitMeshTasks { .. }
-            | Statement::SetMeshOutputs { .. }
-            | Statement::SetMeshVertex { .. }
-            | Statement::SetMeshPrimitive { .. }
-            | Statement::SetMeshPrimitiveIndices { .. } => {
-                return Err(Error::Unimplemented("mesh shader statements".to_string()));
+            Statement::EmitMeshTasks { group_count } => {
+                self.write_emit_mesh_tasks(module, group_count, func_ctx, level)?;
+            }
+            Statement::SetMeshOutputs {
+                vertex_count,
+                primitive_count,
+            } => {
+                self.write_set_mesh_outputs(
+                    module,
+                    vertex_count,
+                    primitive_count,
+                    func_ctx,
+                    level,
+                )?;
+            }
+            Statement::SetMeshVertex { index, value } => {
+                self.write_set_mesh_attributes(module, true, index, value, func_ctx, level)?;
+            }
+            Statement::SetMeshPrimitive { index, value } => {
+                self.write_set_mesh_attributes(module, false, index, value, func_ctx, level)?;
+            }
+            Statement::SetMeshPrimitiveIndices { index, value } => {
+                self.write_set_mesh_indices(module, index, value, func_ctx, level)?;
             }
         }
 
@@ -4018,27 +4099,21 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         } else {
             None
         };
-        if let Some(crate::BuiltIn::NumWorkGroups) = ff_input {
+        // So is `num_workgroups` in task and mesh shaders.
+        let is_compute = match func_ctx.ty {
+            back::FunctionType::EntryPoint(index) => {
+                module.entry_points[index as usize].stage == ShaderStage::Compute
+            }
+            back::FunctionType::Function(_) => false,
+        };
+        if is_compute && ff_input == Some(crate::BuiltIn::NumWorkGroups) {
             // Note: despite their names (`FIRST_VERTEX` and `FIRST_INSTANCE`),
             // in compute shaders the special constants contain the number
             // of workgroups, which we are using here.
-            let stage = match func_ctx.ty {
-                back::FunctionType::EntryPoint(index) => module.entry_points[index as usize].stage,
-                back::FunctionType::Function(_) => unreachable!(),
-            };
-            if matches!(stage, ShaderStage::Task | ShaderStage::Mesh) {
-                // Task and mesh draws pack `x` and `y` into one constant, to leave
-                // `SPECIAL_OTHER` for `draw_index`.
-                write!(
-                    self.out,
-                    "uint3(uint({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}) & 0xFFFFu, uint({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}) >> 16u, {SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE})",
-                )?;
-            } else {
-                write!(
-                    self.out,
-                    "uint3({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}, {SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE}, {SPECIAL_CBUF_VAR}.{SPECIAL_OTHER})",
-                )?;
-            }
+            write!(
+                self.out,
+                "uint3({SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_VERTEX}, {SPECIAL_CBUF_VAR}.{SPECIAL_FIRST_INSTANCE}, {SPECIAL_CBUF_VAR}.{SPECIAL_OTHER})",
+            )?;
             return Ok(());
         }
 
@@ -4635,6 +4710,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         let result_ty = func_ctx.info[expr].ty.clone();
                         self.write_storage_load(module, var_handle, result_ty, func_ctx)?;
                     }
+                    _ if self.try_write_payload_load(module, pointer, func_ctx)? => {}
                     _ => {
                         let mut close_paren = false;
 
@@ -5076,7 +5152,18 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         // Generally, this is the same as handle, except in WorkGroupUniformLoad
         expr: Handle<crate::Expression>,
         func_ctx: &back::FunctionCtx,
+        level: back::Level,
     ) -> BackendResult {
+        // `workgroupUniformLoad` gives the pointer itself.
+        let pointer = match func_ctx.expressions[handle] {
+            crate::Expression::Load { pointer } => pointer,
+            _ => handle,
+        };
+        if let Some(ty) = mesh_shader::payload_composite(module, pointer, func_ctx) {
+            self.write_payload_composite_load(module, &name, ty, pointer, func_ctx, level)?;
+            self.named_expressions.insert(expr, name);
+            return Ok(());
+        }
         if let crate::Expression::Load { pointer } = func_ctx.expressions[expr] {
             let ty_inner = func_ctx.resolve_type(pointer, &module.types);
             if ty_inner.is_atomic_pointer(&module.types) {
@@ -5126,7 +5213,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             self.write_array_size(module, base, size)?;
         }
         write!(self.out, " = ")?;
-        self.write_expr(module, handle, func_ctx)?;
+        if expr == handle || !self.try_write_payload_load(module, handle, func_ctx)? {
+            self.write_expr(module, handle, func_ctx)?;
+        }
         writeln!(self.out, ";")?;
         self.named_expressions.insert(expr, name);
 
@@ -5246,6 +5335,27 @@ pub(super) fn get_inner_matrix_data(
     }
 }
 
+/// Returns `true` if the entry point described by `func_ctx` must zero `variable` if
+/// workgroup memory is initialized.
+fn needs_workgroup_initialization(
+    module: &Module,
+    func_ctx: &back::FunctionCtx<'_>,
+    variable: Handle<crate::GlobalVariable>,
+) -> bool {
+    let back::FunctionType::EntryPoint(index) = func_ctx.ty else {
+        return false;
+    };
+    let ep = &module.entry_points[index as usize];
+    match module.global_variables[variable].space {
+        crate::AddressSpace::WorkGroup => !func_ctx.info[variable].is_empty(),
+        // The mesh shader can read a payload that the task shader doesn't use.
+        crate::AddressSpace::TaskPayload => {
+            ep.stage == ShaderStage::Task && ep.task_payload == Some(variable)
+        }
+        _ => false,
+    }
+}
+
 /// Returns `true` if `binding` is the depth that a fragment shader writes.
 const fn is_frag_depth(binding: Option<&crate::Binding>) -> bool {
     matches!(
@@ -5317,7 +5427,7 @@ fn shared_early_depth_test(
 /// If `base` is an access chain of the form `mat`, `mat[col]`, or `mat[col][row]`,
 /// returns a tuple of the matrix, the column (vector) index (if present), and
 /// the row (scalar) index (if present).
-fn find_matrix_in_access_chain(
+pub(super) fn find_matrix_in_access_chain(
     module: &Module,
     base: Handle<crate::Expression>,
     func_ctx: &back::FunctionCtx<'_>,

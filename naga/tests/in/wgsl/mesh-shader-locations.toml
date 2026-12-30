@@ -1,6 +1,9 @@
 capabilities = "MESH_SHADER | LINEAR_INTERPOLATION"
-targets = "IR | SPIRV | WGSL"
+targets = "IR | SPIRV | HLSL | WGSL"
 
 [spv]
 version = [1, 4]
 debug = true
+
+[hlsl]
+shader_model = "V6_5"

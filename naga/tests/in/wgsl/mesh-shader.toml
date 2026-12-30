@@ -1,7 +1,10 @@
 capabilities = "MESH_SHADER"
-targets = "IR | SPIRV | WGSL"
+targets = "IR | SPIRV | HLSL | WGSL"
 
 [spv]
 version = [1, 4]
 debug = true
 adjust_coordinate_space = true
+
+[hlsl]
+shader_model = "V6_5"

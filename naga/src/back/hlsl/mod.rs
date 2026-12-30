@@ -159,6 +159,7 @@ mod conv;
 mod help;
 mod immediates;
 mod keywords;
+mod mesh_shader;
 mod ray;
 mod storage;
 mod writer;
@@ -575,6 +576,13 @@ pub struct Options {
 
     /// Checks and zero-initialization of mesh shader outputs.
     pub mesh_output: back::MeshOutputOptions,
+    /// Pass the grid of a task shader to the mesh shader in a hidden payload
+    /// member, which takes up to 16 bytes.
+    ///
+    /// Required to write a mesh shader that has a payload and uses `num_workgroups`,
+    /// since HLSL has no input for it. Must be the same for the task and the mesh
+    /// shader of a pipeline.
+    pub mesh_grid_in_payload: bool,
     /// if set, ray queries will get a variable to track their state to prevent
     /// misuse.
     pub ray_query_initialization_tracking: bool,
@@ -599,6 +607,7 @@ impl Default for Options {
             force_loop_bounding: true,
             task_dispatch_limits: None,
             mesh_output: Default::default(),
+            mesh_grid_in_payload: false,
             ray_query_initialization_tracking: true,
             passes: Default::default(),
         }
@@ -817,6 +826,14 @@ pub struct Writer<'a, W> {
     ///
     /// [`Immediate`]: crate::AddressSpace::Immediate
     immediate_raw_names: crate::FastHashMap<Handle<crate::GlobalVariable>, String>,
+
+    /// How each task payload is declared.
+    payloads: crate::FastHashMap<Handle<crate::GlobalVariable>, mesh_shader::Payload>,
+    /// The name of the payload parameter of the mesh shader being written.
+    payload_parameter: Option<String>,
+    /// An expression for the local invocation index in the task or mesh shader being
+    /// written, if the backend needs it.
+    local_invocation_index: String,
 }
 
 pub fn supported_capabilities() -> crate::valid::Capabilities {
