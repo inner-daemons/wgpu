@@ -799,6 +799,55 @@ fn shared_locations() {
     ));
 }
 
+/// W17: vectors of three or four 64-bit components take two locations.
+#[test]
+fn shared_locations_with_64_bits() {
+    let source = |ty: &str, v: [u32; 2], p: u32| {
+        format!(
+            "enable wgpu_f64;
+            enable wgpu_int64;
+            enable wgpu_mesh_shader;
+            struct A {{
+                @builtin(position) pos: vec4<f32>,
+                @location({}) @interpolate(flat) x: {ty},
+                @location({}) y: f32,
+            }}
+            struct B {{ @location({p}) @interpolate(per_primitive) x: {ty} }}
+            @mesh(lines) @vertices(4, A) @primitives(2, B) @workgroup_size(1)
+            fn main() {{ {SET} }}",
+            v[0], v[1]
+        )
+    };
+    let both = "The vertex type and the primitive type of a mesh shader both use location";
+    for (ty, is_wide) in [
+        ("f64", false),
+        ("vec2<f64>", false),
+        ("vec3<f64>", true),
+        ("vec4<f64>", true),
+        ("vec3<i64>", true),
+        ("vec4<u64>", true),
+        ("vec4<u32>", false),
+    ] {
+        check_valid(&source(ty, [0, 2], 3));
+        check_valid(&source(ty, [3, 0], 1));
+        for (v, p, message) in [
+            ([1, 2], 4, "Multiple bindings at location 2 are present"),
+            ([1, 5], 2, &format!("{both} 2")),
+            ([5, 3], 2, &format!("{both} 3")),
+        ] {
+            let source = source(ty, v, p);
+            if is_wide {
+                let error = validator(Capabilities::all())
+                    .validate(&parse(&source))
+                    .unwrap_err();
+                assert_eq!(innermost(error.as_inner()), message, "{ty}");
+            } else {
+                check_valid(&source);
+            }
+        }
+    }
+}
+
 /// W18
 #[test]
 fn set_placement() {

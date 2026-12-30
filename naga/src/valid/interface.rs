@@ -3,6 +3,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use core::ops::RangeInclusive;
 
 use bit_set::BitSet;
 
@@ -261,13 +262,29 @@ fn first_global_use(
         .map_or(crate::Span::UNDEFINED, |(_, span)| span)
 }
 
-/// Return `true` if `ty` is a structure with a member at `location`.
-fn uses_location(ty: &crate::Type, location: u32) -> bool {
-    let crate::TypeInner::Struct { ref members, .. } = ty.inner else {
+/// Return the locations that a mesh shader output of type `ty` at `location` takes.
+///
+/// In Vulkan, vectors of three or four 64-bit components take two.
+fn mesh_output_locations(ty: &crate::TypeInner, location: u32) -> RangeInclusive<u32> {
+    let extra = match *ty {
+        crate::TypeInner::Vector { size, scalar } => {
+            u32::from(size as u32 * u32::from(scalar.width) > 16)
+        }
+        _ => 0,
+    };
+    location..=location.saturating_add(extra)
+}
+
+/// Return `true` if `ty` is the type of a mesh shader output with a member that takes `location`.
+fn uses_location(ty: Handle<crate::Type>, types: &UniqueArena<crate::Type>, location: u32) -> bool {
+    let crate::TypeInner::Struct { ref members, .. } = types[ty].inner else {
         return false;
     };
-    members.iter().any(|member| {
-        matches!(member.binding, Some(crate::Binding::Location { location: l, .. }) if l == location)
+    members.iter().any(|member| match member.binding {
+        Some(crate::Binding::Location {
+            location: first, ..
+        }) => mesh_output_locations(&types[member.ty].inner, first).contains(&location),
+        _ => false,
     })
 }
 
@@ -831,10 +848,17 @@ impl VaryingContext<'_> {
 
                 if blend_src.is_some() {
                     return Err(VaryingError::BlendSrcNotOnStructMember);
-                } else if !self.location_mask.insert(location as usize)
-                    && self.flags.contains(super::ValidationFlags::BINDINGS)
-                {
-                    return Err(VaryingError::BindingCollision { location });
+                }
+                let locations = match self.mesh_output_type {
+                    MeshOutputType::None => location..=location,
+                    _ => mesh_output_locations(ty_inner, location),
+                };
+                for location in locations {
+                    if !self.location_mask.insert(location as usize)
+                        && self.flags.contains(super::ValidationFlags::BINDINGS)
+                    {
+                        return Err(VaryingError::BindingCollision { location });
+                    }
                 }
 
                 if let Some(interpolation) = interpolation {
@@ -1404,7 +1428,7 @@ impl super::Validator {
             let vertex_type = mesh_info.vertex_output_type;
             match *error.as_inner() {
                 VaryingError::BindingCollision { location }
-                    if !is_vertex && uses_location(&module.types[vertex_type], location) =>
+                    if !is_vertex && uses_location(vertex_type, &module.types, location) =>
                 {
                     EntryPointError::MeshOutputLocationCollision { location }
                         .with_span_handle(ty, &module.types)
