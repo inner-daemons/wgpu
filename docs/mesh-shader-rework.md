@@ -1054,7 +1054,7 @@ Also:
 - Payloads at the exact limit with many in flight, on Vulkan and Metal
 - Payload types that DXC can't copy as a whole
 - `num_workgroups` after a task shader, with the smallest and the largest payload
-- A `primitive_index` that no fragment shader reads, on WARP, Vulkan and Metal. If D3D12 rejects it, naga leaves the output out in HLSL
+- A `primitive_index` that no fragment shader reads, on Vulkan and Metal. WARP accepts it
 - `loop {}` before `setMeshOutputs` and `emitMeshTasks`, with loop bounding
 - Each rule for `view_index`, and two views that differ
 - Indirect grids at and over every limit, and multi-draws of 65535 and 65536 draws

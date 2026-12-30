@@ -109,7 +109,7 @@ is the point.
 ### Q12. `primitive_index` written but not read
 
 **Decided**: this is allowed, so that one mesh shader works with normal and debug fragment shaders. Reading it requires writing it. D3D12's
-specification allows it, and B14 checks it on WARP. If D3D12 rejects it, naga leaves the output out in HLSL. `enable primitive_index;` and its feature are
+specification allows it, and B14 passes on WARP. `enable primitive_index;` and its feature are
 still required.
 
 ### Q13. Constant arguments that are out of range
