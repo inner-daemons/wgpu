@@ -1,4 +1,4 @@
-Collection of CPU benchmarks for `wgpu`.
+Collection of benchmarks for `wgpu`. All of them measure CPU time, except `Mesh Shader`, which measures GPU time.
 
 These benchmarks are designed as a first line of defence against performance regressions and generally approximate the performance for users.
 
@@ -102,6 +102,19 @@ This benchmark measures the performance of creating large buffers.
 #### `Device::create_bind_group`
 
 This benchmark measures the performance of creating large bind groups of 5 to 50,000 resources.
+
+#### `Mesh Shader`
+
+This benchmark measures the GPU time of about 1 million triangles in meshlets of 64 vertices and 124 triangles.
+It compares mesh shaders with and without their runtime checks and zero-initialization, and a vertex shader.
+Each time is that of a render pass with 8 draws, from timestamp queries.
+
+- `culled`: all triangles are outside of the clip volume, and all meshlets read the same data. This leaves mostly the work of the mesh stage.
+- `culled, own data`: each meshlet reads its own data.
+- `visible, own data`: the triangles are also drawn.
+
+It first checks that all pipelines draw the same image. The results are averages. To get every sample, set
+`WGPU_MESH_BENCH_DIR` to an existing directory, where it writes `samples.csv` and the image.
 
 #### `naga::back`, `naga::compact`, `naga::front`, and `naga::valid`
 

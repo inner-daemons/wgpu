@@ -5,6 +5,7 @@ use wgpu_benchmark::Benchmark;
 
 mod bind_groups;
 mod computepass;
+mod mesh_shader;
 mod renderpass;
 mod resource_creation;
 mod shader;
@@ -17,6 +18,11 @@ struct DeviceState {
 
 impl DeviceState {
     fn new() -> Self {
+        Self::with_features(wgpu::Features::all())
+    }
+
+    /// Only enables these features, as far as the adapter has them.
+    fn with_features(features: wgpu::Features) -> Self {
         #[cfg(feature = "tracy")]
         tracy_client::Client::start();
 
@@ -45,7 +51,7 @@ impl DeviceState {
         );
 
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features(),
+            required_features: adapter.features() & features,
             required_limits: adapter.limits(),
             default_queue: wgpu::QueueDescriptor { label: None },
             memory_hints: wgpu::MemoryHints::Performance,
@@ -96,6 +102,10 @@ fn main() {
         Benchmark {
             name: "Computepass Encoding",
             func: computepass::run_bench,
+        },
+        Benchmark {
+            name: "Mesh Shader",
+            func: mesh_shader::run_bench,
         },
     ];
 
