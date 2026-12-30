@@ -105,16 +105,27 @@ This benchmark measures the performance of creating large bind groups of 5 to 50
 
 #### `Mesh Shader`
 
-This benchmark measures the GPU time of about 1 million triangles in meshlets of 64 vertices and 124 triangles.
-It compares mesh shaders with and without their runtime checks and zero-initialization, and a vertex shader.
-Each time is that of a render pass with 8 draws, from timestamp queries.
+This benchmark measures the GPU time of mesh shaders with and without their runtime checks and zero-initialization, from timestamp queries.
+The times are for draws of 8192 meshlets.
 
-- `culled`: all triangles are outside of the clip volume, and all meshlets read the same data. This leaves mostly the work of the mesh stage.
+The first three scenes have meshlets of 64 vertices and 124 triangles, about 1 million triangles in all, and also a vertex shader for comparison.
+On an M3, the number of triangles limits their speed, so they show what a typical user pays, and not what the checks cost in the shader:
+
+- `culled`: all triangles are outside of the clip volume, and all meshlets read the same data.
 - `culled, own data`: each meshlet reads its own data.
 - `visible, own data`: the triangles are also drawn.
 
-It first checks that all pipelines draw the same image. The results are averages. To get every sample, set
-`WGPU_MESH_BENCH_DIR` to an existing directory, where it writes `samples.csv` and the image.
+The others are culled too, and compute their output instead of reading it:
+
+- `typical`: 64 vertices with 2 user-defined locations, and 124 triangles with 1.
+- `many vertices`: 256 vertices with 5 user-defined locations, and 16 triangles with 1.
+- `many primitives`: 64 vertices, and 256 triangles with 5 user-defined locations.
+
+They repeat a small calculation for each vertex or primitive. With 64 steps, the shader is the slowest part on an M3, so the differences show the full cost of the checks in time.
+The scenes with 128 steps confirm that: each step must take as long as before.
+
+It first checks that all variants draw the same image, unless `WGPU_MESH_BENCH_SKIP_CHECK` is set. The results are averages. To get every sample, set
+`WGPU_MESH_BENCH_DIR` to an existing directory, where it writes `samples.csv` and the images.
 
 #### `naga::back`, `naga::compact`, `naga::front`, and `naga::valid`
 

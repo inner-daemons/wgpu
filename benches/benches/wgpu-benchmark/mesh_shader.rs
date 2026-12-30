@@ -20,34 +20,102 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const CHECK_CELL: u32 = 40;
 const WARM_UP: Duration = Duration::from_secs(1);
 
-struct Scene {
+/// A kind of mesh shader, and how much each of its workgroups outputs.
+struct Form {
     name: &'static str,
+    mesh: &'static str,
+    fragment: &'static str,
+    vertices: u32,
+    triangles: u32,
+    /// A small calculation is repeated this often for each vertex or primitive. The first of
+    /// `BUSY_STEPS` is enough to make the shader the slowest part of the draw, so that the checks
+    /// show their full cost. The second proves it, because the time must grow in proportion.
+    steps: &'static [u32],
+}
+
+const BUSY_STEPS: [u32; 2] = [64, 128];
+
+const MESHLET: usize = 0;
+
+const FORMS: [Form; 4] = [
+    Form {
+        name: "meshlet",
+        mesh: "ms_main",
+        fragment: "fs_mesh",
+        vertices: MESHLET_VERTICES,
+        triangles: MESHLET_TRIANGLES,
+        steps: &[0],
+    },
+    Form {
+        name: "typical",
+        mesh: "ms_typical",
+        fragment: "fs_typical",
+        vertices: 64,
+        triangles: 124,
+        steps: &BUSY_STEPS,
+    },
+    Form {
+        name: "many vertices",
+        mesh: "ms_vertices",
+        fragment: "fs_vertices",
+        vertices: 256,
+        triangles: 16,
+        steps: &[0, BUSY_STEPS[0], BUSY_STEPS[1]],
+    },
+    Form {
+        name: "many primitives",
+        mesh: "ms_primitives",
+        fragment: "fs_primitives",
+        vertices: 64,
+        triangles: 256,
+        steps: &[0, BUSY_STEPS[0], BUSY_STEPS[1]],
+    },
+];
+
+struct Scene {
+    name: String,
+    form: usize,
+    steps: u32,
+    draws: u32,
     visible: bool,
     /// Each meshlet reads its own copy of the vertices and triangles, instead of all the same.
     own_data: bool,
 }
 
-/// The first only leaves the work of the mesh stage. The second adds memory traffic, and the last
-/// also rasterization and fragment shading.
-const SCENES: [Scene; 3] = [
-    Scene {
-        name: "culled",
-        visible: false,
-        own_data: false,
-    },
-    Scene {
-        name: "culled, own data",
-        visible: false,
-        own_data: true,
-    },
-    Scene {
-        name: "visible, own data",
-        visible: true,
-        own_data: true,
-    },
-];
+fn scenes() -> Vec<Scene> {
+    // The first only leaves the work of the mesh stage. The second adds memory traffic, and the
+    // third also rasterization and fragment shading. On an M3, the number of triangles limits the
+    // speed of these.
+    let mut scenes: Vec<_> = [
+        ("culled", false, false),
+        ("culled, own data", false, true),
+        ("visible, own data", true, true),
+    ]
+    .map(|(name, visible, own_data)| Scene {
+        name: name.to_string(),
+        form: MESHLET,
+        steps: 0,
+        draws: 8,
+        visible,
+        own_data,
+    })
+    .into();
+    for (form, desc) in FORMS.iter().enumerate().skip(MESHLET + 1) {
+        scenes.extend(desc.steps.iter().map(|&steps| Scene {
+            name: format!("{}, {steps} steps", desc.name),
+            form,
+            steps,
+            draws: 2,
+            visible: false,
+            own_data: false,
+        }));
+    }
+    scenes
+}
 
 struct Variant {
+    form: usize,
+    steps: u32,
     name: String,
     pipeline: wgpu::RenderPipeline,
     is_mesh: bool,
@@ -67,6 +135,8 @@ struct Params {
     triangle_count: u32,
     offset: f32,
     data_mask: u32,
+    one: u32,
+    zero: u32,
     padding: u32,
 }
 
@@ -123,9 +193,10 @@ fn meshlet() -> (Vec<Vertex>, Vec<[u32; 3]>) {
 struct State {
     device_state: DeviceState,
     grid: [u32; 2],
-    draws: u32,
+    scenes: Vec<Scene>,
     variants: Vec<Variant>,
-    bind_groups: Vec<wgpu::BindGroup>,
+    /// For each scene, as it is and with everything visible.
+    bind_groups: Vec<[wgpu::BindGroup; 2]>,
     index_buffer: wgpu::Buffer,
     query_set: wgpu::QuerySet,
     resolve_buffer: wgpu::Buffer,
@@ -133,6 +204,7 @@ struct State {
 }
 
 struct Sample {
+    meshlets: u32,
     /// In ticks.
     timestamps: [u64; 2],
     gpu: Duration,
@@ -152,7 +224,7 @@ impl State {
             anyhow::bail!("Device does not support required features {missing}");
         }
 
-        let (grid, draws) = if is_test { ([8, 8], 1) } else { ([128, 64], 8) };
+        let grid = if is_test { [8, 8] } else { [128, 64] };
         let meshlets = grid[0] * grid[1];
 
         let (vertices, triangles) = meshlet();
@@ -210,39 +282,44 @@ impl State {
                 entry(2, storage),
             ],
         });
-        let bind_groups = SCENES
+        let scenes = scenes();
+        let bind_groups = scenes
             .iter()
             .map(|scene| {
-                let params = buffer(
-                    scene.name,
-                    bytemuck::bytes_of(&Params {
-                        scale: grid.map(|cells| 1.0 / cells as f32),
-                        grid_width_log2: grid[0].ilog2(),
-                        vertex_count: MESHLET_VERTICES,
-                        triangle_count: MESHLET_TRIANGLES,
-                        offset: if scene.visible { 0.0 } else { 4.0 },
-                        data_mask: if scene.own_data { u32::MAX } else { 0 },
-                        padding: 0,
-                    }),
-                    wgpu::BufferUsages::UNIFORM,
-                );
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: params.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: vertex_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: triangle_buffer.as_entire_binding(),
-                        },
-                    ],
+                [scene.visible, true].map(|visible| {
+                    let params = buffer(
+                        &scene.name,
+                        bytemuck::bytes_of(&Params {
+                            scale: grid.map(|cells| 1.0 / cells as f32),
+                            grid_width_log2: grid[0].ilog2(),
+                            vertex_count: FORMS[scene.form].vertices,
+                            triangle_count: FORMS[scene.form].triangles,
+                            offset: if visible { 0.0 } else { 4.0 },
+                            data_mask: if scene.own_data { u32::MAX } else { 0 },
+                            one: 1,
+                            zero: 0,
+                            padding: 0,
+                        }),
+                        wgpu::BufferUsages::UNIFORM,
+                    );
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: params.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: vertex_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: triangle_buffer.as_entire_binding(),
+                            },
+                        ],
+                    })
                 })
             })
             .collect();
@@ -270,7 +347,7 @@ impl State {
         Ok(Self {
             device_state,
             grid,
-            draws,
+            scenes,
             variants,
             bind_groups,
             index_buffer,
@@ -302,6 +379,7 @@ impl State {
     fn encode(
         &self,
         case: &Case,
+        bind_group: &wgpu::BindGroup,
         draws: u32,
         target: &wgpu::Texture,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
@@ -326,7 +404,7 @@ impl State {
         let variant = &self.variants[case.variant];
         let [x, y] = self.grid;
         pass.set_pipeline(&variant.pipeline);
-        pass.set_bind_group(0, &self.bind_groups[case.scene], &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         for _ in 0..draws {
             if variant.is_mesh {
@@ -347,12 +425,21 @@ impl State {
     }
 
     fn measure(&self, case: &Case, target: &wgpu::Texture) -> Sample {
+        let draws = self.scenes[case.scene].draws;
         let writes = wgpu::RenderPassTimestampWrites {
             query_set: &self.query_set,
             beginning_of_pass_write_index: Some(0),
             end_of_pass_write_index: Some(1),
         };
-        let commands = self.encode(case, self.draws, target, Some(writes)).finish();
+        let commands = self
+            .encode(
+                case,
+                &self.bind_groups[case.scene][0],
+                draws,
+                target,
+                Some(writes),
+            )
+            .finish();
 
         let DeviceState { device, queue, .. } = &self.device_state;
         let start = Instant::now();
@@ -378,16 +465,17 @@ impl State {
         let ticks = timestamps[1].saturating_sub(timestamps[0]);
         let gpu = ticks as f64 * f64::from(queue.get_timestamp_period());
         Sample {
+            meshlets: self.grid[0] * self.grid[1] * draws,
             timestamps,
             gpu: Duration::from_nanos(gpu as u64),
             wall,
         }
     }
 
-    fn render(&self, case: &Case) -> Vec<u8> {
+    fn render(&self, case: &Case, bind_group: &wgpu::BindGroup) -> Vec<u8> {
         let size = self.grid.map(|cells| cells * CHECK_CELL);
         let target = self.create_target(size);
-        let mut encoder = self.encode(case, 1, &target, None);
+        let mut encoder = self.encode(case, bind_group, 1, &target, None);
         let bytes_per_row = size[0] * 8;
         let buffer = self
             .device_state
@@ -416,26 +504,28 @@ impl State {
         buffer.get_mapped_range(..).unwrap().to_vec()
     }
 
-    /// Checks that all variants draw the same image, in which every triangle adds to the pixels
-    /// that it covers, and that culled scenes draw nothing.
+    /// Checks that all variants of a form draw the same image, in which every triangle adds to the
+    /// pixels that it covers, and that culled scenes draw nothing.
     fn check(&self, output: Option<&PathBuf>) {
-        let mut expected: Option<Vec<u8>> = None;
+        let mut expected: [Option<Vec<u8>>; FORMS.len()] = Default::default();
         for case in self.cases() {
-            let image = self.render(&case);
-            let scene = &SCENES[case.scene];
+            let scene = &self.scenes[case.scene];
             let name = &self.variants[case.variant].name;
+            let [bind_group, visible] = &self.bind_groups[case.scene];
             if !scene.visible {
                 assert!(
-                    image.iter().all(|&byte| byte == 0),
+                    self.render(&case, bind_group).iter().all(|&byte| byte == 0),
                     "{name} draws something in the scene \"{}\"",
                     scene.name
                 );
-                continue;
             }
-            let expected = expected.get_or_insert_with(|| {
+
+            let image = self.render(&case, visible);
+            let expected = expected[scene.form].get_or_insert_with(|| {
                 assert!(image.iter().any(|&byte| byte != 0), "{name} draws nothing");
                 if let Some(directory) = output {
-                    std::fs::write(directory.join("image.rgba16f"), &image).unwrap();
+                    let file = format!("{}.rgba16f", FORMS[scene.form].name);
+                    std::fs::write(directory.join(file), &image).unwrap();
                 }
                 image.clone()
             });
@@ -444,18 +534,25 @@ impl State {
                 .zip(expected.chunks(8))
                 .filter(|(a, b)| a != b)
                 .count();
-            assert_eq!(different, 0, "{name} draws {different} pixels differently");
+            assert_eq!(
+                different, 0,
+                "{name} draws {different} pixels differently in the scene \"{}\"",
+                scene.name
+            );
         }
-        println!(
-            "  All {} pipelines draw the same image",
-            self.variants.len()
-        );
+        println!("  All variants of each form draw the same image");
     }
 
     fn cases(&self) -> Vec<Case> {
-        (0..SCENES.len())
-            .flat_map(|scene| (0..self.variants.len()).map(move |variant| Case { scene, variant }))
-            .collect()
+        let mut cases = Vec::new();
+        for (scene, s) in self.scenes.iter().enumerate() {
+            for (variant, v) in self.variants.iter().enumerate() {
+                if (v.form, v.steps) == (s.form, s.steps) {
+                    cases.push(Case { scene, variant });
+                }
+            }
+        }
+        cases
     }
 }
 
@@ -512,47 +609,67 @@ fn create_variants(
             },
         ),
     ] {
-        // SAFETY: `ms_main` writes every vertex, triangle and index below its counts, which
-        // `Params` keeps within the declared maximums, and `meshlet` only has indices below 64.
-        let module = unsafe {
-            device.create_shader_module_trusted(wgpu::include_wgsl!("mesh_shader.wgsl"), checks)
-        };
-        for size in WORKGROUP_SIZES {
-            let name = format!("{name}, {size}");
-            let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-                label: Some(&name),
-                layout: Some(&layout),
-                task: None,
-                mesh: wgpu::MeshState {
-                    module: &module,
-                    entry_point: Some("ms_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("workgroup_size", f64::from(size))],
-                        ..Default::default()
-                    },
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_mesh"),
-                    compilation_options: Default::default(),
-                    targets: &targets,
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-            variants.push(Variant {
-                name,
-                pipeline,
-                is_mesh: true,
-            });
+        // SAFETY: The mesh shaders write every vertex, triangle and index below their counts, which
+        // `Params` keeps within the declared maximums. `meshlet` only has indices below 64, and the
+        // other shaders use indices modulo their number of vertices.
+        let [meshlet, heavy] = [
+            wgpu::include_wgsl!("mesh_shader.wgsl"),
+            wgpu::include_wgsl!("mesh_shader_heavy.wgsl"),
+        ]
+        .map(|source| unsafe { device.create_shader_module_trusted(source, checks) });
+        let is_last = name == "neither";
+        for (form, desc) in FORMS.iter().enumerate() {
+            for size in WORKGROUP_SIZES {
+                for &steps in desc.steps {
+                    if steps == BUSY_STEPS[1] && !is_last {
+                        continue;
+                    }
+                    let name = format!("{name}, {size}");
+                    let mut constants = vec![("workgroup_size", f64::from(size))];
+                    if form != MESHLET {
+                        constants.push(("extra_steps", f64::from(steps)));
+                    }
+                    let module = if form == MESHLET { &meshlet } else { &heavy };
+                    let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+                        label: Some(&name),
+                        layout: Some(&layout),
+                        task: None,
+                        mesh: wgpu::MeshState {
+                            module,
+                            entry_point: Some(desc.mesh),
+                            compilation_options: wgpu::PipelineCompilationOptions {
+                                constants: &constants,
+                                ..Default::default()
+                            },
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module,
+                            entry_point: Some(desc.fragment),
+                            compilation_options: Default::default(),
+                            targets: &targets,
+                        }),
+                        primitive: Default::default(),
+                        depth_stencil: None,
+                        multisample: Default::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    });
+                    variants.push(Variant {
+                        form,
+                        steps,
+                        name,
+                        pipeline,
+                        is_mesh: true,
+                    });
+                }
+            }
         }
     }
 
     let module = device.create_shader_module(wgpu::include_wgsl!("mesh_shader.wgsl"));
     variants.push(Variant {
+        form: MESHLET,
+        steps: 0,
         name: "vertex shader".to_string(),
         pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("vertex shader"),
@@ -583,10 +700,13 @@ fn create_variants(
 pub fn run_bench(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
     let state = State::new(ctx.is_test())?;
     let output = std::env::var_os("WGPU_MESH_BENCH_DIR").map(PathBuf::from);
-    state.check(output.as_ref());
+    if std::env::var_os("WGPU_MESH_BENCH_SKIP_CHECK").is_none() {
+        state.check(output.as_ref());
+    }
 
     let cases = state.cases();
-    let targets: Vec<_> = SCENES
+    let targets: Vec<_> = state
+        .scenes
         .iter()
         .map(|scene| state.create_target(if scene.visible { [1024, 512] } else { [16, 16] }))
         .collect();
@@ -606,7 +726,7 @@ pub fn run_bench(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
         let mut file = BufWriter::new(File::create(directory.join("samples.csv")).unwrap());
         writeln!(
             file,
-            "round;position;scene;variant;draws;begin;end;gpu_ns;wall_ns"
+            "round;position;scene;variant;meshlets;begin;end;gpu_ns;wall_ns"
         )
         .unwrap();
         file
@@ -614,26 +734,26 @@ pub fn run_bench(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
     let names = cases
         .iter()
         .map(|case| {
-            let scene = SCENES[case.scene].name;
+            let scene = &state.scenes[case.scene].name;
             format!("{scene}: {}", state.variants[case.variant].name)
         })
         .collect();
-    let triangles = state.grid[0] * state.grid[1] * MESHLET_TRIANGLES * state.draws;
+    let meshlets = state.grid[0] * state.grid[1];
     let mut round = 0;
-    let results = iter_many(&ctx, names, "triangles", triangles, || {
+    let results = iter_many(&ctx, names, "meshlets", meshlets, || {
         let mut durations = vec![Duration::ZERO; cases.len()];
         random.shuffle(&mut order);
         for (position, &i) in order.iter().enumerate() {
             let case = &cases[i];
             let sample = state.measure(case, &targets[case.scene]);
-            durations[i] = sample.gpu;
+            durations[i] = sample.gpu / state.scenes[case.scene].draws;
             if let Some(file) = &mut samples {
                 writeln!(
                     file,
                     "{round};{position};{};{};{};{};{};{};{}",
-                    SCENES[case.scene].name,
+                    state.scenes[case.scene].name,
                     state.variants[case.variant].name,
-                    state.draws,
+                    sample.meshlets,
                     sample.timestamps[0],
                     sample.timestamps[1],
                     sample.gpu.as_nanos(),
