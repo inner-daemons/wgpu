@@ -2780,6 +2780,7 @@ impl super::Instance {
                 shader_model: wgt::ShaderModel::Sm5, //TODO?
             },
             cooperative_matrix_properties: phd_capabilities.cooperative_matrix_properties.clone(),
+            mesh_multiview_corrupts_per_primitive_data: false,
             ray_tracing_invocation_reorder_mode: match phd_capabilities
                 .ray_tracing_invocation_reorder
             {

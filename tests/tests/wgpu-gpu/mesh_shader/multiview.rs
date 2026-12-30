@@ -1,11 +1,12 @@
 //! V19 and V23 of `docs/mesh-shader-rework-tests.md`
 
+use std::num::NonZeroU32;
+
 use wgpu_test::{
-    apply, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestParameters,
-    TestingContext,
+    apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
 };
 
-use super::harness::{mesh_params, render, Draw, Geometry, Program, UNWRITTEN};
+use super::harness::{create_shader, mesh_params, render, Draw, Geometry, Program, UNWRITTEN};
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
@@ -144,6 +145,38 @@ async fn check_largest(ctx: &TestingContext, attributes: &str) {
         views: 2,
         ..Default::default()
     };
+    // A bug in Apple's driver, so wgpu rejects the pipeline. See section 1.16 of
+    // `docs/mesh-shader-rework-plan.md`.
+    if ctx.adapter_info.backend == wgpu::Backend::Metal && !attributes.contains("force") {
+        let module = &create_shader(&ctx.device, &program);
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let _ = ctx
+            .device
+            .create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+                label: None,
+                layout: None,
+                task: None,
+                mesh: wgpu::MeshState {
+                    module,
+                    entry_point: Some("ms_main"),
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(program.format.into())],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: NonZeroU32::new(0b11),
+                cache: None,
+            });
+        let error = pollster::block_on(scope.pop()).unwrap().to_string();
+        assert!(error.contains("early_depth_test(force)"), "{error}");
+        return;
+    }
     let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
     let output = render(ctx, &program, &[draw]).await;
     for i in 0..256 {
@@ -153,17 +186,7 @@ async fn check_largest(ctx: &TestingContext, attributes: &str) {
 
 #[apply(gpu_test!)]
 pub static MESH_LARGEST_MULTIVIEW: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(
-        // A bug in Apple's driver, seen on an M3 with macOS 26.5.1. In all views but the first,
-        // fragment shaders that write to a buffer read per-primitive attributes at the wrong
-        // offset, and `p.data.x` is uninitialized. Whatever it is, record 0 has no correct write
-        // from view 1. The two tests below avoid the bug. See section 1.16 of
-        // `docs/mesh-shader-rework-plan.md`.
-        multiview_params(2).expect_fail(
-            FailureCase::backend(wgpu::Backends::METAL)
-                .panic("assertion `left == right` failed: record 0"),
-        ),
-    )
+    .parameters(multiview_params(2))
     .run_async(|ctx| async move { check_largest(&ctx, "").await });
 
 #[apply(gpu_test!)]
@@ -211,16 +234,19 @@ pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfigura
                         setPrimitive(i, P(value(i, view + 2)));
                     }
                 }
-                @mesh(triangles) @vertices(256, V) @primitives(256, P2) @workgroup_size(128)
+                // The most primitives with 3 locations, of which wgpu counts one more.
+                @mesh(triangles) @vertices(256, V) @primitives(160, P2) @workgroup_size(128)
                 fn ms_index(
                     @builtin(local_invocation_index) lid: u32,
                     @builtin(view_index) view: u32,
                 ) {
-                    setMeshOutputs(256, 256);
+                    setMeshOutputs(256, 160);
                     for (var i = lid; i < 256; i += 128) {
                         vertex(i, view);
-                        setPrimitiveIndices(i, corners(i));
-                        setPrimitive(i, P2(1000 + i, value(i, view + 2)));
+                        if i < 160 {
+                            setPrimitiveIndices(i, corners(i));
+                            setPrimitive(i, P2(1000 + i, value(i, view + 2)));
+                        }
                     }
                 }
                 @fragment
@@ -236,9 +262,9 @@ pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfigura
         };
         let value = |i: u32, view: u32| [i, i * 3 + view, i + 7, i ^ (view * 1000)];
         for with_index in [false, true] {
-            let (mesh, fragment) = match with_index {
-                false => ("ms_main", "fs_main"),
-                true => ("ms_index", "fs_index"),
+            let (mesh, fragment, primitives) = match with_index {
+                false => ("ms_main", "fs_main", 256),
+                true => ("ms_index", "fs_index", 160),
             };
             let draw = Draw::new(Geometry::mesh(mesh), fragment);
             let output = render(&ctx, &program, &[draw]).await;
@@ -246,11 +272,10 @@ pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfigura
                 println!("{fragment}, view {view}");
                 output.assert_layer(view, |x, y| {
                     let pixel = 16 * y + x;
-                    let primitive = match pixel {
-                        0 => 255,
-                        1..85 => 170 + pixel,
-                        _ => return [0; 4],
-                    };
+                    if pixel >= 85 {
+                        return [0; 4];
+                    }
+                    let primitive = pixel + (primitives - 1 - pixel) / 85 * 85;
                     let data = value(primitive, view + 2);
                     match with_index {
                         false => data,

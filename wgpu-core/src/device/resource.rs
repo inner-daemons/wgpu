@@ -5331,6 +5331,16 @@ impl Device {
                     }
                     .into());
                 }
+                if self
+                    .adapter
+                    .raw
+                    .capabilities
+                    .mesh_multiview_corrupts_per_primitive_data
+                    && mv_mask.get().count_ones() > 1
+                    && io.per_primitive_data_hazard
+                {
+                    return Err(pipeline::RenderError::MeshMultiviewDriverBug.into());
+                }
             }
         }
 

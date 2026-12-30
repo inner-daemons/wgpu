@@ -153,6 +153,7 @@ impl crate::Instance for Context {
         let capabilities = crate::Capabilities {
             limits,
             cooperative_matrix_properties: cooperative_matrix_properties(),
+            mesh_multiview_corrupts_per_primitive_data: false,
             ..CAPABILITIES
         };
 
@@ -207,6 +208,7 @@ pub const CAPABILITIES: crate::Capabilities = {
             shader_model: wgt::ShaderModel::Sm5,
         },
         cooperative_matrix_properties: Vec::new(),
+        mesh_multiview_corrupts_per_primitive_data: false,
         ray_tracing_invocation_reorder_mode: wgt::RayTracingInvocationReorderMode::None,
     }
 };

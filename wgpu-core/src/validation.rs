@@ -458,6 +458,9 @@ struct EntryPoint {
 
     /// The payload for ray tracing, if this is a ray tracing stage.
     ray_tracing_payload: Option<PayloadType>,
+
+    /// See [`StageIo::per_primitive_data_hazard`].
+    per_primitive_data_hazard: bool,
 }
 
 #[derive(Debug, Hash, PartialEq, Eq)]
@@ -1597,9 +1600,53 @@ pub struct StageIo {
     /// This is `None` if the prior stage was not a mesh shader.
     pub primitive_index: Option<bool>,
     pub ray_tracing_payload: Option<PayloadType>,
+
+    /// Whether the prior stage was a fragment shader that is affected by
+    /// [`hal::Capabilities::mesh_multiview_corrupts_per_primitive_data`].
+    pub per_primitive_data_hazard: bool,
 }
 
 impl Interface {
+    /// Return `true` if [`hal::Capabilities::mesh_multiview_corrupts_per_primitive_data`]
+    /// affects this entry point.
+    fn has_per_primitive_data_hazard(
+        ep: &EntryPoint,
+        entry_point: &naga::EntryPoint,
+        info: &naga::valid::FunctionInfo,
+        module: &naga::Module,
+    ) -> bool {
+        use naga::{valid::GlobalUse, ConservativeDepth, EarlyDepthTest};
+
+        // Whether the body uses an input doesn't matter, because the driver decides that.
+        let reads_per_primitive_data = ep.inputs.iter().any(|input| match *input {
+            Varying::UserDefined { ref iv, .. } => iv.per_primitive(),
+            Varying::BuiltIn(ref built_in) => *built_in == BuiltIn::PrimitiveIndex,
+        });
+        if entry_point.stage != naga::ShaderStage::Fragment
+            || entry_point.early_depth_test == Some(EarlyDepthTest::Force)
+            || !reads_per_primitive_data
+        {
+            return false;
+        }
+
+        // naga's MSL backend leaves out a depth that is declared as unchanged.
+        let keeps_depth = entry_point.early_depth_test
+            != Some(EarlyDepthTest::Allow {
+                conservative: ConservativeDepth::Unchanged,
+            });
+        let outputs_depth = ep.outputs.contains(&Varying::BuiltIn(BuiltIn::FragDepth));
+
+        let writes_storage = || {
+            module.global_variables.iter().any(|(handle, var)| {
+                matches!(
+                    var.space,
+                    naga::AddressSpace::Storage { .. } | naga::AddressSpace::Handle
+                ) && info[handle].intersects(GlobalUse::WRITE | GlobalUse::ATOMIC)
+            })
+        };
+        outputs_depth && keeps_depth || writes_storage()
+    }
+
     /// Build some entry point's list of inputs or outputs.
     ///
     /// Given `ty` and `binding` that describe an entry point's argument or
@@ -1830,6 +1877,8 @@ impl Interface {
                 }
             }
             ep.workgroup_storage_size = workgroup_storage_size;
+            ep.per_primitive_data_hazard =
+                Self::has_per_primitive_data_hazard(&ep, entry_point, func_info, module);
 
             for key in func_info.sampling_set.iter() {
                 ep.sampling_pairs
@@ -2540,6 +2589,7 @@ impl Interface {
                 None
             },
             ray_tracing_payload,
+            per_primitive_data_hazard: entry_point.per_primitive_data_hazard,
         })
     }
 

@@ -1903,6 +1903,9 @@ impl super::CapabilitiesQuery {
             },
             downlevel,
             cooperative_matrix_properties: self.cooperative_matrix_properties(),
+            // Seen on an M3 with macOS 26.5.1, and assumed for all other GPUs. See the note on
+            // multiview in section 1.16 of `docs/mesh-shader-rework-plan.md`.
+            mesh_multiview_corrupts_per_primitive_data: true,
             ray_tracing_invocation_reorder_mode: wgt::RayTracingInvocationReorderMode::None,
         }
     }

@@ -1113,6 +1113,7 @@ impl super::Adapter {
             },
             downlevel,
             cooperative_matrix_properties: Vec::new(),
+            mesh_multiview_corrupts_per_primitive_data: false,
             ray_tracing_invocation_reorder_mode: wgt::RayTracingInvocationReorderMode::None,
         };
 

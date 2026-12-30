@@ -195,15 +195,13 @@ pub async fn with_limits(
     }
 }
 
-/// Run all draws in one render pass.
-pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'_>]) -> Output {
-    let device = &ctx.device;
+pub fn create_shader(device: &wgpu::Device, program: &Program<'_>) -> wgpu::ShaderModule {
     let source = format!(
         "enable wgpu_mesh_shader;\n{}\n{PRELUDE}\n{}",
         program.enables, program.source
     );
     // SAFETY: Tests only turn off checks that their shaders don't depend on.
-    let shader = unsafe {
+    unsafe {
         device.create_shader_module_trusted(
             wgpu::ShaderModuleDescriptor {
                 label: None,
@@ -211,7 +209,13 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
             },
             program.checks,
         )
-    };
+    }
+}
+
+/// Run all draws in one render pass.
+pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'_>]) -> Output {
+    let device = &ctx.device;
+    let shader = create_shader(device, program);
 
     let mut initial_records = [[UNWRITTEN; 16]; RECORDS];
     initial_records.iter_mut().for_each(|record| record[0] = 0);

@@ -1036,6 +1036,7 @@ impl super::Adapter {
                     ray_tracing_pipeline_data_offset_alignment: 0,
                 },
                 cooperative_matrix_properties: Vec::new(),
+                mesh_multiview_corrupts_per_primitive_data: false,
                 ray_tracing_invocation_reorder_mode: wgt::RayTracingInvocationReorderMode::None,
             },
         })

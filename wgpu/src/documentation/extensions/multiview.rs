@@ -29,6 +29,10 @@ It also includes the additional limits
 
 These are fairly self-explanatory.
 
+On Metal, creating a mesh pipeline with two or more views fails if its fragment shader reads `@builtin(primitive_index)` or
+`@interpolate(per_primitive)` inputs and also writes to a buffer or texture or outputs a depth. A driver bug would give it wrong
+values. `@early_depth_test(force)` avoids the bug. `wgpu` can't check passthrough fragment shaders, which must not do this.
+
 Render & mesh pipeline descriptors, render pass descriptors and render bundle descriptors include new `multiview_mask` fields.
 These are used to determine which layers of an array texture are rendered to. They must match between a render pass
 and all of its used render pipelines and render bundles. A render pass whose attachments have more than one array layer

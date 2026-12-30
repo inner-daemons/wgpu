@@ -1140,6 +1140,13 @@ pub enum RenderError {
         highest_layer: u32,
         limit: u32,
     },
+    #[error(
+        "This device has a driver bug: with two or more views, a fragment shader behind a mesh shader \
+        gets wrong values of `primitive_index` and `@interpolate(per_primitive)` inputs if it also \
+        writes to a buffer or texture or outputs a depth. Use `@early_depth_test(force)` in the \
+        fragment shader, or remove its per-primitive inputs"
+    )]
+    MeshMultiviewDriverBug,
     #[error("Vertex buffer {index} stride {given} exceeds the limit {limit}")]
     VertexStrideTooLarge { index: u32, given: u32, limit: u32 },
     #[error("Vertex attribute at location {location} stride {given} exceeds the limit {limit}")]
@@ -1202,6 +1209,7 @@ impl WebGpuError for RenderError {
             | Self::DualSourceBlendingWithMultipleColorTargets { .. }
             | Self::NoTargetSpecified
             | Self::VertexAttributeStrideTooLarge { .. } => ErrorType::Validation,
+            Self::MeshMultiviewDriverBug => ErrorType::Internal,
         }
     }
 }
@@ -1421,5 +1429,228 @@ mod tests {
             finalize_passthrough_entry_point_name(&interface, Some("missing")),
             Err(validation::StageError::NoEntryPointWithName(name)) if name == "missing"
         ));
+    }
+}
+
+#[cfg(all(test, feature = "noop", feature = "wgsl"))]
+mod mesh_multiview_tests {
+    use alloc::{format, string::ToString};
+
+    use super::*;
+    use crate::{device::DeviceDescriptor, instance::Instance};
+
+    fn device_with(has_bug: bool) -> (Arc<Device>, Arc<crate::device::queue::Queue>) {
+        let instance = Instance::new(
+            "test",
+            wgt::InstanceDescriptor::new_without_display_handle(),
+            None,
+        );
+        let mut adapter = crate::limits::tests::noop_adapter();
+        adapter
+            .capabilities
+            .mesh_multiview_corrupts_per_primitive_data = has_bug;
+        // SAFETY: the adapter comes from the noop backend.
+        let adapter = unsafe { instance.create_adapter_from_hal(adapter) };
+        adapter
+            .request_device(&DeviceDescriptor {
+                required_features: wgt::Features::EXPERIMENTAL_MESH_SHADER
+                    | wgt::Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW
+                    | wgt::Features::MULTIVIEW
+                    | wgt::Features::SELECTIVE_MULTIVIEW
+                    | wgt::Features::PRIMITIVE_INDEX
+                    | wgt::Features::SHADER_EARLY_DEPTH_TEST
+                    | wgt::Features::TEXTURE_ATOMIC,
+                required_limits: wgt::Limits {
+                    max_multiview_view_count: 4,
+                    max_mesh_multiview_view_count: 4,
+                    ..wgt::Limits::defaults().using_recommended_minimum_mesh_shader_values()
+                },
+                // SAFETY: the noop backend does not execute anything.
+                experimental_features: unsafe { wgt::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    fn create(
+        device: &Arc<Device>,
+        fragment: &str,
+        multiview_mask: u32,
+    ) -> Result<Arc<RenderPipeline>, CreatePipelineError> {
+        let source = format!(
+            "enable primitive_index;
+            enable wgpu_mesh_shader;
+            struct V {{
+                @builtin(position) position: vec4f,
+                @location(0) @interpolate(flat) flat_: u32,
+            }}
+            struct P {{
+                @builtin(primitive_index) index: u32,
+                @location(1) @interpolate(per_primitive) data: u32,
+            }}
+            @mesh(triangles) @vertices(3, V) @primitives(1, P) @workgroup_size(1)
+            fn ms() {{ setMeshOutputs(0, 0); }}
+
+            @group(0) @binding(0) var<storage, read_write> buffer: array<atomic<u32>>;
+            @group(0) @binding(1) var texture: texture_storage_2d<r32uint, write>;
+            @group(0) @binding(2) var atomics: texture_storage_2d<r32uint, atomic>;
+            @group(0) @binding(3) var<uniform> uniforms: vec4u;
+            var<private> private_: u32;
+            struct Depth {{ @builtin(frag_depth) depth: f32 }}
+            fn write_buffer(value: u32) {{ atomicStore(&buffer[0], value); }}
+            fn write_pointer(p: ptr<function, u32>) {{ *p = 1u; }}
+            fn write_texture() {{ textureStore(texture, vec2(0), vec4(1u)); }}
+            fn write_storage(p: ptr<storage, array<atomic<u32>>, read_write>) {{
+                atomicStore(&(*p)[0], 1u);
+            }}
+            {fragment}"
+        );
+        let module = device.create_shader_module(
+            &ShaderModuleDescriptor {
+                label: None,
+                runtime_checks: wgt::ShaderRuntimeChecks::checked(),
+            },
+            ShaderModuleSource::Wgsl(source.into()),
+        );
+        let stage = || ProgrammableStageDescriptor {
+            module: module.clone(),
+            entry_point: None,
+            constants: Default::default(),
+            zero_initialize_workgroup_memory: true,
+        };
+        device.create_render_pipeline_or_error(ResolvedGeneralRenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: RenderPipelineVertexProcessor::Mesh(None, MeshState { stage: stage() }),
+            primitive: wgt::PrimitiveState::default(),
+            depth_stencil: Some(wgt::DepthStencilState {
+                format: wgt::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgt::CompareFunction::Always),
+                stencil: wgt::StencilState::default(),
+                bias: wgt::DepthBiasState::default(),
+            }),
+            multisample: wgt::MultisampleState::default(),
+            fragment: Some(FragmentState {
+                stage: stage(),
+                targets: Cow::Borrowed(&[]),
+            }),
+            multiview_mask: NonZeroU32::new(multiview_mask),
+            cache: None,
+        })
+    }
+
+    /// See section 1.16 of `docs/mesh-shader-rework-plan.md`.
+    #[test]
+    fn mesh_multiview_driver_bug() {
+        let (affected, _queue) = device_with(true);
+        let (other, _queue) = device_with(false);
+
+        const INDEX: &str = "@builtin(primitive_index) index: u32";
+        const DATA: &str = "@location(1) @interpolate(per_primitive) data: u32";
+        const FLAT: &str = "@location(0) @interpolate(flat) flat_: u32";
+        let check = |attributes: &str, input: &str, result: &str, body: &str, is_affected: bool| {
+            let fragment = format!("@fragment {attributes} fn fs({input}) {result} {{ {body} }}");
+            for (mask, has_two_views) in [
+                (0, false),
+                (0b1, false),
+                (0b10, false),
+                (0b11, true),
+                (0b101, true),
+            ] {
+                create(&other, &fragment, mask).unwrap();
+                match create(&affected, &fragment, mask) {
+                    Ok(_) => assert!(!(is_affected && has_two_views), "{mask}: {fragment}"),
+                    Err(error) => {
+                        assert!(is_affected && has_two_views, "{mask}: {fragment}, {error}");
+                        assert_eq!(error.webgpu_error_type(), ErrorType::Internal);
+                        let error = error.to_string();
+                        assert!(error.contains("early_depth_test(force)"), "{error}");
+                    }
+                }
+            }
+        };
+
+        let depth = "-> Depth";
+        let return_depth = "return Depth(0.5);";
+        let force = "@early_depth_test(force)";
+        for input in [INDEX, DATA, &format!("{INDEX}, {DATA}")] {
+            for body in [
+                "atomicStore(&buffer[0], 1u);",
+                "atomicAdd(&buffer[0], 1u);",
+                "write_buffer(1u);",
+                "textureStore(texture, vec2(0), vec4(1u));",
+                "textureAtomicAdd(atomics, vec2(0), 1u);",
+                "write_texture();",
+                "write_storage(&buffer);",
+                "if uniforms.x == 1 { write_buffer(1u); }",
+            ] {
+                check("", input, "", body, true);
+                check("@early_depth_test(less_equal)", input, "", body, true);
+                check("@early_depth_test(unchanged)", input, "", body, true);
+                check(force, input, "", body, false);
+                check("", FLAT, "", body, false);
+                check("", input, depth, &format!("{body} {return_depth}"), true);
+                check(
+                    force,
+                    input,
+                    depth,
+                    &format!("{body} {return_depth}"),
+                    false,
+                );
+            }
+
+            check("", input, depth, return_depth, true);
+            check(
+                "@early_depth_test(less_equal)",
+                input,
+                depth,
+                return_depth,
+                true,
+            );
+            check(
+                "@early_depth_test(unchanged)",
+                input,
+                depth,
+                return_depth,
+                false,
+            );
+            check(force, input, depth, return_depth, false);
+
+            for body in [
+                "",
+                "_ = atomicLoad(&buffer[0]);",
+                "_ = arrayLength(&buffer);",
+                "_ = textureDimensions(texture);",
+                "_ = uniforms.x;",
+                "private_ = 1u; discard;",
+                "var a: u32; write_pointer(&a);",
+            ] {
+                check("", input, "", body, false);
+            }
+            check(
+                "",
+                input,
+                "-> @location(0) vec4u",
+                "return vec4(1u);",
+                false,
+            );
+            check(
+                "",
+                input,
+                "-> @builtin(sample_mask) u32",
+                "return 1u;",
+                false,
+            );
+        }
+        check("", FLAT, depth, return_depth, false);
+
+        // Another entry point and a function that isn't called don't matter.
+        let unused = format!(
+            "fn unused() {{ write_buffer(1u); }}
+            @compute @workgroup_size(1) fn other() {{ write_buffer(1u); }}
+            @fragment fn fs({DATA}) {{}}"
+        );
+        create(&affected, &unused, 0b11).unwrap();
     }
 }

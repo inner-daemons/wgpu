@@ -2345,6 +2345,14 @@ pub struct Capabilities {
     /// Empty if cooperative matrices are not supported.
     pub cooperative_matrix_properties: Vec<wgt::CooperativeMatrixProperties>,
 
+    /// Whether a driver bug makes fragment shaders read wrong and uninitialized
+    /// per-primitive data.
+    ///
+    /// This happens behind a mesh shader, with two or more views, if the fragment
+    /// shader also writes to a buffer or texture or outputs a depth, without
+    /// [`naga::ir::EarlyDepthTest::Force`]. Callers must not create such pipelines.
+    pub mesh_multiview_corrupts_per_primitive_data: bool,
+
     /// Whether the implementation reports that it is likely to reorder ray tracing invocations.
     ///
     /// [`None`] if [`Features::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER`] is not supported.
