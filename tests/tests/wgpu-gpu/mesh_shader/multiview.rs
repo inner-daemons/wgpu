@@ -10,6 +10,8 @@ use super::harness::{mesh_params, render, Draw, Geometry, Program, UNWRITTEN};
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
         MESH_LARGEST_MULTIVIEW,
+        MESH_LARGEST_MULTIVIEW_EARLY_TESTS,
+        MESH_LARGEST_MULTIVIEW_COLOR,
         MESH_TWO_VIEWS,
         MESH_THREE_VIEWS,
         MESH_EIGHT_VIEWS,
@@ -100,30 +102,102 @@ pub static MESH_EIGHT_VIEWS: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(multiview_params(8))
     .run_async(|ctx| async move { check_views(&ctx, 8).await });
 
-/// V19
+/// V19. `attributes` are those of the fragment shader.
+async fn check_largest(ctx: &TestingContext, attributes: &str) {
+    let source = format!(
+        "
+        struct V {{
+            @builtin(position) position: vec4<f32>,
+            @location(0) @interpolate(flat, first) data: vec4<u32>,
+        }}
+        struct P {{ @location(1) @interpolate(per_primitive) data: vec4<u32> }}
+
+        fn value(i: u32, view: u32) -> vec4<u32> {{
+            return vec4(i, i * 3 + view, ~i, i ^ (view * 1000));
+        }}
+        @mesh(triangles) @vertices(256, V) @primitives(256, P) @workgroup_size(128)
+        fn ms_main(
+            @builtin(local_invocation_index) lid: u32,
+            @builtin(view_index) view: u32,
+        ) {{
+            setMeshOutputs(256, 256);
+            for (var i = lid; i < 256; i += 128) {{
+                setVertex(i, V(ring(i, 256), value(i, view)));
+                setPrimitiveIndices(i, vec3(
+                    i, ring_corner(i, 1, 256), ring_corner(i, 2, 256)));
+                setPrimitive(i, P(value(i, view + 2)));
+            }}
+        }}
+        @fragment {attributes}
+        fn fs_main(v: V, p: P, @builtin(view_index) view: u32) -> @location(0) vec4<u32> {{
+            let i = p.data.x;
+            if any(v.data != value(i, view)) || any(p.data != value(i, view + 2)) {{
+                atomicStore(&records[i][3], 1);
+            }}
+            atomicStore(&records[i][1 + view], 1);
+            atomicAdd(&records[i][0], 1);
+            return vec4(1);
+        }}"
+    );
+    let program = Program {
+        source: &source,
+        views: 2,
+        ..Default::default()
+    };
+    let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+    let output = render(ctx, &program, &[draw]).await;
+    for i in 0..256 {
+        output.assert_record(i, &[1, 1, UNWRITTEN]);
+    }
+}
+
 #[apply(gpu_test!)]
 pub static MESH_LARGEST_MULTIVIEW: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(
-        // On an M3 with macOS 26.5.1, fragment shaders read per-primitive attributes at the wrong
-        // offset in all views but the first. See section 1.16 of
+        // A bug in Apple's driver, seen on an M3 with macOS 26.5.1. In all views but the first,
+        // fragment shaders that write to a buffer read per-primitive attributes at the wrong
+        // offset. The two tests below avoid it. See section 1.16 of
         // `docs/mesh-shader-rework-plan.md`.
         multiview_params(2).expect_fail(
             FailureCase::backend(wgpu::Backends::METAL)
                 .panic("assertion `left == right` failed: record 0"),
         ),
     )
+    .run_async(|ctx| async move { check_largest(&ctx, "").await });
+
+#[apply(gpu_test!)]
+pub static MESH_LARGEST_MULTIVIEW_EARLY_TESTS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(multiview_params(2).features(wgpu::Features::SHADER_EARLY_DEPTH_TEST))
+    .run_async(|ctx| async move { check_largest(&ctx, "@early_depth_test(force)").await });
+
+/// V19 with fragment shaders that only write a color. They don't read `view_index`, because
+/// Metal's compiler can crash if they also read per-primitive data.
+#[apply(gpu_test!)]
+pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(multiview_params(2).features(wgpu::Features::PRIMITIVE_INDEX))
     .run_async(|ctx| async move {
         let program = Program {
+            enables: "enable primitive_index;",
             source: "
                 struct V {
                     @builtin(position) position: vec4<f32>,
                     @location(0) @interpolate(flat, first) data: vec4<u32>,
                 }
                 struct P { @location(1) @interpolate(per_primitive) data: vec4<u32> }
+                struct P2 {
+                    @builtin(primitive_index) index: u32,
+                    @location(1) @interpolate(per_primitive) data: vec4<u32>,
+                }
 
                 fn value(i: u32, view: u32) -> vec4<u32> {
-                    return vec4(i, i * 3 + view, ~i, i ^ (view * 1000));
+                    return vec4(i, i * 3 + view, i + 7, i ^ (view * 1000));
                 }
+                fn vertex(i: u32, view: u32) {
+                    setVertex(i, V(pixel_corner(i / 3, i % 3), value(i / 3, view)));
+                }
+                // The last primitive of each pixel stays visible.
+                fn corners(i: u32) -> vec3<u32> { return i % 85 * 3 + vec3(0, 1, 2); }
+
                 @mesh(triangles) @vertices(256, V) @primitives(256, P) @workgroup_size(128)
                 fn ms_main(
                     @builtin(local_invocation_index) lid: u32,
@@ -131,28 +205,57 @@ pub static MESH_LARGEST_MULTIVIEW: GpuTestConfiguration = GpuTestConfiguration::
                 ) {
                     setMeshOutputs(256, 256);
                     for (var i = lid; i < 256; i += 128) {
-                        setVertex(i, V(ring(i, 256), value(i, view)));
-                        setPrimitiveIndices(i, vec3(
-                            i, ring_corner(i, 1, 256), ring_corner(i, 2, 256)));
+                        vertex(i, view);
+                        setPrimitiveIndices(i, corners(i));
                         setPrimitive(i, P(value(i, view + 2)));
                     }
                 }
-                @fragment
-                fn fs_main(v: V, p: P, @builtin(view_index) view: u32) -> @location(0) vec4<u32> {
-                    let i = p.data.x;
-                    if any(v.data != value(i, view)) || any(p.data != value(i, view + 2)) {
-                        atomicStore(&records[i][3], 1);
+                @mesh(triangles) @vertices(256, V) @primitives(256, P2) @workgroup_size(128)
+                fn ms_index(
+                    @builtin(local_invocation_index) lid: u32,
+                    @builtin(view_index) view: u32,
+                ) {
+                    setMeshOutputs(256, 256);
+                    for (var i = lid; i < 256; i += 128) {
+                        vertex(i, view);
+                        setPrimitiveIndices(i, corners(i));
+                        setPrimitive(i, P2(1000 + i, value(i, view + 2)));
                     }
-                    atomicStore(&records[i][1 + view], 1);
-                    atomicAdd(&records[i][0], 1);
-                    return vec4(1);
+                }
+                @fragment
+                fn fs_main(p: P) -> @location(0) vec4<u32> { return p.data; }
+                @fragment
+                fn fs_index(
+                    v: V, p: P, @builtin(primitive_index) index: u32,
+                ) -> @location(0) vec4<u32> {
+                    return vec4(index, v.data.y, p.data.yw);
                 }",
             views: 2,
             ..Default::default()
         };
-        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
-        let output = render(&ctx, &program, &[draw]).await;
-        for i in 0..256 {
-            output.assert_record(i, &[1, 1, UNWRITTEN]);
+        let value = |i: u32, view: u32| [i, i * 3 + view, i + 7, i ^ (view * 1000)];
+        for with_index in [false, true] {
+            let (mesh, fragment) = match with_index {
+                false => ("ms_main", "fs_main"),
+                true => ("ms_index", "fs_index"),
+            };
+            let draw = Draw::new(Geometry::mesh(mesh), fragment);
+            let output = render(&ctx, &program, &[draw]).await;
+            for view in 0..2 {
+                println!("{fragment}, view {view}");
+                output.assert_layer(view, |x, y| {
+                    let pixel = 16 * y + x;
+                    let primitive = match pixel {
+                        0 => 255,
+                        1..85 => 170 + pixel,
+                        _ => return [0; 4],
+                    };
+                    let data = value(primitive, view + 2);
+                    match with_index {
+                        false => data,
+                        true => [1000 + primitive, value(pixel, view)[1], data[1], data[3]],
+                    }
+                });
+            }
         }
     });
