@@ -1,6 +1,8 @@
 //! Mesh outputs can't be read back, so fragment shaders write what they receive to
 //! a storage buffer, or to the color target.
 
+use core::num::NonZeroU32;
+
 use wgpu::util::DeviceExt;
 use wgpu_test::{image::ReadbackBuffers, FailureCase, TestParameters, TestingContext};
 
@@ -51,7 +53,7 @@ pub fn mesh_params() -> TestParameters {
         .features(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
         .downlevel_flags(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
         .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values())
-        // Not tried yet. Step 8 of the plan does that, together with Metal.
+        // Untested: version 1.4.363 of the SDK's driver doesn't have `VK_EXT_mesh_shader`.
         .skip(FailureCase::kosmic_krisp())
 }
 
@@ -62,6 +64,8 @@ pub struct Program<'a> {
     pub checks: wgpu::ShaderRuntimeChecks,
     pub topology: wgpu::PrimitiveTopology,
     pub format: wgpu::TextureFormat,
+    /// The number of layers of the color target. More than one makes it a multiview pass.
+    pub views: u32,
 }
 
 impl Default for Program<'_> {
@@ -72,6 +76,7 @@ impl Default for Program<'_> {
             checks: wgpu::ShaderRuntimeChecks::checked(),
             topology: wgpu::PrimitiveTopology::TriangleList,
             format: wgpu::TextureFormat::Rgba32Uint,
+            views: 1,
         }
     }
 }
@@ -122,7 +127,7 @@ impl<'a> Draw<'a> {
 
 pub struct Output {
     pub records: Vec<Record>,
-    /// The color target, row by row. Pixels start as zero.
+    /// The color target, layer by layer and row by row. Pixels start as zero.
     pub pixels: Vec<[u32; 4]>,
 }
 
@@ -151,12 +156,39 @@ impl Output {
 
     #[track_caller]
     pub fn assert_pixels(&self, expected: impl Fn(u32, u32) -> [u32; 4]) {
+        self.assert_layer(0, expected);
+    }
+
+    #[track_caller]
+    pub fn assert_layer(&self, layer: u32, expected: impl Fn(u32, u32) -> [u32; 4]) {
         for y in 0..SIZE {
             for x in 0..SIZE {
-                let pixel = self.pixels[(y * SIZE + x) as usize];
-                assert_eq!(pixel, expected(x, y), "pixel ({x}, {y})");
+                let pixel = self.pixels[((layer * SIZE + y) * SIZE + x) as usize];
+                assert_eq!(pixel, expected(x, y), "pixel ({x}, {y}) of layer {layer}");
             }
         }
+    }
+}
+
+/// Create another device, with the limits that `raise` changes. Its second argument has those of
+/// the adapter.
+pub async fn with_limits(
+    ctx: &TestingContext,
+    raise: impl FnOnce(&mut wgpu::Limits, wgpu::Limits),
+) -> TestingContext {
+    let mut limits = ctx.device_limits.clone();
+    raise(&mut limits, ctx.adapter.limits());
+    let (device, queue) =
+        wgpu_test::initialize_device(&ctx.adapter, ctx.device_features, limits.clone()).await;
+    TestingContext {
+        instance: ctx.instance.clone(),
+        adapter: ctx.adapter.clone(),
+        adapter_info: ctx.adapter_info.clone(),
+        adapter_downlevel_capabilities: ctx.adapter_downlevel_capabilities.clone(),
+        device,
+        device_features: ctx.device_features,
+        device_limits: limits,
+        queue,
     }
 }
 
@@ -197,7 +229,7 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
         size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: program.views,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -208,6 +240,10 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
         texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
+    let multiview_mask = match program.views {
+        1 => None,
+        views => NonZeroU32::new((1 << views) - 1),
+    };
     let texture_readback = ReadbackBuffers::new(device, &texture);
 
     let buffer_entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
@@ -255,6 +291,7 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            multiview_mask,
             ..Default::default()
         });
         for draw in draws {
@@ -311,7 +348,7 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                         primitive,
                         depth_stencil: None,
                         multisample: Default::default(),
-                        multiview_mask: None,
+                        multiview_mask,
                         cache: None,
                     });
                     pass.set_pipeline(&pipeline);
@@ -331,7 +368,7 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                         primitive,
                         depth_stencil: None,
                         multisample: Default::default(),
-                        multiview_mask: None,
+                        multiview_mask,
                         cache: None,
                     });
                     pass.set_pipeline(&pipeline);

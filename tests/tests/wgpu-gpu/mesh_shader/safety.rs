@@ -5,7 +5,7 @@ use wgpu_test::{apply, gpu_test, GpuTestConfiguration, GpuTestInitializer};
 
 use super::{
     basic::check_ring,
-    harness::{mesh_params, render, Draw, Geometry, Program},
+    harness::{mesh_params, render, Draw, Geometry, Program, UNWRITTEN},
 };
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
@@ -197,6 +197,10 @@ pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguratio
                 }
                 @fragment
                 fn fs_main(v: V, p: PrimitiveInput) -> @location(0) vec4<u32> {
+                    // Several workgroups draw this primitive.
+                    if (v.id & 1) == 1 && (any(p.a != vec4(0)) || any(p.b != vec4(0.0))) {
+                        atomicStore(&records[v.id][9], 1);
+                    }
                     for (var i = 0u; i < 4; i++) {
                         atomicStore(&records[v.id][1 + i], p.a[i]);
                         atomicStore(&records[v.id][5 + i], bitcast<u32>(p.b[i]));
@@ -207,23 +211,26 @@ pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguratio
             checks,
             ..Default::default()
         };
-        let dirty = Geometry::Mesh {
-            task: None,
-            mesh: "ms_dirty",
-            grid: [16, 1, 1],
-        };
-        let draws = [
-            Draw::new(dirty, "fs_dirty"),
-            Draw::new(Geometry::mesh("ms_main"), "fs_main"),
-        ];
-        for checks in [ShaderRuntimeChecks::checked(), NO_OUTPUT_CHECKS] {
-            let output = render(&ctx, &program(checks), &draws).await;
-            for i in 0..256 {
-                let (a, b) = match i % 2 {
-                    0 => (i as u32 + 1, 1f32.to_bits()),
-                    _ => (0, 0),
-                };
-                output.assert_record(i, &[a, a, a, a, b, b, b, b]);
+        // On an M3, leftovers only showed up with this many workgroups.
+        for (dirty_workgroups, workgroups) in [(16, 1), (1000, 64)] {
+            let geometry = |mesh, count| Geometry::Mesh {
+                task: None,
+                mesh,
+                grid: [count, 1, 1],
+            };
+            let draws = [
+                Draw::new(geometry("ms_dirty", dirty_workgroups), "fs_dirty"),
+                Draw::new(geometry("ms_main", workgroups), "fs_main"),
+            ];
+            for checks in [ShaderRuntimeChecks::checked(), NO_OUTPUT_CHECKS] {
+                let output = render(&ctx, &program(checks), &draws).await;
+                for i in 0..256 {
+                    let (a, b) = match i % 2 {
+                        0 => (i as u32 + 1, 1f32.to_bits()),
+                        _ => (0, 0),
+                    };
+                    output.assert_record(i, &[a, a, a, a, b, b, b, b, UNWRITTEN]);
+                }
             }
         }
     });

@@ -1,10 +1,10 @@
-//! Task payloads that D3D12 needs its own code for
+//! Task payloads that a backend needs its own code for
 
 use wgpu_test::{
     apply, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestingContext,
 };
 
-use super::harness::{mesh_params, render, Draw, Geometry, Program};
+use super::harness::{mesh_params, render, Draw, Geometry, Program, RECORDS, UNWRITTEN};
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
@@ -13,6 +13,8 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_SMALL_PAYLOADS_F16,
         MESH_LARGEST_PAYLOAD,
         MESH_TASK_NUM_WORKGROUPS,
+        MESH_PAYLOAD_COMPONENTS,
+        MESH_PAYLOAD_COMPONENTS_F16,
     ]);
 }
 
@@ -320,3 +322,118 @@ pub static MESH_TASK_NUM_WORKGROUPS: GpuTestConfiguration = GpuTestConfiguration
             _ => [0; 4],
         });
     });
+
+/// Every invocation stores to other components of the same vectors and matrices. A store that
+/// writes the whole vector loses those of others.
+async fn check_component_stores(ctx: &TestingContext, enables: &str, scalar: &str) {
+    let source = format!(
+        "
+        struct Payload {{
+            v4: vec4<{scalar}>,
+            v3: vec3<{scalar}>,
+            after: {scalar},
+            v2: vec2<{scalar}>,
+            v3s: array<vec3<{scalar}>, 5>,
+            v2s: array<vec2<{scalar}>, 5>,
+            m33: mat3x3<{scalar}>,
+            m43s: array<mat4x3<{scalar}>, 2>,
+            m22s: array<mat2x2<{scalar}>, 2>,
+            m34: mat3x4<{scalar}>,
+        }}
+        struct V {{ @builtin(position) position: vec4<f32> }}
+        struct P {{ @location(0) @interpolate(per_primitive) data: vec3<u32> }}
+        var<task_payload> payload: Payload;
+
+        fn value(task: u32, i: u32) -> {scalar} {{ return {scalar}((task * 7 + i) % 1021 + 1); }}
+
+        @task @payload(payload) @workgroup_size(94)
+        fn ts_main(
+            @builtin(local_invocation_index) lid: u32,
+            @builtin(workgroup_id) id: vec3<u32>,
+        ) {{
+            let x = value(id.x, lid);
+            if lid < 4 {{ payload.v4[lid] = x; }}
+            if lid == 4 {{ payload.v3.x = x; }}
+            if lid == 5 {{ payload.v3.y = x; }}
+            if lid == 6 {{ payload.v3.z = x; }}
+            if lid == 7 {{ payload.after = x; }}
+            if lid >= 8 && lid < 10 {{ payload.v2[lid - 8] = x; }}
+            if lid >= 10 && lid < 25 {{ let k = lid - 10; payload.v3s[k / 3][k % 3] = x; }}
+            if lid >= 25 && lid < 35 {{ let k = lid - 25; payload.v2s[k / 2][k % 2] = x; }}
+            if lid >= 35 && lid < 44 {{ let k = lid - 35; payload.m33[k / 3][k % 3] = x; }}
+            if lid >= 44 && lid < 68 {{
+                let k = lid - 44;
+                payload.m43s[k / 12][k / 3 % 4][k % 3] = x;
+            }}
+            if lid >= 68 && lid < 76 {{
+                let k = lid - 68;
+                payload.m22s[k / 4][k / 2 % 2][k % 2] = x;
+            }}
+            if lid >= 76 && lid < 88 {{ let k = lid - 76; payload.m34[k / 4][k % 4] = x; }}
+            emitMeshTasks(1, 1, 1);
+        }}
+
+        fn load(i: u32) -> {scalar} {{
+            if i < 4 {{ return payload.v4[i]; }}
+            if i < 7 {{ return payload.v3[i - 4]; }}
+            if i == 7 {{ return payload.after; }}
+            if i < 10 {{ return payload.v2[i - 8]; }}
+            if i < 25 {{ let k = i - 10; return payload.v3s[k / 3][k % 3]; }}
+            if i < 35 {{ let k = i - 25; return payload.v2s[k / 2][k % 2]; }}
+            if i < 44 {{ let k = i - 35; return payload.m33[k / 3][k % 3]; }}
+            if i < 68 {{ let k = i - 44; return payload.m43s[k / 12][k / 3 % 4][k % 3]; }}
+            if i < 76 {{ let k = i - 68; return payload.m22s[k / 4][k / 2 % 2][k % 2]; }}
+            let k = i - 76;
+            return payload.m34[k / 4][k % 4];
+        }}
+        @mesh(triangles) @vertices(3, V) @primitives(1, P) @payload(payload) @workgroup_size(1)
+        fn ms_main() {{
+            setMeshOutputs(3, 1);
+            // The values are consecutive, so any of them tells which workgroup this is.
+            var wrong = 0u;
+            var last = 100u;
+            for (var i = 1u; i < 88; i++) {{
+                let difference = (u32(load(i)) + 1021 - u32(load(0))) % 1021;
+                if difference != i {{ wrong++; last = i; }}
+            }}
+            let index = u32(load(0)) % 256;
+            for (var i = 0u; i < 3; i++) {{ setVertex(i, V(pixel_corner(index, i))); }}
+            setPrimitiveIndices(0, vec3(0, 1, 2));
+            setPrimitive(0, P(vec3(index, wrong, last)));
+        }}
+        @fragment
+        fn fs_main(p: P) -> @location(0) vec4<u32> {{
+            if p.data.y != 0 {{ atomicStore(&records[p.data.x][1], p.data.z); }}
+            atomicAdd(&records[p.data.x][0], 1);
+            return vec4(1);
+        }}"
+    );
+    let program = Program {
+        enables,
+        source: &source,
+        ..Default::default()
+    };
+    let geometry = Geometry::Mesh {
+        task: Some("ts_main"),
+        mesh: "ms_main",
+        grid: [1021, 1, 1],
+    };
+    let output = render(ctx, &program, &[Draw::new(geometry, "fs_main")]).await;
+    let hits: u32 = output.records.iter().map(|record| record[0]).sum();
+    let wrong: Vec<_> = output.records.iter().map(|record| record[1]).collect();
+    assert_eq!(hits, 1021);
+    assert_eq!(
+        wrong, [UNWRITTEN; RECORDS],
+        "{scalar}: component of a wrong value"
+    );
+}
+
+#[apply(gpu_test!)]
+pub static MESH_PAYLOAD_COMPONENTS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move { check_component_stores(&ctx, "", "f32").await });
+
+#[apply(gpu_test!)]
+pub static MESH_PAYLOAD_COMPONENTS_F16: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params().features(wgpu::Features::SHADER_F16))
+    .run_async(|ctx| async move { check_component_stores(&ctx, "enable f16;", "f16").await });

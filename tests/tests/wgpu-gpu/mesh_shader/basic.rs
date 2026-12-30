@@ -590,7 +590,11 @@ pub static MESH_PAYLOAD_STARTS_ZEROED: GpuTestConfiguration = GpuTestConfigurati
                 };
                 Draw::new(geometry, fragment)
             };
-            let draws = [draw("ts_dirty", "fs_dirty", 64), draw(task, "fs_main", 1)];
+            // On an M3, leftovers only showed up with this many workgroups.
+            let draws = [
+                draw("ts_dirty", "fs_dirty", 4096),
+                draw(task, "fs_main", 256),
+            ];
             let output = render(&ctx, &program, &draws).await;
             output.assert_record(0, &first_words);
             for i in 1..16 {
