@@ -81,16 +81,22 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     return load_vertex(index / MAX_VERTICES, index % MAX_VERTICES);
 }
 
-fn shade(vertex: VertexOutput, tint: vec4<f32>) -> vec4<f32> {
-    return vertex.color * tint + vertex.normal * 0.25;
+fn shade(normal: vec4<f32>, color: vec4<f32>, tint: vec4<f32>) -> vec4<f32> {
+    return color * tint + normal * 0.25;
 }
 
 @fragment
 fn fs_mesh(vertex: VertexOutput, primitive: PrimitiveOutput) -> @location(0) vec4<f32> {
-    return shade(vertex, primitive.tint);
+    return shade(vertex.normal, vertex.color, primitive.tint);
 }
 
+// Without the position, because naga's HLSL puts `primitive_index` before it, which D3D12 rejects.
 @fragment
-fn fs_vertex(vertex: VertexOutput, @builtin(primitive_index) index: u32) -> @location(0) vec4<f32> {
-    return shade(vertex, triangle_tint(index / MAX_TRIANGLES, index % MAX_TRIANGLES));
+fn fs_vertex(
+    @location(0) normal: vec4<f32>,
+    @location(1) color: vec4<f32>,
+    @builtin(primitive_index) index: u32,
+) -> @location(0) vec4<f32> {
+    let tint = triangle_tint(index / MAX_TRIANGLES, index % MAX_TRIANGLES);
+    return shade(normal, color, tint);
 }
