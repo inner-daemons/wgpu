@@ -40,7 +40,11 @@ pub static MESH_CHECKS_OFF: GpuTestConfiguration = GpuTestConfiguration::new()
             NO_OUTPUT_CHECKS,
             NO_ZERO_INIT,
             NO_TASK_CHECKS,
-            ShaderRuntimeChecks::unchecked(),
+            ShaderRuntimeChecks {
+                // A bug must not hang the GPU.
+                force_loop_bounding: true,
+                ..ShaderRuntimeChecks::unchecked()
+            },
         ] {
             for has_task in [false, true] {
                 check_ring(&ctx, checks, has_task, [64, 124], 1).await;

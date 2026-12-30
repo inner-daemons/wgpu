@@ -51,9 +51,6 @@ pub fn mesh_params() -> TestParameters {
         .features(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
         .downlevel_flags(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
         .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values())
-        // naga can't write mesh shaders in MSL yet. Step 8 of
-        // `docs/mesh-shader-rework-plan.md` removes this.
-        .skip(FailureCase::backend(wgpu::Backends::METAL))
         // Not tried yet. Step 8 of the plan does that, together with Metal.
         .skip(FailureCase::kosmic_krisp())
 }
@@ -352,7 +349,13 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
     ctx.async_poll(wgpu::PollType::wait_indefinitely())
         .await
         .unwrap();
-    let records = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
+    let records: Vec<Record> = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
+    // The readback buffer stays zero if the GPU doesn't finish the commands, which wgpu doesn't
+    // report on Metal.
+    assert!(
+        records.as_flattened().contains(&UNWRITTEN),
+        "the submission failed"
+    );
     let pixels = texture_readback
         .retrieve(ctx, wgpu::TextureAspect::All)
         .await;
