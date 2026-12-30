@@ -70,6 +70,7 @@ pub(super) struct MeshOutputs {
 }
 
 /// A matrix in a payload, or a part of it.
+#[derive(Clone, Copy)]
 struct PayloadMatrix {
     location: MatrixLocation,
     columns: VectorSize,
@@ -79,6 +80,7 @@ struct PayloadMatrix {
     row: Option<Index>,
 }
 
+#[derive(Clone, Copy)]
 enum MatrixLocation {
     /// An HLSL matrix.
     Native(Handle<Expression>),
@@ -487,6 +489,17 @@ impl<W: Write> super::Writer<'_, W> {
         }
         let name = self.namer.call("value");
         write!(self.out, "{level}const ")?;
+        // DXC transposes the matrices of an array if only one side is `row_major`, as
+        // members of structures are. `write_expr` converts a `matCx2` to the native type.
+        if matches!(
+            *func_ctx.resolve_type(value, &module.types),
+            TypeInner::Array { .. }
+        ) && self
+            .get_struct_array_matrix(module, value, func_ctx, false)
+            .is_some_and(|matrix| matrix.rows != VectorSize::Bi)
+        {
+            write!(self.out, "row_major ")?;
+        }
         match func_ctx.info[value].ty {
             proc::TypeResolution::Handle(ty) => self.write_type(module, ty)?,
             proc::TypeResolution::Value(ref inner) => self.write_value_type(module, inner)?,
@@ -655,6 +668,58 @@ impl<W: Write> super::Writer<'_, W> {
         Ok(())
     }
 
+    /// Store `value` in a column of `matrix`, or in the component of it that `matrix`
+    /// refers to. `row` is the variable with that component's index, if there is one.
+    fn write_payload_matrix_store(
+        &mut self,
+        module: &Module,
+        matrix: &PayloadMatrix,
+        column: u8,
+        row: Option<&str>,
+        value: &str,
+        func_ctx: &back::FunctionCtx<'_>,
+    ) -> BackendResult {
+        let Some(row) = row else {
+            self.write_payload_matrix_column(module, matrix, column, func_ctx)?;
+            write!(self.out, " = {value};")?;
+            return Ok(());
+        };
+        let last = matrix.rows as u8 - 1;
+        for component in 0..=last {
+            if component != last {
+                write!(self.out, "if ({row} == {component}u) ")?;
+            }
+            let part = PayloadMatrix {
+                row: Some(Index::Static(component.into())),
+                ..*matrix
+            };
+            write!(self.out, "{{ ")?;
+            self.write_payload_matrix_column(module, &part, column, func_ctx)?;
+            write!(self.out, " = {value}; }}")?;
+            if component != last {
+                write!(self.out, " else ")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Declare a variable with the index `index`, limited to `max`.
+    fn write_payload_index_to_local(
+        &mut self,
+        module: &Module,
+        name: &str,
+        index: Handle<Expression>,
+        max: u8,
+        func_ctx: &back::FunctionCtx<'_>,
+        level: back::Level,
+    ) -> Result<String, Error> {
+        let name = self.namer.call(name);
+        write!(self.out, "{level}const uint {name} = min(uint(")?;
+        self.write_expr(module, index, func_ctx)?;
+        writeln!(self.out, "), {max}u);")?;
+        Ok(name)
+    }
+
     /// Write a load of a scalar, vector or matrix behind `pointer` if it needs
     /// special treatment, and return whether it did.
     pub(super) fn try_write_payload_load(
@@ -758,9 +823,32 @@ impl<W: Write> super::Writer<'_, W> {
             return Ok(false);
         };
         let last = matrix.columns as u8 - 1;
+        let column = match matrix.column {
+            Some(Index::Expression(index)) => Some(
+                self.write_payload_index_to_local(module, "column", index, last, func_ctx, level)?,
+            ),
+            _ => None,
+        };
+        // DXC drops stores through `[]` on a swizzle if the matrix is in an array.
+        let row = match (matrix.location, matrix.row) {
+            (MatrixLocation::Native(_), Some(Index::Expression(index))) => {
+                let max = matrix.rows as u8 - 1;
+                Some(self.write_payload_index_to_local(module, "row", index, max, func_ctx, level)?)
+            }
+            _ => None,
+        };
+        let row = row.as_deref();
+        if let (Some(Index::Static(column)), None) = (matrix.column, row) {
+            write!(self.out, "{level}")?;
+            self.write_payload_matrix_column(module, &matrix, column as u8, func_ctx)?;
+            write!(self.out, " = ")?;
+            self.write_expr(module, value, func_ctx)?;
+            writeln!(self.out, ";")?;
+            return Ok(true);
+        }
+        let value = self.write_value_to_local(module, value, func_ctx, level)?;
         match matrix.column {
             None => {
-                let value = self.write_value_to_local(module, value, func_ctx, level)?;
                 for column in 0..=last {
                     write!(self.out, "{level}")?;
                     self.write_payload_matrix_column(module, &matrix, column, func_ctx)?;
@@ -769,23 +857,28 @@ impl<W: Write> super::Writer<'_, W> {
             }
             Some(Index::Static(column)) => {
                 write!(self.out, "{level}")?;
-                self.write_payload_matrix_column(module, &matrix, column as u8, func_ctx)?;
-                write!(self.out, " = ")?;
-                self.write_expr(module, value, func_ctx)?;
-                writeln!(self.out, ";")?;
+                self.write_payload_matrix_store(
+                    module,
+                    &matrix,
+                    column as u8,
+                    row,
+                    &value,
+                    func_ctx,
+                )?;
+                writeln!(self.out)?;
             }
-            Some(Index::Expression(index)) => {
-                let value = self.write_value_to_local(module, value, func_ctx, level)?;
+            Some(Index::Expression(_)) => {
+                let index = column.unwrap();
                 write!(self.out, "{level}")?;
                 for column in 0..=last {
                     if column != last {
-                        write!(self.out, "if (uint(")?;
-                        self.write_expr(module, index, func_ctx)?;
-                        write!(self.out, ") == {column}u) ")?;
+                        write!(self.out, "if ({index} == {column}u) ")?;
                     }
                     write!(self.out, "{{ ")?;
-                    self.write_payload_matrix_column(module, &matrix, column, func_ctx)?;
-                    write!(self.out, " = {value}; }}")?;
+                    self.write_payload_matrix_store(
+                        module, &matrix, column, row, &value, func_ctx,
+                    )?;
+                    write!(self.out, " }}")?;
                     if column != last {
                         write!(self.out, " else ")?;
                     }

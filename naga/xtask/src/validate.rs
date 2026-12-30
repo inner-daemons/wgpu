@@ -150,6 +150,11 @@ fn collect_validation_jobs(jobs: &mut Vec<Job>, cmd: ValidateSubcommand) -> anyh
             crate::glob::for_each_file(snapshots_base_out, "hlsl/*.hlsl", |path_result| {
                 try_push_job(jobs, |jobs| {
                     let path = path_result?;
+                    let source = path.clone();
+                    jobs.push(Box::new(move || {
+                        check_swizzle_stores(&std::fs::read_to_string(&source)?)
+                            .with_context(|| format!("in {}", source.display()))
+                    }));
                     push_job_for_each_hlsl_config_item(&path, bin, jobs, validator)?;
                     Ok(())
                 })
@@ -479,6 +484,52 @@ fn validate_hlsl_with_dxc(
         }
     }
     Ok(())
+}
+
+/// DXC drops a store like `a[i]._m00_m01[j] = x` without an error. So reject all stores
+/// through an index into a matrix swizzle.
+fn check_swizzle_stores(hlsl: &str) -> anyhow::Result<()> {
+    for (number, line) in (1..).zip(hlsl.lines()) {
+        for (start, _) in line.match_indices("._m") {
+            let swizzle = &line[start + 1..];
+            let end = swizzle.find(|c: char| c != '_' && !c.is_ascii_alphanumeric());
+            let Some(index) = end.and_then(|end| swizzle[end..].strip_prefix('[')) else {
+                continue;
+            };
+            let mut depth = 1;
+            let after = index.trim_start_matches(|c| {
+                match c {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    _ => {}
+                }
+                depth > 0
+            });
+            let after = after.trim_start_matches(']').trim_start();
+            if after.starts_with('=') && !after.starts_with("==") {
+                bail!("line {number}: DXC drops this store: {}", line.trim());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn swizzle_stores() {
+    for store in [
+        "p.a[min(uint(i), 1u)]._m10_m11_m12[min(uint(j), 2u)] = x;",
+        "if (i == 0u) { p.m._m00_m01[k[0]] = x; }",
+        "p.m._m00_m01[0]=x;",
+    ] {
+        assert!(check_swizzle_stores(store).is_err(), "{store}");
+    }
+    for other in [
+        "p.a[1]._m10_m11_m12.y = p.a[0]._m10_m11_m12[min(uint(j), 2u)];",
+        "p.a[1]._m10_m11_m12 = x;",
+        "bool b = p.m._m00_m01[k[0]] == x;",
+    ] {
+        assert!(check_swizzle_stores(other).is_ok(), "{other}");
+    }
 }
 
 /// D3D12 forbids mesh shaders to index temporary arrays with a value that depends on

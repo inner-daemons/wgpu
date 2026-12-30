@@ -49,6 +49,10 @@ fn ts_main(@builtin(local_invocation_index) i: u32, @builtin(workgroup_id) id: v
     payload.big[i][i] = payload.big[1][j];
     payload.big[1][2] = payload.big[j][2];
     payload.bigs[i][1] = payload.bigs[i][j];
+    payload.bigs[i][j][i] = 5.0;
+    payload.bigs[i][1][j] = 6.0;
+    payload.bigs[i][j].z = 7.0;
+    payload.items[i].m[j][i] = 8.0;
     payload.items[i].small[i] = payload.items[j].small[1];
     payload.items[i].m[i] = payload.items[j].m[1];
     payload.items[i] = payload.items[j];
@@ -61,6 +65,7 @@ fn ts_main(@builtin(local_invocation_index) i: u32, @builtin(workgroup_id) id: v
     payload.v[i] = payload.v[j];
     payload.flags[i] = payload.flags[1];
     let whole = load(&payload, i);
+    payload.bigs = whole.bigs;
     payload.v = whole.v * pick(i);
     emitMeshTasks(1, 1, 1);
 }

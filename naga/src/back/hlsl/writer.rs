@@ -52,6 +52,7 @@ pub(crate) const RAY_QUERY_TRACKER_VARIABLE_PREFIX: &str = "naga_query_init_trac
 /// Prefix for variables in a naga statement
 pub(crate) const INTERNAL_PREFIX: &str = "naga_";
 
+#[derive(Clone, Copy)]
 pub(super) enum Index {
     Expression(Handle<crate::Expression>),
     Static(u32),
@@ -4161,7 +4162,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
     /// Like [`get_inner_matrix_of_struct_array_member`], but `None` if a part of the
     /// chain is in a local variable, which has the native type.
-    fn get_struct_array_matrix(
+    pub(super) fn get_struct_array_matrix(
         &self,
         module: &Module,
         base: Handle<crate::Expression>,
