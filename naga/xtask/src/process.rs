@@ -34,6 +34,10 @@ impl EasyCommand {
     }
 
     pub fn success(&mut self) -> anyhow::Result<()> {
+        self.success_with_stdout().map(|_| ())
+    }
+
+    pub fn success_with_stdout(&mut self) -> anyhow::Result<String> {
         let Self { inner } = self;
         log::debug!("running {inner:?}");
         let output = inner
@@ -46,7 +50,7 @@ impl EasyCommand {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     pub fn output_with_stdin(&mut self, stdin: &[u8]) -> anyhow::Result<Output> {

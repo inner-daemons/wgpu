@@ -942,7 +942,7 @@ fn round_trip() {
 
         check_round_trip(&std::fs::read_to_string(&path).unwrap());
     }
-    assert_eq!(count, 27);
+    assert_eq!(count, 28);
 
     // Every operand is different.
     check_round_trip(&task("emitMeshTasks(5, un.x + 6, un.y);"));

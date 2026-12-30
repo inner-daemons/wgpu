@@ -1,0 +1,7 @@
+capabilities = "MESH_SHADER | MULTIVIEW | IMMEDIATES"
+targets = "HLSL"
+
+[hlsl]
+fake_missing_bindings = true
+immediates_target = { register = 3, space = 0 }
+shader_model = "V6_5"

@@ -14,7 +14,7 @@ use super::{
     },
     mesh_shader::{self, MeshOutputs},
     storage::StoreValue,
-    BackendResult, Error, FragmentEntryPoint, Options, PipelineOptions, ShaderModel,
+    view_index, BackendResult, Error, FragmentEntryPoint, Options, PipelineOptions, ShaderModel,
 };
 use crate::{
     back::{self, get_entry_points, Baked},
@@ -182,6 +182,9 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             payloads: crate::FastHashMap::default(),
             payload_parameter: None,
             local_invocation_index: String::new(),
+            uses_view_index: false,
+            constant_expressions: crate::arena::HandleSet::new(),
+            selection_functions: crate::FastHashSet::default(),
         }
     }
 
@@ -207,6 +210,8 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         self.payloads.clear();
         self.payload_parameter = None;
         self.local_invocation_index.clear();
+        self.uses_view_index = false;
+        self.selection_functions.clear();
     }
 
     /// Generates statements to be inserted immediately before and at the very
@@ -416,6 +421,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
         let ep_range = get_entry_points(module, self.pipeline_options.entry_point.as_ref())
             .map_err(|(stage, name)| Error::EntryPointNotFound(stage, name))?;
+        self.uses_view_index = view_index::uses_view_index(module, ep_range.clone());
 
         // Save all entry point output types
         let ep_results = module
@@ -540,6 +546,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             let name = self.names[&NameKey::Function(handle)].clone();
 
             self.write_wrapped_functions(module, &ctx)?;
+            self.write_view_index_helpers(module, &ctx)?;
 
             self.write_function(module, name.as_str(), function, &ctx, info)?;
 
@@ -586,6 +593,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             };
 
             self.write_wrapped_functions(module, &ctx)?;
+            self.write_view_index_helpers(module, &ctx)?;
 
             if ep.stage.compute_like() {
                 // HLSL is calling workgroup size "num threads"
@@ -1502,8 +1510,19 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         module: &Module,
         handle: Handle<crate::Constant>,
     ) -> BackendResult {
-        write!(self.out, "static const ")?;
         let constant = &module.constants[handle];
+        if self.uses_view_index {
+            let name = self.names[&NameKey::Constant(handle)].clone();
+            let expressions = &module.global_expressions;
+            return self.write_static_constant(
+                module,
+                &name,
+                constant.ty,
+                constant.init,
+                expressions,
+            );
+        }
+        write!(self.out, "static const ")?;
         self.write_type(module, constant.ty)?;
         let name = &self.names[&NameKey::Constant(handle)];
         write!(self.out, " {name}")?;
@@ -2440,6 +2459,8 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         // HLSL can't save a pointer-valued expression in a variable,
                         // but we shouldn't ever need to: they should never be named expressions,
                         // and none of the expression types flagged by bake_ref_count can be pointer-valued.
+                        None
+                    } else if self.is_uncopied_constant(module, handle, func_ctx) {
                         None
                     } else if let Some(name) = func_ctx.named_expressions.get(&handle) {
                         // Front end provides names for all variables at the start of writing.
@@ -4234,6 +4255,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     func_ctx.resolve_type(expr, &module.types).pointer_space()
                 {
                     // do nothing, the chain is written on `Load`/`Store`
+                } else if self.try_write_selection(module, base, index, func_ctx)? {
                 } else {
                     // We use the function __get_col_of_matCx2 here in cases
                     // where `base`s type resolves to a matCx2 and is part of a
@@ -4409,6 +4431,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                                 ..
                             } if member.binding.is_none() => {
                                 let ty = base_ty_handle.unwrap();
+                                if self.uses_view_index {
+                                    return self
+                                        .write_struct_matrix(module, base, ty, index, func_ctx);
+                                }
                                 self.write_wrapped_struct_matrix_get_function_name(
                                     WrappedStructMatrixAccess { ty, index },
                                 )?;

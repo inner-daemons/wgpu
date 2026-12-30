@@ -162,6 +162,7 @@ mod keywords;
 mod mesh_shader;
 mod ray;
 mod storage;
+mod view_index;
 mod writer;
 
 use alloc::{string::String, vec::Vec};
@@ -834,6 +835,12 @@ pub struct Writer<'a, W> {
     /// An expression for the local invocation index in the task or mesh shader being
     /// written, if the backend needs it.
     local_invocation_index: String,
+    /// Whether to index as described in [`view_index`].
+    uses_view_index: bool,
+    /// The constants in the function being written, if `uses_view_index`.
+    constant_expressions: crate::arena::HandleSet<crate::Expression>,
+    /// The functions of [`view_index`] that were written.
+    selection_functions: crate::FastHashSet<String>,
 }
 
 pub fn supported_capabilities() -> crate::valid::Capabilities {

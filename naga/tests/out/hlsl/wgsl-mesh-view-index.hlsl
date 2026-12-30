@@ -48,9 +48,10 @@ ret_Constructarray2_float_ Constructarray2_float_(float arg0, float arg1) {
     return ret;
 }
 
+static const float constant[2] = { -0.1, 0.1 };
 float4 position(uint i, uint view_1)
 {
-    float x = (float((i & 1u)) + Constructarray2_float_(-0.1, 0.1)[min(uint(view_1), 1u)]);
+    float x = (float((i & 1u)) + constant[min(uint(view_1), 1u)]);
     float4x4 _e13 = camera.view_proj[view_1];
     return mul(float4(x, float((i >> 1u)), 0.0, 1.0), _e13);
 }

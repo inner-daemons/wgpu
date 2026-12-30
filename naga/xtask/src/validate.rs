@@ -455,14 +455,46 @@ fn validate_hlsl_with_dxc(
         args.push("-enable-16bit-types");
     }
 
-    let is_mesh_or_task = ["as_", "ms_"]
-        .iter()
-        .any(|stage| config_item.target_profile.starts_with(stage));
-    if is_mesh_or_task {
-        validate_hlsl(file, dxc, &config_item, &[&args[..], &["-O3"]].concat())?;
+    let stage = &config_item.target_profile[..3];
+    if !matches!(stage, "as_" | "ms_") {
+        args.extend(["-Zi", "-Qembed_debug", "-Od"]);
+        return validate_hlsl(file, dxc, &config_item, &args).map(|_| ());
     }
-    args.extend(["-Zi", "-Qembed_debug", "-Od"]);
-    validate_hlsl(file, dxc, &config_item, &args)
+
+    let mut profiles = vec![config_item.target_profile.clone()];
+    // Whether DXC can copy a payload depends on the shader model.
+    if file.ends_with("wgsl-mesh-payload-copies.hlsl") {
+        profiles.push(format!("{stage}6_9"));
+    }
+    for target_profile in profiles {
+        let config_item = hlsl_snapshots::ConfigItem {
+            entry_point: config_item.entry_point.clone(),
+            target_profile,
+        };
+        for level in [&["-O3"][..], &["-Zi", "-Qembed_debug", "-Od"]] {
+            let dxil = validate_hlsl(file, dxc, &config_item, &[&args[..], level].concat())?;
+            if stage == "ms_" {
+                check_view_index_arrays(&dxil)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// D3D12 forbids mesh shaders to index temporary arrays with a value that depends on
+/// `SV_ViewID`, but DXC doesn't report it. So reject all of them, if the shader uses it.
+fn check_view_index_arrays(dxil: &str) -> anyhow::Result<()> {
+    if !dxil.contains("call i32 @dx.op.viewID.i32(") {
+        return Ok(());
+    }
+    let array = dxil.lines().find(|line| {
+        let is_variable = line.contains(" = internal ") && line.contains(" global ");
+        line.contains(" = alloca [") || is_variable
+    });
+    match array {
+        Some(array) => bail!("mesh shader with `SV_ViewID` has a temporary array: {array}"),
+        None => Ok(()),
+    }
 }
 
 fn validate_hlsl_with_fxc(
@@ -489,7 +521,7 @@ fn validate_hlsl_with_fxc(
     if shader_model_major_version < 6 {
         // Reference:
         // <https://learn.microsoft.com/en-us/windows/win32/direct3dtools/dx-graphics-tools-fxc-syntax>.
-        validate_hlsl(file, fxc, &config_item, &["-Zi", "-Od"])
+        validate_hlsl(file, fxc, &config_item, &["-Zi", "-Od"]).map(|_| ())
     } else {
         log::debug!(
             "skipping config. item {config_item:?} because the \
@@ -504,7 +536,7 @@ fn validate_hlsl(
     bin: &str,
     config_item: &hlsl_snapshots::ConfigItem,
     params: &[&str],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let hlsl_snapshots::ConfigItem {
         entry_point,
         target_profile,
@@ -516,9 +548,8 @@ fn validate_hlsl(
             .arg("-E")
             .arg(entry_point)
             .args(params)
-            .stdout(Stdio::null())
     })
-    .success()
+    .success_with_stdout()
     .with_context(|| {
         format!(
             "failed to validate entry point {entry_point:?} with profile \
