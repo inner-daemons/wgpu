@@ -110,8 +110,8 @@ async fn check_locations(ctx: &TestingContext, counts: [u32; 2], locations: [u32
         values[is_primitive] += &format!(", vec4<{ty}>(value(i, {location}))");
         let (input, element) =
             [("v", format!("id % {vertices}")), ("p", "id".into())][is_primitive].clone();
-        // Comparing whole vectors crashes WARP 1.0.20, because of how DXC optimizes `value`. See
-        // section 1.9 of `docs/mesh-shader-rework-plan.md`.
+        // WARP 1.0.20 crashes if this compares whole vectors, probably because of how DXC optimizes
+        // `value`. See section 1.9 of `docs/mesh-shader-rework-plan.md`.
         for (i, component) in ["x", "y", "z", "w"].iter().enumerate() {
             comparisons += &format!(
                 "wrong |= u32({input}.a{location}.{component} != {ty}(component({element}, {location}, {i}))) << {location};\n"
