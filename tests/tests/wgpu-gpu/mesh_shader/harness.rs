@@ -66,6 +66,8 @@ pub struct Program<'a> {
     pub format: wgpu::TextureFormat,
     /// The number of layers of the color target. More than one makes it a multiview pass.
     pub views: u32,
+    /// Bind group 1
+    pub resources: Option<(&'a wgpu::BindGroupLayout, &'a wgpu::BindGroup)>,
 }
 
 impl Default for Program<'_> {
@@ -77,6 +79,7 @@ impl Default for Program<'_> {
             topology: wgpu::PrimitiveTopology::TriangleList,
             format: wgpu::TextureFormat::Rgba32Uint,
             views: 1,
+            resources: None,
         }
     }
 }
@@ -275,7 +278,10 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
-        bind_group_layouts: &[Some(&bind_group_layout)],
+        bind_group_layouts: &[
+            Some(&bind_group_layout),
+            program.resources.map(|(layout, _)| layout),
+        ],
         immediate_size: 0,
     });
 
@@ -294,6 +300,9 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
             multiview_mask,
             ..Default::default()
         });
+        if let Some((_, resources)) = program.resources {
+            pass.set_bind_group(1, resources, &[]);
+        }
         for draw in draws {
             let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
