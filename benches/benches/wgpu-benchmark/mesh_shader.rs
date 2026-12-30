@@ -686,10 +686,13 @@ fn create_variants(
                 ..checks
             },
         ),
+        ("everything off", wgpu::ShaderRuntimeChecks::unchecked()),
     ] {
         // SAFETY: The mesh shaders write every vertex, triangle and index below their counts, which
         // `Params` keeps within the declared maximums. `meshlet` only has indices below 64, and the
         // other shaders use indices modulo their number of vertices.
+        // All loops end, nothing is divided by zero, and the buffers have data for every meshlet. Only
+        // `setMeshOutputs` needs uniformity, and gets it from `Params`.
         let [meshlet, heavy] = [
             wgpu::include_wgsl!("mesh_shader.wgsl"),
             wgpu::include_wgsl!("mesh_shader_heavy.wgsl"),
@@ -702,14 +705,14 @@ fn create_variants(
                     if steps == BUSY_STEPS[1] && !is_last {
                         continue;
                     }
-                    let name = format!("{name}, {size}");
+                    let label = format!("{name}, {size}");
                     let mut constants = vec![("workgroup_size", f64::from(size))];
                     if form != MESHLET {
                         constants.push(("extra_steps", f64::from(steps)));
                     }
                     let module = if form == MESHLET { &meshlet } else { &heavy };
                     let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-                        label: Some(&name),
+                        label: Some(&label),
                         layout: Some(&layout),
                         task: None,
                         mesh: wgpu::MeshState {
@@ -717,7 +720,7 @@ fn create_variants(
                             entry_point: Some(desc.mesh),
                             compilation_options: wgpu::PipelineCompilationOptions {
                                 constants: &constants,
-                                ..Default::default()
+                                zero_initialize_workgroup_memory: name != "everything off",
                             },
                         },
                         fragment: Some(wgpu::FragmentState {
@@ -735,7 +738,7 @@ fn create_variants(
                     variants.push(Variant {
                         form,
                         steps,
-                        name,
+                        name: label,
                         pipeline,
                         is_mesh: true,
                     });
