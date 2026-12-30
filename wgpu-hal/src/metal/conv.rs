@@ -355,6 +355,12 @@ pub fn map_render_stages(stage: wgt::ShaderStages) -> MTLRenderStages {
     if stage.contains(wgt::ShaderStages::FRAGMENT) {
         raw_stages |= MTLRenderStages::Fragment;
     }
+    if stage.contains(wgt::ShaderStages::TASK) {
+        raw_stages |= MTLRenderStages::Object;
+    }
+    if stage.contains(wgt::ShaderStages::MESH) {
+        raw_stages |= MTLRenderStages::Mesh;
+    }
 
     raw_stages
 }
