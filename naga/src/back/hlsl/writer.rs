@@ -2809,30 +2809,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                             self.write_expr(module, pointer, func_ctx)?;
                             write!(self.out, " = ")?;
 
-                            // We cast the RHS of this store in cases where the LHS
-                            // is a struct member with type:
-                            //  - matCx2 or
-                            //  - a (possibly nested) array of matCx2's
-                            if let Some(MatrixType {
-                                columns,
-                                rows: crate::VectorSize::Bi,
-                                width,
-                            }) = get_inner_matrix_of_struct_array_member(
-                                module, pointer, func_ctx, false,
-                            ) {
-                                let mut resolved = func_ctx.resolve_type(pointer, &module.types);
-                                if let TypeInner::Pointer { base, .. } = *resolved {
-                                    resolved = &module.types[base].inner;
-                                }
-
-                                write!(self.out, "(__mat{}x2_f{}", columns as u8, width * 8)?;
-                                if let TypeInner::Array { base, size, .. } = *resolved {
-                                    self.write_array_size(module, base, size)?;
-                                }
-                                write!(self.out, ")")?;
-                            }
-
-                            self.write_expr(module, value, func_ctx)?;
+                            self.write_stored_value(module, pointer, value, func_ctx)?;
                             writeln!(self.out, ";")?
                         }
                     }
@@ -4111,6 +4088,111 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         expr: Handle<crate::Expression>,
         func_ctx: &back::FunctionCtx<'_>,
     ) -> BackendResult {
+        // Convert a `matCx2` in an array in a structure, or a whole such array, to
+        // the native type. `Load` does it for pointers.
+        let inner = func_ctx.resolve_type(expr, &module.types);
+        let is_stored_matrix = matches!(*inner, TypeInner::Matrix { .. } | TypeInner::Array { .. })
+            && matches!(
+                self.get_struct_array_matrix(module, expr, func_ctx, false),
+                Some(MatrixType {
+                    rows: crate::VectorSize::Bi,
+                    ..
+                })
+            );
+        if !is_stored_matrix {
+            return self.write_unconverted_expr(module, expr, func_ctx);
+        }
+        write!(self.out, "((")?;
+        if let TypeInner::Array { base, size, .. } = *inner {
+            self.write_type(module, base)?;
+            self.write_array_size(module, base, size)?;
+        } else {
+            self.write_value_type(module, inner)?;
+        }
+        write!(self.out, ")")?;
+        self.write_unconverted_expr(module, expr, func_ctx)?;
+        write!(self.out, ")")?;
+        Ok(())
+    }
+
+    /// Write `value` with the type that `pointer` has where it's stored.
+    fn write_stored_value(
+        &mut self,
+        module: &Module,
+        pointer: Handle<crate::Expression>,
+        value: Handle<crate::Expression>,
+        func_ctx: &back::FunctionCtx<'_>,
+    ) -> BackendResult {
+        // We cast the RHS of this store in cases where the LHS
+        // is a struct member with type:
+        //  - matCx2 or
+        //  - a (possibly nested) array of matCx2's
+        if let Some(MatrixType {
+            columns,
+            rows: crate::VectorSize::Bi,
+            width,
+        }) = get_inner_matrix_of_struct_array_member(module, pointer, func_ctx, false)
+        {
+            // DXC can't cast an array to the native type and back at once.
+            if matches!(
+                *func_ctx.resolve_type(value, &module.types),
+                TypeInner::Array { .. }
+            ) && self
+                .get_struct_array_matrix(module, value, func_ctx, false)
+                .is_some()
+            {
+                return self.write_unconverted_expr(module, value, func_ctx);
+            }
+
+            let mut resolved = func_ctx.resolve_type(pointer, &module.types);
+            if let TypeInner::Pointer { base, .. } = *resolved {
+                resolved = &module.types[base].inner;
+            }
+
+            write!(self.out, "(__mat{}x2_f{}", columns as u8, width * 8)?;
+            if let TypeInner::Array { base, size, .. } = *resolved {
+                self.write_array_size(module, base, size)?;
+            }
+            write!(self.out, ")")?;
+        }
+
+        self.write_expr(module, value, func_ctx)
+    }
+
+    /// Like [`get_inner_matrix_of_struct_array_member`], but `None` if a part of the
+    /// chain is in a local variable, which has the native type.
+    fn get_struct_array_matrix(
+        &self,
+        module: &Module,
+        base: Handle<crate::Expression>,
+        func_ctx: &back::FunctionCtx<'_>,
+        direct: bool,
+    ) -> Option<MatrixType> {
+        let matrix = get_inner_matrix_of_struct_array_member(module, base, func_ctx, direct)?;
+        let mut current = base;
+        while matches!(
+            *func_ctx.resolve_type(current, &module.types),
+            TypeInner::Matrix { .. } | TypeInner::Array { .. }
+        ) {
+            if self.named_expressions.contains_key(&current) {
+                return None;
+            }
+            current = match func_ctx.expressions[current] {
+                crate::Expression::Access { base, .. }
+                | crate::Expression::AccessIndex { base, .. } => base,
+                _ => break,
+            };
+        }
+        Some(matrix)
+    }
+
+    /// Write `expr` with the type that it has where it's stored, for access to a part of it.
+    fn write_unconverted_expr(
+        &mut self,
+        module: &Module,
+        expr: Handle<crate::Expression>,
+        func_ctx: &back::FunctionCtx<'_>,
+    ) -> BackendResult {
         use crate::Expression;
 
         // `first_vertex` and `first_instance` are added once, where the entry point's arguments
@@ -4267,7 +4349,8 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         columns,
                         rows: crate::VectorSize::Bi,
                         width,
-                    }) = get_inner_matrix_of_struct_array_member(module, base, func_ctx, true)
+                    }) = self
+                        .get_struct_array_matrix(module, base, func_ctx, true)
                         .or_else(|| {
                             get_inner_matrix_of_global_uniform(module, base, func_ctx, true)
                         })
@@ -4278,7 +4361,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                             columns as u8,
                             width * 8
                         )?;
-                        self.write_expr(module, base, func_ctx)?;
+                        self.write_unconverted_expr(module, base, func_ctx)?;
                         write!(self.out, ", ")?;
                         self.write_expr(module, index, func_ctx)?;
                         write!(self.out, ")")?;
@@ -4296,7 +4379,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         _ => (false, false),
                     };
 
-                    self.write_expr(module, base, func_ctx)?;
+                    self.write_unconverted_expr(module, base, func_ctx)?;
 
                     let array_sampler_info = self.sampler_binding_array_info_from_expression(
                         module, func_ctx, base, resolved,
@@ -4397,12 +4480,13 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     if let Some(MatrixType {
                         rows: crate::VectorSize::Bi,
                         ..
-                    }) = get_inner_matrix_of_struct_array_member(module, base, func_ctx, true)
+                    }) = self
+                        .get_struct_array_matrix(module, base, func_ctx, true)
                         .or_else(|| {
                             get_inner_matrix_of_global_uniform(module, base, func_ctx, true)
                         })
                     {
-                        self.write_expr(module, base, func_ctx)?;
+                        self.write_unconverted_expr(module, base, func_ctx)?;
                         write!(self.out, "._{index}")?;
                         return Ok(());
                     }
@@ -4439,7 +4523,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                                     WrappedStructMatrixAccess { ty, index },
                                 )?;
                                 write!(self.out, "(")?;
-                                self.write_expr(module, base, func_ctx)?;
+                                self.write_unconverted_expr(module, base, func_ctx)?;
                                 write!(self.out, ")")?;
                                 return Ok(());
                             }
@@ -4459,7 +4543,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         )?;
                     }
 
-                    self.write_expr(module, base, func_ctx)?;
+                    self.write_unconverted_expr(module, base, func_ctx)?;
 
                     match *resolved {
                         // We specifically lift the ValuePointer to this case. While `[0]` is valid

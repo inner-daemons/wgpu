@@ -19,6 +19,7 @@ struct Item {
     narrow: mat2x2<f32>,
     m: mat3x3<f32>,
     values: array<f32, 2>,
+    narrows: array<mat2x2<f32>, 2>,
 }
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -29,7 +30,7 @@ const TYPED: array<vec2<f32>, 2> = array(vec2(1.0, 2.0), vec2(3.0));
 const NESTED = array(array(1.0, 2.0), array(3.0, 4.0));
 const MATRICES = array(mat2x2(1.0, 2.0, 3.0, 4.0), mat2x2<f32>());
 const ITEMS = array(
-    Item(1.0, vec3(2.0), mat2x2(1.0, 2.0, 3.0, 4.0), mat3x3<f32>(), array(5.0, 6.0)),
+    Item(1.0, vec3(2.0), mat2x2(1.0, 2.0, 3.0, 4.0), mat3x3<f32>(), array(5.0, 6.0), array<mat2x2<f32>, 2>()),
     Item(),
 );
 const VECTOR = vec3(1u, 2u, 3u);
@@ -72,15 +73,17 @@ fn constants(i: u32, view: u32) -> f32 {
     sum += MATRICES[i][view].x + MATRICES[i][view][view] + MATRICES[view][1][view];
     sum += ITEMS[view].scale + ITEMS[view].offset[view] + ITEMS[i].values[view];
     sum += ITEMS[view].narrow[view].x + ITEMS[i].narrow[view][view] + ITEMS[i].m[view][view];
+    sum += ITEMS[i].narrows[view][view].x + ITEMS[view].narrows[i][view][view];
 
     let array_row = NESTED[i];
     let vector_row = TYPED[i];
     let matrix = MATRICES[i];
     let column = matrix[view];
     let item = ITEMS[i];
+    let narrows = item.narrows;
     let whole = NESTED;
     sum += array_row[view] + vector_row[view] + matrix[view][view] + column[view];
-    sum += item.values[view] + item.m[view][view] + whole[i][view];
+    sum += item.values[view] + item.m[view][view] + whole[i][view] + narrows[view][1][view];
     return sum;
 }
 

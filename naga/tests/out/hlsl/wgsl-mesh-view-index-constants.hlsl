@@ -48,6 +48,7 @@ struct Item {
     row_major float3x3 m;
     int _pad4_0;
     float values[2];
+    __mat2x2_f32 narrows[2];
     int _end_pad_0;
     int _end_pad_1;
 };
@@ -74,7 +75,7 @@ ret_Constructarray2_float_ Constructarray2_float_(float arg0, float arg1) {
     return ret;
 }
 
-Item ConstructItem(float arg0, float3 arg1, float2x2 arg2, float3x3 arg3, float arg4[2]) {
+Item ConstructItem(float arg0, float3 arg1, float2x2 arg2, float3x3 arg3, float arg4[2], float2x2 arg5[2]) {
     Item ret = (Item)0;
     ret.scale = arg0;
     ret.offset = arg1;
@@ -82,6 +83,7 @@ Item ConstructItem(float arg0, float3 arg1, float2x2 arg2, float3x3 arg3, float 
     ret.narrow_1 = arg2[1];
     ret.m = arg3;
     ret.values = arg4;
+    ret.narrows = (__mat2x2_f32[2])arg5;
     return ret;
 }
 
@@ -99,6 +101,11 @@ float3x3 ZeroValuefloat3x3() {
     return (float3x3)0;
 }
 
+typedef float2x2 ret_ZeroValuearray2_float2x2_[2];
+ret_ZeroValuearray2_float2x2_ ZeroValuearray2_float2x2_() {
+    return (float2x2[2])0;
+}
+
 Item ZeroValueItem() {
     return (Item)0;
 }
@@ -110,7 +117,7 @@ ret_ZeroValuearray3_int2_ ZeroValuearray3_int2_() {
 
 static const float2 TYPED[2] = { float2(1.0, 2.0), float2(3.0, 3.0) };
 static const float2x2 MATRICES[2] = { { 1.0, 2.0, 3.0, 4.0 }, { 0.0, 0.0, 0.0, 0.0 } };
-static const Item ITEMS[2] = { { 1.0, 0, 0, 0, float3(2.0, 2.0, 2.0), 0, 1.0, 2.0, 3.0, 4.0, { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, 0, { 5.0, 6.0 }, 0, 0 }, { 0.0, 0, 0, 0, float3(0.0, 0.0, 0.0), 0, 0.0, 0.0, 0.0, 0.0, { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, 0, { 0.0, 0.0 }, 0, 0 } };
+static const Item ITEMS[2] = { { 1.0, 0, 0, 0, float3(2.0, 2.0, 2.0), 0, 1.0, 2.0, 3.0, 4.0, { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, 0, { 5.0, 6.0 }, { { 0.0, 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0, 0.0 } }, 0, 0 }, { 0.0, 0, 0, 0, float3(0.0, 0.0, 0.0), 0, 0.0, 0.0, 0.0, 0.0, { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, 0, { 0.0, 0.0 }, { { 0.0, 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0, 0.0 } }, 0, 0 } };
 static const uint3 VECTOR = uint3(1u, 2u, 3u);
 static const int2 ZEROS[3] = { int2(int(0), int(0)), int2(int(0), int(0)), int2(int(0), int(0)) };
 
@@ -316,14 +323,16 @@ float constants(uint i, uint view_2)
     sum_1 = (_e155 + ((ITEMS[min(uint(view_2), 1u)].scale + naga_select_float3(ITEMS[min(uint(view_2), 1u)].offset, uint(view_2))) + ITEMS[min(uint(i), 1u)].values[min(uint(view_2), 1u)]));
     float _e170 = sum_1;
     sum_1 = (_e170 + ((naga_select_float2x2(float2x2(ITEMS[min(uint(view_2), 1u)].narrow_0, ITEMS[min(uint(view_2), 1u)].narrow_1), uint(view_2)).x + naga_select_float2(naga_select_float2x2(float2x2(ITEMS[min(uint(i), 1u)].narrow_0, ITEMS[min(uint(i), 1u)].narrow_1), uint(view_2)), uint(view_2))) + naga_select_float3(ITEMS[min(uint(i), 1u)].m[min(uint(view_2), 2u)], uint(view_2))));
+    float _e189 = sum_1;
+    sum_1 = (_e189 + (__get_col_of_mat2x2_f32(ITEMS[min(uint(i), 1u)].narrows[min(uint(view_2), 1u)], view_2).x + naga_select_float2(__get_col_of_mat2x2_f32(ITEMS[min(uint(view_2), 1u)].narrows[min(uint(i), 1u)], view_2), uint(view_2))));
     float2 vector_row = TYPED[min(uint(i), 1u)];
     float2 column = MATRICES[min(uint(i), 1u)][min(uint(view_2), 1u)];
-    float _e211 = sum_1;
-    sum_1 = (_e211 + (((constant_10[min(uint(i), 1u)][min(uint(view_2), 1u)] + naga_select_float2(vector_row, uint(view_2))) + naga_select_float2(MATRICES[min(uint(i), 1u)][min(uint(view_2), 1u)], uint(view_2))) + naga_select_float2(column, uint(view_2))));
-    float _e221 = sum_1;
-    sum_1 = (_e221 + ((ITEMS[min(uint(i), 1u)].values[min(uint(view_2), 1u)] + naga_select_float3(ITEMS[min(uint(i), 1u)].m[min(uint(view_2), 2u)], uint(view_2))) + constant_11[min(uint(i), 1u)][min(uint(view_2), 1u)]));
-    float _e232 = sum_1;
-    return _e232;
+    float _e227 = sum_1;
+    sum_1 = (_e227 + (((constant_10[min(uint(i), 1u)][min(uint(view_2), 1u)] + naga_select_float2(vector_row, uint(view_2))) + naga_select_float2(MATRICES[min(uint(i), 1u)][min(uint(view_2), 1u)], uint(view_2))) + naga_select_float2(column, uint(view_2))));
+    float _e237 = sum_1;
+    sum_1 = (_e237 + (((ITEMS[min(uint(i), 1u)].values[min(uint(view_2), 1u)] + naga_select_float3(ITEMS[min(uint(i), 1u)].m[min(uint(view_2), 2u)], uint(view_2))) + constant_11[min(uint(i), 1u)][min(uint(view_2), 1u)]) + naga_select_float2(ITEMS[min(uint(i), 1u)].narrows[min(uint(view_2), 1u)]._1, uint(view_2))));
+    float _e252 = sum_1;
+    return _e252;
 }
 
 uint naga_mod(uint lhs, uint rhs) {
