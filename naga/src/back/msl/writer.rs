@@ -15,8 +15,8 @@ use num_traits::real::Real as _;
 use half::f16;
 
 use super::{
-    ray::RT_NAMESPACE, sampler as sm, Error, LocationMode, Options, PipelineOptions,
-    TranslationInfo, NAMESPACE, WRAPPED_ARRAY_FIELD,
+    mesh_shader::MeshStageOutput, ray::RT_NAMESPACE, sampler as sm, Error, LocationMode, Options,
+    PipelineOptions, TranslationInfo, NAMESPACE, WRAPPED_ARRAY_FIELD,
 };
 use crate::{
     arena::{Handle, HandleSet},
@@ -907,7 +907,7 @@ pub(super) struct ExpressionContext<'a> {
 }
 
 impl<'a> ExpressionContext<'a> {
-    fn resolve_type(&self, handle: Handle<crate::Expression>) -> &'a crate::TypeInner {
+    pub(super) fn resolve_type(&self, handle: Handle<crate::Expression>) -> &'a crate::TypeInner {
         self.info[handle].ty.inner_with(&self.module.types)
     }
 
@@ -1049,6 +1049,8 @@ impl<'a> ExpressionContext<'a> {
 pub(super) struct StatementContext<'a> {
     pub(super) expression: ExpressionContext<'a>,
     pub(super) result_struct: Option<&'a str>,
+    /// `Some` in the entry points of task and mesh shaders.
+    pub(super) mesh_output: Option<&'a MeshStageOutput>,
 }
 
 impl<W: Write> Writer<W> {
@@ -3657,7 +3659,7 @@ impl<W: Write> Writer<W> {
     /// [`AccessIndex`]: crate::Expression::AccessIndex
     /// [`Restrict`]: crate::proc::index::BoundsCheckPolicy::Restrict
     /// [`ReadZeroSkipWrite`]: crate::proc::index::BoundsCheckPolicy::ReadZeroSkipWrite
-    fn put_access_chain(
+    pub(super) fn put_access_chain(
         &mut self,
         chain: Handle<crate::Expression>,
         policy: index::BoundsCheckPolicy,
@@ -3776,6 +3778,23 @@ impl<W: Write> Writer<W> {
         if accessing_wrapped_array {
             write!(self.out, ".{WRAPPED_ARRAY_FIELD}")?;
         }
+        self.put_subscript(base, index, policy, context)?;
+
+        if accessing_wrapped_binding_array {
+            write!(self.out, ".{WRAPPED_ARRAY_FIELD}")?;
+        }
+
+        Ok(())
+    }
+
+    /// Write `[index]` for an access of `base`, restricted if `policy` asks for it.
+    pub(super) fn put_subscript(
+        &mut self,
+        base: Handle<crate::Expression>,
+        index: index::GuardedIndex,
+        policy: index::BoundsCheckPolicy,
+        context: &ExpressionContext,
+    ) -> BackendResult {
         write!(self.out, "[")?;
 
         // Decide whether this index needs to be clamped to fall within range.
@@ -3805,10 +3824,6 @@ impl<W: Write> Writer<W> {
         }
 
         write!(self.out, "]")?;
-
-        if accessing_wrapped_binding_array {
-            write!(self.out, ".{WRAPPED_ARRAY_FIELD}")?;
-        }
 
         Ok(())
     }
@@ -4844,14 +4859,23 @@ impl<W: Write> Writer<W> {
                 crate::Statement::RayPipelineFunction(_) | crate::Statement::HitObject { .. } => {
                     unreachable!()
                 }
-                crate::Statement::EmitMeshTasks { .. }
-                | crate::Statement::SetMeshOutputs { .. }
-                | crate::Statement::SetMeshVertex { .. }
-                | crate::Statement::SetMeshPrimitive { .. }
-                | crate::Statement::SetMeshPrimitiveIndices { .. } => {
-                    return Err(Error::FeatureNotImplemented(
-                        "mesh shader statements".to_string(),
-                    ));
+                crate::Statement::EmitMeshTasks { group_count } => {
+                    self.write_emit_mesh_tasks(level, group_count, context)?;
+                }
+                crate::Statement::SetMeshOutputs {
+                    vertex_count: _,
+                    primitive_count,
+                } => {
+                    self.write_set_mesh_outputs(level, primitive_count, context)?;
+                }
+                crate::Statement::SetMeshVertex { index, value } => {
+                    self.write_set_mesh_attributes(level, true, index, value, context)?;
+                }
+                crate::Statement::SetMeshPrimitive { index, value } => {
+                    self.write_set_mesh_attributes(level, false, index, value, context)?;
+                }
+                crate::Statement::SetMeshPrimitiveIndices { index, value } => {
+                    self.write_set_mesh_indices(level, index, value, context)?;
                 }
                 crate::Statement::DebugPrintf {
                     ref format,
@@ -4924,7 +4948,9 @@ impl<W: Write> Writer<W> {
             writeln!(self.out, ", {NAMESPACE}::memory_order_relaxed);")?;
         } else {
             write!(self.out, "{level}")?;
-            self.put_access_chain(pointer, policy, &context.expression)?;
+            if !self.try_put_payload_component(pointer, policy, &context.expression)? {
+                self.put_access_chain(pointer, policy, &context.expression)?;
+            }
             write!(self.out, " = ")?;
             self.put_expression(value, &context.expression, true)?;
             writeln!(self.out, ";")?;
@@ -4988,6 +5014,7 @@ impl<W: Write> Writer<W> {
         if module.uses_mesh_shaders() && options.lang_version < (3, 0) {
             return Err(Error::UnsupportedMeshShader);
         }
+        // For functions. Entry points set it for themselves.
         self.needs_object_memory_barriers = module
             .entry_points
             .iter()
@@ -7521,6 +7548,7 @@ template <typename A>
                     ray_query_initialization_tracking: options.ray_query_initialization_tracking,
                 },
                 result_struct: None,
+                mesh_output: None,
             };
 
             self.put_locals(&context.expression)?;
@@ -7548,6 +7576,8 @@ template <typename A>
             let fun = &ep.function;
             let fun_info = mod_info.get_entry_point(ep_index);
             let mut ep_error = None;
+            self.needs_object_memory_barriers =
+                ep.stage == crate::ShaderStage::Task && ep.task_payload.is_some();
 
             // For vertex_id and instance_id arguments, presume that we'll
             // use our generated names, but switch to the name of an
@@ -7589,11 +7619,18 @@ template <typename A>
                     LocationMode::Uniform,
                     false,
                 ),
-                crate::ShaderStage::Task | crate::ShaderStage::Mesh => {
-                    return Err(Error::FeatureNotImplemented(
-                        "task and mesh shaders".to_string(),
-                    ));
-                }
+                crate::ShaderStage::Task => (
+                    "[[object]]",
+                    LocationMode::Uniform,
+                    LocationMode::Uniform,
+                    false,
+                ),
+                crate::ShaderStage::Mesh => (
+                    "[[mesh]]",
+                    LocationMode::Uniform,
+                    LocationMode::Uniform,
+                    false,
+                ),
                 crate::ShaderStage::RayGeneration
                 | crate::ShaderStage::AnyHit
                 | crate::ShaderStage::ClosestHit
@@ -7933,8 +7970,18 @@ template <typename A>
                 }
             }
 
+            let mut args = Vec::new();
+            let mut mesh_output = self.write_mesh_stage_output(
+                module,
+                ep,
+                &fun_name,
+                options,
+                &mut varyings_namer,
+                &mut args,
+            )?;
+
             // https://web.archive.org/web/20181029003926/https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
-            if ep.stage == crate::ShaderStage::Compute && options.lang_version >= (2, 1) {
+            if ep.stage.compute_like() && options.lang_version >= (2, 1) {
                 let total_threads =
                     ep.workgroup_size[0] * ep.workgroup_size[1] * ep.workgroup_size[2];
                 write!(
@@ -7956,8 +8003,6 @@ template <typename A>
 
             // Write the entry point function's name, and begin its argument list.
             writeln!(self.out, "{em_str} {result_type_name} {fun_name}(")?;
-
-            let mut args = Vec::new();
 
             // If we have produced a struct holding the `EntryPoint`'s
             // `Function`'s arguments' varyings, pass that struct first.
@@ -8034,7 +8079,9 @@ template <typename A>
             let need_workgroup_variables_initialization =
                 self.need_workgroup_variables_initialization(options, ep, module, fun_info);
 
-            if local_invocation_index.is_none() && need_workgroup_variables_initialization {
+            if local_invocation_index.is_none()
+                && (need_workgroup_variables_initialization || mesh_output.is_some())
+            {
                 args.push(EntryPointArgument {
                     ty_name: "uint".to_string(),
                     name: "__local_invocation_index".to_string(),
@@ -8043,12 +8090,26 @@ template <typename A>
                 });
             }
 
+            if let (&mut Some(ref mut output), &Some(ref name)) =
+                (&mut mesh_output, &local_invocation_index)
+            {
+                output.invocation.clone_from(name);
+            }
+
             // Those global variables used by this entry point and its callees
             // get passed as arguments. `Private` globals are an exception, they
             // don't outlive this invocation, so we declare them below as locals
             // within the entry point.
             for (handle, var) in module.global_variables.iter() {
-                let usage = fun_info[handle];
+                let mut usage = fun_info[handle];
+                if ep.task_payload == Some(handle) {
+                    // The other stage may use it even if this one doesn't, and the zeroing
+                    // writes it.
+                    usage |= match ep.stage {
+                        crate::ShaderStage::Task => valid::GlobalUse::WRITE,
+                        _ => valid::GlobalUse::READ,
+                    };
+                }
                 if usage.is_empty() || var.space == crate::AddressSpace::Private {
                     continue;
                 }
@@ -8593,7 +8654,7 @@ template <typename A>
                     mod_info,
                     fun_info,
                     local_invocation_index.as_deref(),
-                    ep.stage,
+                    ep,
                 )?;
             }
 
@@ -8713,6 +8774,7 @@ template <typename A>
                     ray_query_initialization_tracking: options.ray_query_initialization_tracking,
                 },
                 result_struct: Some(&stage_out_name),
+                mesh_output: mesh_output.as_ref(),
             };
 
             // Finally, declare all the local variables that we need
@@ -8972,6 +9034,23 @@ mod workgroup_mem_init {
         }
     }
 
+    /// Return whether `ep` must zero `var`: a workgroup variable that it uses, or the
+    /// payload of a task shader, which a mesh shader may read even if `ep` doesn't use it.
+    fn needs_initialization(
+        ep: &EntryPoint,
+        fun_info: &valid::FunctionInfo,
+        handle: Handle<crate::GlobalVariable>,
+        var: &crate::GlobalVariable,
+    ) -> bool {
+        match var.space {
+            crate::AddressSpace::WorkGroup => !fun_info[handle].is_empty(),
+            crate::AddressSpace::TaskPayload => {
+                ep.stage == crate::ShaderStage::Task && ep.task_payload == Some(handle)
+            }
+            _ => false,
+        }
+    }
+
     impl<W: Write> Writer<W> {
         pub(super) fn need_workgroup_variables_initialization(
             &mut self,
@@ -8980,14 +9059,12 @@ mod workgroup_mem_init {
             module: &crate::Module,
             fun_info: &valid::FunctionInfo,
         ) -> bool {
-            let is_task = ep.stage == crate::ShaderStage::Task;
             options.zero_initialize_workgroup_memory
                 && ep.stage.compute_like()
-                && module.global_variables.iter().any(|(handle, var)| {
-                    let is_right_address_space = var.space == crate::AddressSpace::WorkGroup
-                        || (var.space == crate::AddressSpace::TaskPayload && is_task);
-                    !fun_info[handle].is_empty() && is_right_address_space
-                })
+                && module
+                    .global_variables
+                    .iter()
+                    .any(|(handle, var)| needs_initialization(ep, fun_info, handle, var))
         }
 
         pub fn write_workgroup_variables_initialization(
@@ -8996,7 +9073,7 @@ mod workgroup_mem_init {
             module_info: &valid::ModuleInfo,
             fun_info: &valid::FunctionInfo,
             local_invocation_index: Option<&str>,
-            stage: crate::ShaderStage,
+            ep: &EntryPoint,
         ) -> BackendResult {
             let level = back::Level(1);
 
@@ -9009,12 +9086,10 @@ mod workgroup_mem_init {
 
             let mut access_stack = AccessStack::new();
 
-            let is_task = stage == crate::ShaderStage::Task;
-            let vars = module.global_variables.iter().filter(|&(handle, var)| {
-                let is_right_address_space = var.space == crate::AddressSpace::WorkGroup
-                    || (var.space == crate::AddressSpace::TaskPayload && is_task);
-                !fun_info[handle].is_empty() && is_right_address_space
-            });
+            let vars = module
+                .global_variables
+                .iter()
+                .filter(|&(handle, var)| needs_initialization(ep, fun_info, handle, var));
 
             for (handle, var) in vars {
                 access_stack.enter(Access::GlobalVariable(handle), |access_stack| {

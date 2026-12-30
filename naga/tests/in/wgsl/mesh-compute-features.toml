@@ -1,8 +1,11 @@
 capabilities = "MESH_SHADER | SUBGROUP"
-targets = "IR | SPIRV | HLSL | WGSL"
+targets = "IR | SPIRV | HLSL | METAL | WGSL"
 
 [spv]
 version = [1, 4]
 
 [hlsl]
 shader_model = "V6_5"
+
+[msl]
+lang_version = [3, 0]

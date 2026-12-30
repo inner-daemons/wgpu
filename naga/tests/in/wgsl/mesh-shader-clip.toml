@@ -1,5 +1,8 @@
 capabilities = "MESH_SHADER | CLIP_DISTANCES"
-targets = "IR | SPIRV | WGSL"
+targets = "IR | SPIRV | METAL | WGSL"
 
 [spv]
 version = [1, 4]
+
+[msl]
+lang_version = [3, 0]

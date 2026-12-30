@@ -1,5 +1,5 @@
 capabilities = "MESH_SHADER"
-targets = "IR | SPIRV | HLSL | WGSL"
+targets = "IR | SPIRV | HLSL | METAL | WGSL"
 
 [mesh_output]
 zero_init = false
@@ -9,3 +9,6 @@ version = [1, 4]
 
 [hlsl]
 shader_model = "V6_5"
+
+[msl]
+lang_version = [3, 0]

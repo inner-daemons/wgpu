@@ -20,7 +20,8 @@ use crate::{
     non_max_u32::NonMaxU32,
     valid::{Capabilities, FunctionInfo, ModuleInfo, ValidationError, ValidationFlags, Validator},
     AddressSpace, Block, Expression, Function, GlobalVariable, Literal, LocalVariable, Module,
-    Scalar, ShaderStage, Span, Statement, SwitchCase, SwitchValue, Type, TypeInner, WithSpan,
+    Scalar, ShaderStage, Span, Statement, SwitchCase, SwitchValue, Type, TypeInner, VectorSize,
+    WithSpan,
 };
 
 /// Which calls [`inline`] replaces with the body of the called function.
@@ -60,7 +61,8 @@ pub enum InlineTarget {
     /// `immediate` or `task_payload` pointer parameters.
     Glsl,
     /// Inline calls to functions with pointer parameters to runtime-sized
-    /// types, whose length the callee could not determine.
+    /// types, whose length the callee could not determine, and to three-component
+    /// vectors in a task payload, which may be packed or not.
     Msl,
 }
 
@@ -234,7 +236,18 @@ fn function_needs_inline(
                 InlineTarget::Spirv | InlineTarget::Hlsl | InlineTarget::Glsl => {
                     is_unrestricted_pointer_space(space)
                 }
-                InlineTarget::Msl => module.types[base].inner.is_dynamically_sized(&module.types),
+                InlineTarget::Msl => {
+                    let pointee = &module.types[base].inner;
+                    let may_be_packed = matches!(
+                        *pointee,
+                        TypeInner::Vector {
+                            size: VectorSize::Tri,
+                            ..
+                        }
+                    );
+                    pointee.is_dynamically_sized(&module.types)
+                        || (space == AddressSpace::TaskPayload && may_be_packed)
+                }
             },
             TypeInner::BindingArray { .. } => true,
             _ => false,

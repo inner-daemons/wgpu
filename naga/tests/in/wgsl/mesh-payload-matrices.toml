@@ -1,5 +1,8 @@
 capabilities = "MESH_SHADER"
-targets = "HLSL"
+targets = "HLSL | METAL"
 
 [hlsl]
 shader_model = "V6_5"
+
+[msl]
+lang_version = [3, 0]

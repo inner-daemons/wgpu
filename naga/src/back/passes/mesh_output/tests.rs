@@ -1369,7 +1369,7 @@ fn snapshots() -> Vec<(String, String)> {
 #[test]
 fn snapshots_stay_valid() {
     let snapshots = snapshots();
-    assert_eq!(snapshots.len(), 28);
+    assert_eq!(snapshots.len(), 29);
     for (name, source) in snapshots {
         let (module, info) = parse(&source);
         let (module, info) = process_overrides(&module, &info, None, &Default::default()).unwrap();
