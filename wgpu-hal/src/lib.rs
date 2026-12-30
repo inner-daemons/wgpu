@@ -2823,7 +2823,8 @@ pub struct ProgrammableStage<'a, M: DynShaderModule + ?Sized> {
     pub entry_point: &'a str,
     /// Pipeline constants
     pub constants: &'a naga::back::PipelineConstants,
-    /// Whether workgroup scoped memory will be initialized with zero values for this stage.
+    /// Whether workgroup scoped memory, including the task payload of a task shader, will be
+    /// initialized with zero values for this stage.
     ///
     /// This is required by the WebGPU spec, but may have overhead which can be avoided
     /// for cross-platform applications

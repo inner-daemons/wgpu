@@ -443,8 +443,8 @@ pub struct ProgrammableStageDescriptor<'a, SM = Arc<ShaderModule>> {
     /// The value may represent any of WGSL's concrete scalar types.
     pub constants: naga::back::PipelineConstants,
 
-    /// Whether variables in the workgroup address space will be initialized
-    /// with zero values for this stage.
+    /// Whether variables in the workgroup address space, and the task payload of
+    /// a task shader, will be initialized with zero values for this stage.
     ///
     /// The WebGPU spec requires variables in the workgroup address space to be
     /// zeroed. However, initialization does impose some overhead, and

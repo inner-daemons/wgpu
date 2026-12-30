@@ -38,6 +38,7 @@ pub use expression::{ConstExpressionError, ExpressionError};
 pub use function::{CallError, FunctionError, LocalVariableError, SubgroupError};
 pub use immediates::{ImmediateSlots, ImmediateSlotsOverflowError, ImmediateUsage};
 pub use interface::{EntryPointError, GlobalVariableError, VaryingError};
+pub(crate) use mesh::{validate_mesh_body, validate_task_body};
 pub use mesh::{MeshCall, MeshSetterUse, MeshStatementError};
 pub use r#type::{Disalignment, ImmediateError, TypeError, TypeFlags, WidthError};
 pub use uniformity::{NonUniformCause, Operation as UniformityOperation, UniformityError};
@@ -399,7 +400,7 @@ bitflags::bitflags! {
 #[cfg_attr(feature = "deserialize", derive(serde::Deserialize))]
 pub struct ModuleInfo {
     type_flags: Vec<TypeFlags>,
-    functions: Vec<FunctionInfo>,
+    pub(crate) functions: Vec<FunctionInfo>,
     entry_points: Vec<FunctionInfo>,
     const_expression_types: Box<[TypeResolution]>,
 }

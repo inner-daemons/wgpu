@@ -224,8 +224,9 @@ gives it 31 locations. It can therefore test the whole location rule. It was rea
 Other facts for GPU tests:
 
 - nextest stops a test after 90 seconds.
-- lavapipe 26.2.6 has two bugs with mesh shaders, which also show up with SPIR-V from glslang. It reads a `cull_primitive` that isn't a constant as garbage, so
-  `MESH_COMPUTED_CULL_PRIMITIVE` is an expected failure there. And it draws lines wrongly if they need clipping. B04 only draws lines inside the viewport.
+- lavapipe 26.2.6 has two bugs with mesh shaders, which also show up with SPIR-V from glslang. It only handles a `cull_primitive` that is a constant.
+  It reads others as garbage on aarch64, and on x86_64 LLVM aborts the process with "Cannot emit physreg copy instruction". So `MESH_COMPUTED_CULL_PRIMITIVE`
+  is skipped there, since an abort can't be an expected failure. And it draws lines wrongly if they need clipping. B04 only draws lines inside the viewport.
 - lavapipe allocates task payloads zeroed and gives points a size of 1 without `PointSize`. wgpu-hal flips the y coordinate with the viewport. Only naga's unit tests notice
   if the SPIR-V code for these is missing.
 - `LVP_POISON_MEMORY` doesn't cover mesh outputs, which llvmpipe keeps on the stack. Zero-initialization

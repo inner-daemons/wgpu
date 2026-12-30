@@ -429,7 +429,7 @@ fn end_of_body(body: &crate::Block) -> crate::Span {
 /// Check where the body of a task shader calls `emitMeshTasks`.
 ///
 /// Every invocation must reach the call, in uniform control flow.
-pub(super) fn validate_task_body(body: &crate::Block) -> Result<(), WithSpan<EntryPointError>> {
+pub(crate) fn validate_task_body(body: &crate::Block) -> Result<(), WithSpan<EntryPointError>> {
     let mut is_emit = |statement: &Statement| matches!(*statement, Statement::EmitMeshTasks { .. });
     let mut is_return = |statement: &Statement| matches!(*statement, Statement::Return { .. });
 
@@ -460,7 +460,7 @@ pub(super) fn validate_task_body(body: &crate::Block) -> Result<(), WithSpan<Ent
 ///
 /// Every invocation must reach the call, in uniform control flow, and before
 /// it sets an output.
-pub(super) fn validate_mesh_body(
+pub(crate) fn validate_mesh_body(
     body: &crate::Block,
     functions: &crate::Arena<crate::Function>,
     infos: &[FunctionInfo],

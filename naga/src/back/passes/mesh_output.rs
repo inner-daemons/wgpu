@@ -8,9 +8,11 @@ use core::mem;
 
 use super::emit::Emitting;
 use crate::{
-    arena::Arena, Barrier, BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression,
-    FunctionArgument, Handle, Literal, LocalVariable, MathFunction, MeshOutputTopology, Module,
-    Scalar, Span, Statement, Type, TypeInner, UniqueArena, VectorSize,
+    arena::Arena,
+    valid::{validate_mesh_body, ModuleInfo},
+    Barrier, BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression, FunctionArgument,
+    Handle, Literal, LocalVariable, MathFunction, MeshOutputTopology, Module, Scalar, Span,
+    Statement, Type, TypeInner, UniqueArena, VectorSize,
 };
 
 /// Options for how a backend prepares the outputs of mesh shaders.
@@ -51,7 +53,7 @@ pub enum MeshOutputError {
         "a maximum count and the workgroup size of mesh shader `{0}` don't fit in a `u32` together"
     )]
     TooLarge(String),
-    #[error("mesh shader `{0}` doesn't call `setMeshOutputs` in its body")]
+    #[error("mesh shader `{0}` must call `setMeshOutputs` once in its body, before it returns or sets an output")]
     MissingSetMeshOutputs(String),
 }
 
@@ -61,23 +63,20 @@ pub enum MeshOutputError {
 /// Every setter must already be in the body of an entry point.
 pub(super) fn run(
     module: &mut Cow<'_, Module>,
+    info: &ModuleInfo,
     options: MeshOutputOptions,
 ) -> Result<bool, MeshOutputError> {
     let mut changed = false;
     for index in 0..module.entry_points.len() {
         let ep = &module.entry_points[index];
-        let Some(ref info) = ep.mesh_info else {
+        let Some(ref mesh_info) = ep.mesh_info else {
             continue;
         };
-        if info.max_vertices_override.is_some() || info.max_primitives_override.is_some() {
+        if mesh_info.max_vertices_override.is_some() || mesh_info.max_primitives_override.is_some()
+        {
             return Err(MeshOutputError::UnresolvedMaximum(ep.name.clone()));
         }
-        if !ep
-            .function
-            .body
-            .iter()
-            .any(|statement| matches!(*statement, Statement::SetMeshOutputs { .. }))
-        {
+        if validate_mesh_body(&ep.function.body, &module.functions, &info.functions).is_err() {
             return Err(MeshOutputError::MissingSetMeshOutputs(ep.name.clone()));
         }
         if options.checks || options.zero_init {

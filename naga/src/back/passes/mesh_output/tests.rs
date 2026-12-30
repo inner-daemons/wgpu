@@ -1163,6 +1163,10 @@ fn unvalidated_modules() {
         "",
         "if true { setMeshOutputs(1, 1); }",
         "setVertex(0, V());",
+        "setVertex(0, V()); setMeshOutputs(1, 1);",
+        "setMeshOutputs(1, 1); setMeshOutputs(1, 1);",
+        "return; setMeshOutputs(1, 1);",
+        "if counts.x == 1 { return; } setMeshOutputs(1, 1);",
     ] {
         for options in ALL_OPTIONS {
             assert_eq!(
@@ -1171,21 +1175,62 @@ fn unvalidated_modules() {
             );
         }
     }
-    for body in [
-        "setVertex(0, V()); setMeshOutputs(1, 1);",
-        "setMeshOutputs(1, 1); setMeshOutputs(1, 1);",
-        "return; setMeshOutputs(1, 1);",
-    ] {
-        for options in [ON, CHECKS, ZERO_INIT] {
-            let result = try_prepare(&source(body), options);
-            assert!(matches!(result, Err(PassError::Validation(_))), "{body}");
-        }
-    }
     for options in ALL_OPTIONS {
         let result = try_prepare(&source("setMeshOutputs(1, 1); helper();"), options);
         assert!(
             matches!(result, Err(PassError::SetterOutsideMeshShader(name)) if name == "helper")
         );
+    }
+}
+
+/// The same for task shaders, for all backends.
+#[test]
+fn unvalidated_task_shaders() {
+    for (body, is_valid) in [
+        ("emitMeshTasks(1, 1, 1);", true),
+        (
+            "if counts.x == 1 { payload = 1; } emitMeshTasks(1, 1, 1);",
+            true,
+        ),
+        ("", false),
+        ("payload = 1;", false),
+        ("if counts.x == 1 { emitMeshTasks(1, 1, 1); }", false),
+        (
+            "if counts.x == 1 { return; } emitMeshTasks(1, 1, 1);",
+            false,
+        ),
+        ("return; emitMeshTasks(1, 1, 1);", false),
+        ("emitMeshTasks(1, 1, 1); emitMeshTasks(1, 1, 1);", false),
+        ("emitMeshTasks(1, 1, 1); payload = 1;", false),
+    ] {
+        let source = format!(
+            "{HEADER}
+            var<task_payload> payload: u32;
+            @task @payload(payload) @workgroup_size(1)
+            fn main() {{ {body} }}
+            "
+        );
+        let module = crate::front::wgsl::parse_str(&source).unwrap();
+        let info = Validator::new(!ValidationFlags::BLOCKS, Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        for mesh_output in ALL_OPTIONS.map(Some).into_iter().chain([None]) {
+            for compact in [false, true] {
+                let passes = Passes {
+                    compact,
+                    inline: InlineStrategy::Never,
+                    mesh_output,
+                };
+                match run(Cow::Borrowed(&module), &info, &passes) {
+                    Ok(_) => assert!(is_valid, "{body}"),
+                    Err(PassError::MissingEmitMeshTasks(name)) => {
+                        assert!(!is_valid, "{body}");
+                        assert_eq!(name, "main");
+                    }
+                    Err(error) => panic!("{body}: {error:?}"),
+                }
+            }
+        }
     }
 }
 

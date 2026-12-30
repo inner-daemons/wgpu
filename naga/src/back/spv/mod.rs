@@ -1192,6 +1192,9 @@ bitflags::bitflags! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZeroInitializeWorkgroupMemoryMode {
     /// Via `VK_KHR_zero_initialize_workgroup_memory` or Vulkan 1.3
+    ///
+    /// These don't cover the task payload, so task shaders zero it like
+    /// [`Polyfill`](Self::Polyfill) does.
     Native,
     /// Via assignments + barrier
     Polyfill,

@@ -35,7 +35,9 @@ use alloc::{borrow::Cow, boxed::Box, string::String};
 use crate::{
     compact::{try_compact, Dropped, KeepUnused, ReorderError},
     inline::InlineStrategy,
-    valid::{Capabilities, ModuleInfo, ValidationError, ValidationFlags, Validator},
+    valid::{
+        validate_task_body, Capabilities, ModuleInfo, ValidationError, ValidationFlags, Validator,
+    },
     Block, Module, ShaderStage, Statement, WithSpan,
 };
 
@@ -48,6 +50,8 @@ pub enum PassError {
     Validation(#[from] Box<WithSpan<ValidationError>>),
     #[error("`{0}` sets mesh shader outputs, but isn't a mesh shader entry point")]
     SetterOutsideMeshShader(String),
+    #[error("task shader `{0}` must call `emitMeshTasks` once, at the end of its body")]
+    MissingEmitMeshTasks(String),
     #[error(transparent)]
     MeshOutput(#[from] MeshOutputError),
 }
@@ -107,6 +111,13 @@ pub(crate) fn run<'a>(
         inline,
         mesh_output,
     } = *passes;
+    // Possible if the module was validated without `ValidationFlags::BLOCKS`.
+    for ep in &module.entry_points {
+        if ep.stage == ShaderStage::Task && validate_task_body(&ep.function.body).is_err() {
+            return Err(PassError::MissingEmitMeshTasks(ep.name.clone()));
+        }
+    }
+
     // Each pass calls `Cow::to_mut` only if it will change the module, which
     // copies a borrowed module and is free for an owned one, reports whether
     // it changed it, and adds what it left for compaction to remove to
@@ -117,7 +128,7 @@ pub(crate) fn run<'a>(
     let (mut changed, inlined) = crate::inline::inline_in_place(&mut module, info, inline);
     dropped.functions = inlined;
     if let Some(options) = mesh_output {
-        changed |= mesh_output::run(&mut module, options)?;
+        changed |= mesh_output::run(&mut module, info, options)?;
     }
     let (module, info) = finish(module, info, changed, compact, &dropped)?;
 

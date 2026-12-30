@@ -303,7 +303,9 @@ pub static MESH_COMPUTED_CULL_PRIMITIVE: GpuTestConfiguration = GpuTestConfigura
         mesh_params()
             .features(wgpu::Features::PRIMITIVE_INDEX)
             // lavapipe 26.2.6 only handles constants, also with shaders from glslang.
-            .expect_fail(FailureCase::llvmpipe().panic("wasn't hit")),
+            // On aarch64 it reads garbage. On x86_64 LLVM aborts the process with
+            // "Cannot emit physreg copy instruction".
+            .skip(FailureCase::llvmpipe()),
     )
     .run_async(|ctx| async move {
         check_primitive_built_ins(&ctx, "setPrimitive(i, P((i & 1) == 1, 1000 - i));").await;
