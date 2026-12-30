@@ -1,0 +1,5 @@
+capabilities = "MESH_SHADER | MULTIVIEW"
+targets = "IR | SPIRV | WGSL"
+
+[spv]
+version = [1, 4]

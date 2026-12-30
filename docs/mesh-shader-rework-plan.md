@@ -1341,7 +1341,7 @@ backend steps replace them.
 Declarations. Each output kind has its own variables, as today:
 
 ```text
-OpEntryPoint MeshEXT %ms_main "ms_main" %li %payload %v_builtins %v_loc0 %indices %p_builtins %p_loc1
+OpEntryPoint MeshEXT %ms_main "ms_main" %li %payload %v_loc0 %v_builtins %indices %p_loc1 %p_builtins
 OpExecutionMode %ms_main LocalSize 32 1 1
 OpExecutionMode %ms_main OutputTrianglesEXT
 OpExecutionMode %ms_main OutputVertices 64
@@ -1386,9 +1386,12 @@ OpSetMeshOutputsEXT %nv %np
 ; the y coordinate is negated here if ADJUST_COORDINATE_SPACE is set
 %a0   = OpAccessChain %ptr_Output_vec4f %v_builtins %li %uint_0
         OpStore %a0 %pos
-%clip = OpCompositeExtract %arr_f32_2 %val 1
+%clip = OpCompositeExtract %arr_f32_2_stride %val 1
+%c0   = OpCompositeExtract %float %clip 0
+%c1   = OpCompositeExtract %float %clip 1
+%out  = OpCompositeConstruct %arr_f32_2 %c0 %c1
 %a1   = OpAccessChain %ptr_Output_arr_f32_2 %v_builtins %li %uint_1
-        OpStore %a1 %clip
+        OpStore %a1 %out
 %col  = OpCompositeExtract %vec4f %val 2
 %a2   = OpAccessChain %ptr_Output_vec4f %v_loc0 %li
         OpStore %a2 %col
@@ -1398,8 +1401,8 @@ OpSetMeshOutputsEXT %nv %np
         OpStore %a3 %value
 
 ; emitMeshTasks, at the end of ts_main
-%grid_ok = ...                       ; the existing check, from write_task_shader_wrapper
-%x = OpSelect %uint %grid_ok %count %uint_0
+%exceeds = ...                       ; any count or half of a product above its limit
+%x = OpSelect %uint %exceeds %uint_0 %count
      OpEmitMeshTasksEXT %x %y %z %payload
 OpFunctionEnd
 ```
@@ -1408,14 +1411,17 @@ OpFunctionEnd
   `OpSelect`, not a branch, so that every invocation runs it in uniform control flow.
 - It acts as a workgroup barrier that covers the payload, so no extra barrier is needed.
 - The structure type in the value and the types of the output variables differ, so members are always stored one at
-  a time. Array members such as clip distances need a type without `ArrayStride`; check which one `val` has.
-- 16-bit members go through `store_io_with_f16_polyfill` (section 1.20).
+  a time. An array in `val` has a type with `ArrayStride`, which outputs must not have, so clip distances are rebuilt from their elements.
+- 16-bit members use `F16IoPolyfill` for the type and the conversion (section 1.20). `store_io_with_f16_polyfill` can't be used, because it only knows whole variables.
+- The products of the grid check come from `OpUMulExtended`, whose high half must be zero.
 - No primitive type: leave out `%p_builtins` and all location arrays of `P`. The indices stay.
 - Points: `OutputPoints`, and an index array of `u32` with `PrimitivePointIndicesEXT`. `PointSize` becomes another member of
   `%VBuiltins`, and every `SetMeshVertex` stores 1.0 to it, including those from zero-initialization. Lines use `vec2<u32>`
   and `PrimitiveLineIndicesEXT`.
 - Fragment inputs with `PerPrimitive` get `PerPrimitiveEXT`, and integers also get `Flat`. `spirv-val --target-env vulkan1.3` rejects them without it
-  (VUID-StandaloneSpirv-Flat-04744). WGSL doesn't ask for `flat`. The module needs `MeshShadingEXT`, as today.
+  (VUID-StandaloneSpirv-Flat-04744). Outputs don't get `Flat`. WGSL doesn't ask for `flat`. The module needs `MeshShadingEXT`, as today.
+- The payload can't have an initializer, so with `ZeroInitializeWorkgroupMemoryMode::Native` nothing zeroed it. Now the first invocation of a task shader stores zero to it in
+  `Native` and `Polyfill` mode, also if only the mesh shader uses it.
 - `ViewIndex` is an ordinary input. Keep it when the wrappers go away.
 - `NumWorkGroups` is the ordinary built-in `NumWorkgroups`, with or without a task shader (section 1.5).
 - `write_mesh_shader_wrapper`, `write_task_shader_wrapper` and `MeshReturnInfo` go away. The grid check moves to the

@@ -1,2 +1,5 @@
 capabilities = "MESH_SHADER | SHADER_FLOAT16"
-targets = "IR | WGSL"
+targets = "IR | SPIRV | WGSL"
+
+[spv]
+version = [1, 4]

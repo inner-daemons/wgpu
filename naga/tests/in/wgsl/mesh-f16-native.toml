@@ -1,0 +1,6 @@
+capabilities = "MESH_SHADER | SHADER_FLOAT16"
+targets = "SPIRV"
+
+[spv]
+version = [1, 4]
+use_storage_input_output_16 = true

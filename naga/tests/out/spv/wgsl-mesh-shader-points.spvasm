@@ -1,0 +1,163 @@
+; SPIR-V
+; Version: 1.4
+; Generator: rspirv
+; Bound: 78
+OpCapability Shader
+OpCapability MeshShadingEXT
+OpExtension "SPV_EXT_mesh_shader"
+%1 = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint MeshEXT %22 "ms_main" %9 %18 %21
+OpExecutionMode %22 LocalSize 4 1 1
+OpExecutionMode %22 OutputPoints
+OpExecutionMode %22 OutputVertices 4
+OpExecutionMode %22 OutputPrimitivesEXT 4
+%3 = OpString "mesh-shader-points.wgsl"
+OpSource Unknown 0 %3 "enable wgpu_mesh_shader;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+}
+
+@mesh(points)
+@vertices(4, VertexOutput)
+@primitives(4)
+@workgroup_size(4)
+fn ms_main(@builtin(local_invocation_index) i: u32) {
+    setMeshOutputs(4, 4);
+    setVertex(i, VertexOutput(vec4(f32(i) / 4.0, 0.0, 0.0, 1.0)));
+    setPrimitiveIndices(i, i);
+}
+"
+OpMemberName %6 0 "position"
+OpName %6 "VertexOutput"
+OpName %9 "i"
+OpName %18 "naga_vertex_builtin_outputs"
+OpName %21 "naga_primitive_indices_outputs"
+OpName %22 "ms_main"
+OpName %29 "zero_init_index"
+OpMemberDecorate %6 0 Offset 0
+OpDecorate %9 BuiltIn LocalInvocationIndex
+OpMemberDecorate %12 0 BuiltIn Position
+OpMemberDecorate %12 1 BuiltIn PointSize
+OpDecorate %12 Block
+OpDecorate %21 BuiltIn PrimitivePointIndicesEXT
+%2 = OpTypeVoid
+%5 = OpTypeFloat 32
+%4 = OpTypeVector %5 4
+%6 = OpTypeStruct %4
+%7 = OpTypeInt 32 0
+%10 = OpTypePointer Input %7
+%9 = OpVariable  %10  Input
+%13 = OpConstant  %7  0
+%14 = OpConstant  %7  1
+%12 = OpTypeStruct %4 %5
+%15 = OpConstant  %7  4
+%16 = OpTypeArray %12 %15
+%17 = OpTypePointer Output %16
+%18 = OpVariable  %17  Output
+%19 = OpTypeArray %7 %15
+%20 = OpTypePointer Output %19
+%21 = OpVariable  %20  Output
+%23 = OpTypeFunction %2
+%24 = OpConstant  %5  4
+%25 = OpConstant  %5  0
+%26 = OpConstant  %5  1
+%27 = OpConstantNull  %6
+%28 = OpConstantNull  %7
+%30 = OpTypePointer Function %7
+%31 = OpConstantNull  %7
+%35 = OpTypeBool
+%48 = OpTypePointer Output %4
+%50 = OpTypePointer Output %5
+%55 = OpTypePointer Output %7
+%57 = OpConstant  %7  2
+%58 = OpConstant  %7  264
+%22 = OpFunction  %2  None %23
+%8 = OpLabel
+%29 = OpVariable  %30  Function %31
+%11 = OpLoad  %7  %9
+OpBranch %32
+%32 = OpLabel
+OpLine %3 12 5
+%33 = OpExtInst  %7  %1 UMin %15 %15
+%34 = OpExtInst  %7  %1 UMin %15 %15
+OpLine %3 12 5
+%36 = OpIEqual  %35  %33 %13
+%37 = OpIEqual  %35  %34 %13
+%38 = OpLogicalOr  %35  %36 %37
+%39 = OpSelect  %7  %38 %13 %33
+%40 = OpSelect  %7  %38 %13 %34
+OpLine %3 12 5
+OpSetMeshOutputsEXT %39 %40
+OpLine %3 12 5
+%41 = OpULessThan  %35  %11 %39
+OpLine %3 12 5
+OpSelectionMerge %42 None
+OpBranchConditional %41 %43 %42
+%43 = OpLabel
+OpLine %3 12 5
+%44 = OpCompositeExtract  %4  %27 0
+%45 = OpCompositeExtract  %5  %44 1
+%46 = OpFNegate  %5  %45
+%47 = OpCompositeInsert  %4  %46 %44 1
+%49 = OpAccessChain  %48  %18 %11 %13
+OpStore %49 %47
+%51 = OpAccessChain  %50  %18 %11 %14
+OpStore %51 %26
+OpBranch %42
+%42 = OpLabel
+OpLine %3 12 5
+%52 = OpULessThan  %35  %11 %40
+OpLine %3 12 5
+OpSelectionMerge %53 None
+OpBranchConditional %52 %54 %53
+%54 = OpLabel
+OpLine %3 12 5
+%56 = OpAccessChain  %55  %21 %11
+OpStore %56 %28
+OpBranch %53
+%53 = OpLabel
+OpLine %3 12 5
+OpControlBarrier %57 %57 %58
+OpLine %3 12 5
+%59 = OpISub  %7  %39 %14
+OpLine %3 13 36
+%60 = OpConvertUToF  %5  %11
+OpLine %3 13 36
+%61 = OpFDiv  %5  %60 %24
+OpLine %3 13 18
+%62 = OpCompositeConstruct  %4  %61 %25 %25 %26
+%63 = OpCompositeConstruct  %6  %62
+OpLine %3 13 5
+%64 = OpULessThan  %35  %11 %39
+OpLine %3 13 5
+OpSelectionMerge %65 None
+OpBranchConditional %64 %66 %65
+%66 = OpLabel
+OpLine %3 13 5
+%67 = OpCompositeExtract  %4  %63 0
+%68 = OpCompositeExtract  %5  %67 1
+%69 = OpFNegate  %5  %68
+%70 = OpCompositeInsert  %4  %69 %67 1
+%71 = OpAccessChain  %48  %18 %11 %13
+OpStore %71 %70
+%72 = OpAccessChain  %50  %18 %11 %14
+OpStore %72 %26
+OpBranch %65
+%65 = OpLabel
+OpLine %3 14 5
+%73 = OpULessThan  %35  %11 %40
+OpLine %3 14 5
+OpSelectionMerge %74 None
+OpBranchConditional %73 %75 %74
+%75 = OpLabel
+OpLine %3 14 5
+%76 = OpExtInst  %7  %1 UMin %11 %59
+OpLine %3 14 5
+%77 = OpAccessChain  %55  %21 %11
+OpStore %77 %76
+OpBranch %74
+%74 = OpLabel
+OpReturn
+OpFunctionEnd

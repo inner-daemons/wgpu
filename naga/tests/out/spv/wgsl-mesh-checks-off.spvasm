@@ -1,0 +1,243 @@
+; SPIR-V
+; Version: 1.4
+; Generator: rspirv
+; Bound: 166
+OpCapability Shader
+OpCapability MeshShadingEXT
+OpExtension "SPV_EXT_mesh_shader"
+%1 = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint TaskEXT %17 "ts_main" %14 %25
+OpEntryPoint MeshEXT %78 "ms_main" %14 %64 %67 %70 %74 %77
+OpEntryPoint Fragment %161 "fs_main" %152 %155 %158 %160
+OpExecutionMode %17 LocalSize 1 1 1
+OpExecutionMode %78 LocalSize 1 1 1
+OpExecutionMode %78 OutputTrianglesEXT
+OpExecutionMode %78 OutputVertices 3
+OpExecutionMode %78 OutputPrimitivesEXT 1
+OpExecutionMode %161 OriginUpperLeft
+OpMemberDecorate %5 0 Offset 0
+OpMemberDecorate %6 0 Offset 0
+OpMemberDecorate %6 1 Offset 16
+OpMemberDecorate %9 0 Offset 0
+OpDecorate %11 ArrayStride 16
+OpDecorate %25 BuiltIn LocalInvocationIndex
+OpMemberDecorate %61 0 BuiltIn Position
+OpDecorate %64 Location 0
+OpDecorate %61 Block
+OpDecorate %70 BuiltIn PrimitiveTriangleIndicesEXT
+OpMemberDecorate %71 0 BuiltIn CullPrimitiveEXT
+OpMemberDecorate %71 0 PerPrimitiveEXT
+OpDecorate %74 Location 1
+OpDecorate %74 PerPrimitiveEXT
+OpDecorate %71 Block
+OpDecorate %77 PerPrimitiveEXT
+OpDecorate %152 BuiltIn FragCoord
+OpDecorate %155 Location 0
+OpDecorate %158 Location 1
+OpDecorate %158 PerPrimitiveEXT
+OpDecorate %160 Location 0
+%2 = OpTypeVoid
+%4 = OpTypeFloat 32
+%3 = OpTypeVector %4 4
+%5 = OpTypeStruct %3
+%6 = OpTypeStruct %3 %3
+%7 = OpTypeBool
+%8 = OpTypeStruct %7 %3
+%9 = OpTypeStruct %3
+%10 = OpTypeInt 32 0
+%12 = OpConstant  %10  3
+%11 = OpTypeArray %3 %12
+%13 = OpTypeVector %10 3
+%15 = OpTypePointer TaskPayloadWorkgroupEXT %5
+%14 = OpVariable  %15  TaskPayloadWorkgroupEXT
+%18 = OpTypeFunction %2
+%19 = OpConstant  %4  1
+%20 = OpConstant  %4  0
+%21 = OpConstantComposite  %3  %19 %19 %20 %19
+%22 = OpConstant  %10  1
+%24 = OpConstantNull  %5
+%26 = OpTypePointer Input %10
+%25 = OpVariable  %26  Input
+%28 = OpConstant  %10  0
+%32 = OpConstant  %10  2
+%33 = OpConstant  %10  264
+%35 = OpTypePointer TaskPayloadWorkgroupEXT %3
+%37 = OpConstant  %10  256
+%38 = OpConstant  %10  1024
+%39 = OpTypeStruct %10 %10
+%62 = OpTypeArray %3 %12
+%63 = OpTypePointer Output %62
+%64 = OpVariable  %63  Output
+%61 = OpTypeStruct %3
+%65 = OpTypeArray %61 %12
+%66 = OpTypePointer Output %65
+%67 = OpVariable  %66  Output
+%68 = OpTypeArray %13 %22
+%69 = OpTypePointer Output %68
+%70 = OpVariable  %69  Output
+%72 = OpTypeArray %3 %22
+%73 = OpTypePointer Output %72
+%74 = OpVariable  %73  Output
+%71 = OpTypeStruct %7
+%75 = OpTypeArray %71 %22
+%76 = OpTypePointer Output %75
+%77 = OpVariable  %76  Output
+%79 = OpConstantComposite  %3  %20 %19 %20 %19
+%80 = OpConstant  %4  -1
+%81 = OpConstantComposite  %3  %80 %80 %20 %19
+%82 = OpConstantComposite  %3  %19 %80 %20 %19
+%83 = OpConstantComposite  %11  %79 %81 %82
+%84 = OpConstantComposite  %3  %20 %20 %19 %19
+%85 = OpConstantComposite  %3  %19 %20 %20 %19
+%86 = OpConstantComposite  %11  %79 %84 %85
+%87 = OpConstantComposite  %13  %28 %22 %32
+%88 = OpConstantFalse  %7
+%89 = OpConstantComposite  %3  %19 %20 %19 %19
+%90 = OpConstantComposite  %8  %88 %89
+%92 = OpTypePointer Function %10
+%98 = OpTypeVector %10 2
+%99 = OpTypePointer Function %98
+%100 = OpTypeVector %7 2
+%101 = OpConstantComposite  %98  %28 %28
+%102 = OpConstant  %10  4294967295
+%103 = OpConstantComposite  %98  %102 %102
+%123 = OpTypePointer Function %11
+%125 = OpTypePointer Function %3
+%137 = OpTypePointer Output %3
+%143 = OpTypePointer Output %13
+%146 = OpTypePointer Output %7
+%153 = OpTypePointer Input %3
+%152 = OpVariable  %153  Input
+%155 = OpVariable  %153  Input
+%158 = OpVariable  %153  Input
+%160 = OpVariable  %137  Output
+%17 = OpFunction  %2  None %18
+%16 = OpLabel
+OpBranch %23
+%23 = OpLabel
+%27 = OpLoad  %10  %25
+%29 = OpIEqual  %7  %27 %28
+OpSelectionMerge %30 None
+OpBranchConditional %29 %31 %30
+%31 = OpLabel
+OpStore %14 %24
+OpBranch %30
+%30 = OpLabel
+OpControlBarrier %32 %32 %33
+OpBranch %34
+%34 = OpLabel
+%36 = OpAccessChain  %35  %14 %28
+OpStore %36 %21
+%40 = OpUMulExtended  %39  %22 %22
+%41 = OpCompositeExtract  %10  %40 0
+%42 = OpCompositeExtract  %10  %40 1
+%43 = OpUMulExtended  %39  %41 %22
+%44 = OpCompositeExtract  %10  %43 0
+%45 = OpCompositeExtract  %10  %43 1
+%46 = OpUGreaterThan  %7  %22 %37
+%47 = OpUGreaterThan  %7  %22 %37
+%48 = OpLogicalOr  %7  %46 %47
+%49 = OpUGreaterThan  %7  %22 %37
+%50 = OpLogicalOr  %7  %48 %49
+%51 = OpUGreaterThan  %7  %42 %28
+%52 = OpLogicalOr  %7  %50 %51
+%53 = OpUGreaterThan  %7  %45 %28
+%54 = OpLogicalOr  %7  %52 %53
+%55 = OpUGreaterThan  %7  %44 %38
+%56 = OpLogicalOr  %7  %54 %55
+%57 = OpSelect  %10  %56 %28 %22
+%58 = OpSelect  %10  %56 %28 %22
+%59 = OpSelect  %10  %56 %28 %22
+OpEmitMeshTasksEXT %57 %58 %59 %14
+OpFunctionEnd
+%78 = OpFunction  %2  None %18
+%60 = OpLabel
+%91 = OpVariable  %92  Function %28
+%104 = OpVariable  %99  Function %103
+%124 = OpVariable  %123  Function
+%129 = OpVariable  %123  Function
+OpBranch %93
+%93 = OpLabel
+OpSetMeshOutputsEXT %12 %22
+OpBranch %94
+%94 = OpLabel
+OpLoopMerge %95 %97 None
+OpBranch %105
+%105 = OpLabel
+%106 = OpLoad  %98  %104
+%107 = OpIEqual  %100  %101 %106
+%108 = OpAll  %7  %107
+OpSelectionMerge %109 None
+OpBranchConditional %108 %95 %109
+%109 = OpLabel
+%110 = OpCompositeExtract  %10  %106 1
+%111 = OpIEqual  %7  %110 %28
+%112 = OpSelect  %10  %111 %22 %28
+%113 = OpCompositeConstruct  %98  %112 %22
+%114 = OpISub  %98  %106 %113
+OpStore %104 %114
+OpBranch %96
+%96 = OpLabel
+%115 = OpLoad  %10  %91
+%116 = OpULessThan  %7  %115 %12
+OpSelectionMerge %117 None
+OpBranchConditional %116 %117 %118
+%118 = OpLabel
+OpBranch %95
+%117 = OpLabel
+OpBranch %119
+%119 = OpLabel
+%121 = OpLoad  %10  %91
+%122 = OpLoad  %10  %91
+OpStore %124 %83
+%126 = OpAccessChain  %125  %124 %122
+%127 = OpLoad  %3  %126
+%128 = OpLoad  %10  %91
+OpStore %129 %86
+%130 = OpAccessChain  %125  %129 %128
+%131 = OpLoad  %3  %130
+%132 = OpAccessChain  %35  %14 %28
+%133 = OpLoad  %3  %132
+%134 = OpFMul  %3  %131 %133
+%135 = OpCompositeConstruct  %6  %127 %134
+%136 = OpCompositeExtract  %3  %135 0
+%138 = OpAccessChain  %137  %67 %121 %28
+OpStore %138 %136
+%139 = OpCompositeExtract  %3  %135 1
+%140 = OpAccessChain  %137  %64 %121
+OpStore %140 %139
+OpBranch %120
+%120 = OpLabel
+OpBranch %97
+%97 = OpLabel
+%141 = OpLoad  %10  %91
+%142 = OpIAdd  %10  %141 %22
+OpStore %91 %142
+OpBranch %94
+%95 = OpLabel
+%144 = OpAccessChain  %143  %70 %28
+OpStore %144 %87
+%145 = OpCompositeExtract  %7  %90 0
+%147 = OpAccessChain  %146  %77 %28 %28
+OpStore %147 %145
+%148 = OpCompositeExtract  %3  %90 1
+%149 = OpAccessChain  %137  %74 %28
+OpStore %149 %148
+OpReturn
+OpFunctionEnd
+%161 = OpFunction  %2  None %18
+%150 = OpLabel
+%154 = OpLoad  %3  %152
+%156 = OpLoad  %3  %155
+%151 = OpCompositeConstruct  %6  %154 %156
+%159 = OpLoad  %3  %158
+%157 = OpCompositeConstruct  %9  %159
+OpBranch %162
+%162 = OpLabel
+%163 = OpCompositeExtract  %3  %151 1
+%164 = OpCompositeExtract  %3  %157 0
+%165 = OpFMul  %3  %163 %164
+OpStore %160 %165
+OpReturn
+OpFunctionEnd

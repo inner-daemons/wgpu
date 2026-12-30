@@ -1,5 +1,8 @@
 capabilities = "MESH_SHADER"
-targets = "IR | WGSL"
+targets = "IR | SPIRV | WGSL"
 
 [mesh_output]
 zero_init = false
+
+[spv]
+version = [1, 4]

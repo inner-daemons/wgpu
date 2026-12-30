@@ -1,0 +1,80 @@
+; SPIR-V
+; Version: 1.4
+; Generator: rspirv
+; Bound: 50
+OpCapability Shader
+OpCapability MeshShadingEXT
+OpExtension "SPV_EXT_mesh_shader"
+%1 = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint MeshEXT %32 "ms_main" %19 %22 %27 %31 %10
+OpExecutionMode %32 LocalSize 1 1 1
+OpExecutionMode %32 OutputTrianglesEXT
+OpExecutionMode %32 OutputVertices 64
+OpExecutionMode %32 OutputPrimitivesEXT 124
+OpMemberDecorate %5 0 Offset 0
+OpMemberDecorate %5 1 Offset 16
+OpDecorate %10 DescriptorSet 0
+OpDecorate %10 Binding 0
+OpDecorate %11 Block
+OpMemberDecorate %11 0 Offset 0
+OpMemberDecorate %14 0 BuiltIn Position
+OpDecorate %19 Location 0
+OpDecorate %14 Block
+OpDecorate %27 BuiltIn PrimitiveTriangleIndicesEXT
+OpMemberDecorate %28 0 BuiltIn CullPrimitiveEXT
+OpMemberDecorate %28 0 PerPrimitiveEXT
+OpDecorate %28 Block
+OpDecorate %31 PerPrimitiveEXT
+%2 = OpTypeVoid
+%4 = OpTypeFloat 32
+%3 = OpTypeVector %4 4
+%5 = OpTypeStruct %3 %3
+%6 = OpTypeBool
+%7 = OpTypeStruct %6
+%8 = OpTypeInt 32 0
+%9 = OpTypeVector %8 2
+%11 = OpTypeStruct %9
+%12 = OpTypePointer Uniform %11
+%10 = OpVariable  %12  Uniform
+%15 = OpConstant  %8  0
+%16 = OpConstant  %8  64
+%17 = OpTypeArray %3 %16
+%18 = OpTypePointer Output %17
+%19 = OpVariable  %18  Output
+%14 = OpTypeStruct %3
+%20 = OpTypeArray %14 %16
+%21 = OpTypePointer Output %20
+%22 = OpVariable  %21  Output
+%23 = OpTypeVector %8 3
+%24 = OpConstant  %8  124
+%25 = OpTypeArray %23 %24
+%26 = OpTypePointer Output %25
+%27 = OpVariable  %26  Output
+%28 = OpTypeStruct %6
+%29 = OpTypeArray %28 %24
+%30 = OpTypePointer Output %29
+%31 = OpVariable  %30  Output
+%33 = OpTypeFunction %2
+%34 = OpTypePointer Uniform %9
+%37 = OpTypePointer Uniform %8
+%40 = OpConstant  %8  1
+%32 = OpFunction  %2  None %33
+%13 = OpLabel
+%35 = OpAccessChain  %34  %10 %15
+OpBranch %36
+%36 = OpLabel
+%38 = OpAccessChain  %37  %35 %15
+%39 = OpLoad  %8  %38
+%41 = OpAccessChain  %37  %35 %40
+%42 = OpLoad  %8  %41
+%43 = OpExtInst  %8  %1 UMin %39 %16
+%44 = OpExtInst  %8  %1 UMin %42 %24
+%45 = OpIEqual  %6  %43 %15
+%46 = OpIEqual  %6  %44 %15
+%47 = OpLogicalOr  %6  %45 %46
+%48 = OpSelect  %8  %47 %15 %43
+%49 = OpSelect  %8  %47 %15 %44
+OpSetMeshOutputsEXT %48 %49
+OpReturn
+OpFunctionEnd

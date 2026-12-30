@@ -1302,7 +1302,7 @@ fn other_stages() {
     assert!(matches!(module, Cow::Borrowed(_)));
 }
 
-/// The inputs of the snapshot tests S01 to S24
+/// The inputs of the snapshot tests S01 to S24 and V20
 fn snapshots() -> Vec<(String, String)> {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/in/wgsl");
     let mut snapshots: Vec<_> = std::fs::read_dir(directory)
@@ -1324,7 +1324,7 @@ fn snapshots() -> Vec<(String, String)> {
 #[test]
 fn snapshots_stay_valid() {
     let snapshots = snapshots();
-    assert_eq!(snapshots.len(), 24);
+    assert_eq!(snapshots.len(), 26);
     for (name, source) in snapshots {
         let (module, info) = parse(&source);
         let (module, info) = process_overrides(&module, &info, None, &Default::default()).unwrap();

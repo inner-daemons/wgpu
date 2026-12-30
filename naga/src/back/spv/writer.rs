@@ -28,6 +28,7 @@ pub struct FunctionInterface<'a> {
     pub varying_ids: &'a mut Vec<Word>,
     pub stage: crate::ShaderStage,
     pub task_payload: Option<Handle<crate::GlobalVariable>>,
+    pub mesh_info: Option<&'a crate::MeshStageInfo>,
 }
 
 impl Function {
@@ -162,7 +163,7 @@ impl Writer {
     /// Workarounds include unsafe code (`core::ptr::read`, then `write`, ugh)
     /// or something like a `Default` impl that returns an oddly-initialized
     /// `Writer`, which is worse.
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         use super::reclaimable::Reclaimable;
         use core::mem::take;
 
@@ -1447,6 +1448,8 @@ impl Writer {
         let mut ep_context = EntryPointContext {
             argument_ids: Vec::new(),
             results: Vec::new(),
+            task_payload_id: None,
+            mesh_outputs: None,
         };
 
         let mut parameter_type_ids = Vec::with_capacity(ir_function.arguments.len());
@@ -1697,9 +1700,15 @@ impl Writer {
 
         if let Some(ref mut iface) = interface {
             if let Some(task_payload) = iface.task_payload {
-                iface
-                    .varying_ids
-                    .push(self.global_variables[task_payload].var_id);
+                let id = self.global_variables[task_payload].var_id;
+                iface.varying_ids.push(id);
+                if iface.stage == crate::ShaderStage::Task {
+                    ep_context.task_payload_id = Some(id);
+                }
+            }
+            if let Some(mesh_info) = iface.mesh_info {
+                let outputs = self.write_mesh_outputs(ir_module, mesh_info, iface.varying_ids)?;
+                ep_context.mesh_outputs = Some(outputs);
             }
         }
 
@@ -1941,7 +1950,8 @@ impl Writer {
         let workgroup_vars_init_exit_block_id =
             match (context.writer.zero_initialize_workgroup_memory, interface) {
                 (
-                    super::ZeroInitializeWorkgroupMemoryMode::Polyfill,
+                    super::ZeroInitializeWorkgroupMemoryMode::Native
+                    | super::ZeroInitializeWorkgroupMemoryMode::Polyfill,
                     Some(
                         ref mut interface @ FunctionInterface {
                             stage:
@@ -2002,13 +2012,6 @@ impl Writer {
         ir_module: &crate::Module,
         debug_info: &Option<DebugInfoInner>,
     ) -> Result<Instruction, Error> {
-        if matches!(
-            entry_point.stage,
-            crate::ShaderStage::Task | crate::ShaderStage::Mesh
-        ) {
-            return Err(Error::FeatureNotImplemented("task and mesh shaders"));
-        }
-
         let mut interface_ids = Vec::new();
 
         let function_id = self.write_function(
@@ -2019,6 +2022,7 @@ impl Writer {
                 varying_ids: &mut interface_ids,
                 stage: entry_point.stage,
                 task_payload: entry_point.task_payload,
+                mesh_info: entry_point.mesh_info.as_ref(),
             }),
             debug_info,
         )?;
@@ -3090,6 +3094,8 @@ impl Writer {
             .push(Instruction::memory_barrier(mem_scope_id, semantics_id));
     }
 
+    /// Zero the memory that a workgroup shares, unless its variables already have
+    /// an initializer. The task payload can't have one.
     fn generate_workgroup_vars_init_block(
         &mut self,
         entry_id: Word,
@@ -3099,14 +3105,19 @@ impl Writer {
         interface: &mut FunctionInterface,
         function: &mut Function,
     ) -> Option<Word> {
+        let has_initializers = self.zero_initialize_workgroup_memory
+            == super::ZeroInitializeWorkgroupMemoryMode::Native;
         let body = ir_module
             .global_variables
             .iter()
-            .filter(|&(handle, var)| {
-                let task_exception = (var.space == crate::AddressSpace::TaskPayload)
-                    && interface.stage == crate::ShaderStage::Task;
-                !info[handle].is_empty()
-                    && (var.space == crate::AddressSpace::WorkGroup || task_exception)
+            .filter(|&(handle, var)| match var.space {
+                crate::AddressSpace::WorkGroup => !has_initializers && !info[handle].is_empty(),
+                // The mesh shader may read it even if the task shader doesn't use it.
+                crate::AddressSpace::TaskPayload => {
+                    interface.stage == crate::ShaderStage::Task
+                        && interface.task_payload == Some(handle)
+                }
+                _ => false,
             })
             .map(|(handle, var)| {
                 // It's safe to use `var_id` here, not `access_id`, because only
@@ -3403,13 +3414,15 @@ impl Writer {
                         Some(crate::Interpolation::PerPrimitive) => {
                             others.push(Decoration::PerPrimitiveEXT);
                             // VUID-StandaloneSpirv-Flat-04744
-                            if !matches!(
-                                ir_module.types[ty].inner.scalar(),
-                                Some(crate::Scalar {
-                                    kind: crate::ScalarKind::Float,
-                                    width: 2 | 4,
-                                })
-                            ) {
+                            if class == spirv::StorageClass::Input
+                                && !matches!(
+                                    ir_module.types[ty].inner.scalar(),
+                                    Some(crate::Scalar {
+                                        kind: crate::ScalarKind::Float,
+                                        width: 2 | 4,
+                                    })
+                                )
+                            {
                                 others.push(Decoration::Flat);
                             }
                         }
@@ -4016,7 +4029,7 @@ impl Writer {
         self.physical_layout.bound = self.id_gen.0 + 1;
     }
 
-    fn write_logical_layout(
+    pub(super) fn write_logical_layout(
         &mut self,
         ir_module: &crate::Module,
         mod_info: &ModuleInfo,

@@ -103,6 +103,7 @@ mod image;
 mod index;
 mod instructions;
 mod layout;
+mod mesh_shader;
 mod ray;
 mod reclaimable;
 mod selection;
@@ -247,6 +248,9 @@ struct ResultMember {
 struct EntryPointContext {
     argument_ids: Vec<Word>,
     results: Vec<ResultMember>,
+    /// The payload that a task shader sends to its mesh shaders.
+    task_payload_id: Option<Word>,
+    mesh_outputs: Option<mesh_shader::MeshOutputs>,
 }
 
 #[derive(Default)]

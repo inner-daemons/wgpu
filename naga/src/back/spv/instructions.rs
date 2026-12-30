@@ -1071,6 +1071,26 @@ impl super::Instruction {
         instruction
     }
 
+    pub(super) fn composite_insert(
+        result_type_id: Word,
+        id: Word,
+        object_id: Word,
+        composite_id: Word,
+        indices: &[Word],
+    ) -> Self {
+        let mut instruction = Self::new(Op::CompositeInsert);
+        instruction.set_type(result_type_id);
+        instruction.set_result(id);
+
+        instruction.add_operand(object_id);
+        instruction.add_operand(composite_id);
+        for index in indices {
+            instruction.add_operand(*index);
+        }
+
+        instruction
+    }
+
     pub(super) fn composite_extract(
         result_type_id: Word,
         id: Word,
@@ -1316,6 +1336,22 @@ impl super::Instruction {
         instruction.add_operand(condition_id);
         instruction.add_operand(accept_id);
         instruction.add_operand(reject_id);
+        instruction
+    }
+
+    pub(super) fn set_mesh_outputs(vertex_count_id: Word, primitive_count_id: Word) -> Self {
+        let mut instruction = Self::new(Op::SetMeshOutputsEXT);
+        instruction.add_operand(vertex_count_id);
+        instruction.add_operand(primitive_count_id);
+        instruction
+    }
+
+    pub(super) fn emit_mesh_tasks(group_count_ids: [Word; 3], payload_id: Word) -> Self {
+        let mut instruction = Self::new(Op::EmitMeshTasksEXT);
+        for id in group_count_ids {
+            instruction.add_operand(id);
+        }
+        instruction.add_operand(payload_id);
         instruction
     }
 

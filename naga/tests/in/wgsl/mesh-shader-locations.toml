@@ -1,2 +1,6 @@
 capabilities = "MESH_SHADER | LINEAR_INTERPOLATION"
-targets = "IR | WGSL"
+targets = "IR | SPIRV | WGSL"
+
+[spv]
+version = [1, 4]
+debug = true

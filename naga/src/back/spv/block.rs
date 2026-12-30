@@ -4384,12 +4384,54 @@ impl BlockContext<'_> {
                 } => {
                     self.write_hit_object_function(hit_object, fun, &mut block)?;
                 }
-                Statement::EmitMeshTasks { .. }
-                | Statement::SetMeshOutputs { .. }
-                | Statement::SetMeshVertex { .. }
-                | Statement::SetMeshPrimitive { .. }
-                | Statement::SetMeshPrimitiveIndices { .. } => {
-                    return Err(Error::FeatureNotImplemented("mesh shader statements"));
+                Statement::EmitMeshTasks { group_count } => {
+                    let context = self.function.entry_point_context.as_ref();
+                    let instruction = self.writer.write_emit_mesh_tasks(
+                        context.and_then(|context| context.task_payload_id),
+                        group_count.map(|count| self.cached[count]),
+                        &mut block.body,
+                    )?;
+                    self.function.consume(block, instruction);
+                    return Ok(BlockExitDisposition::Discarded);
+                }
+                Statement::SetMeshOutputs {
+                    vertex_count,
+                    primitive_count,
+                } => {
+                    let context = self.function.entry_point_context.as_ref();
+                    self.writer.write_set_mesh_outputs(
+                        context.and_then(|context| context.mesh_outputs.as_ref()),
+                        self.cached[vertex_count],
+                        self.cached[primitive_count],
+                        &mut block.body,
+                    )?;
+                }
+                Statement::SetMeshVertex { index, value } => {
+                    let context = self.function.entry_point_context.as_ref();
+                    self.writer.write_set_mesh_vertex(
+                        context.and_then(|context| context.mesh_outputs.as_ref()),
+                        self.cached[index],
+                        self.cached[value],
+                        &mut block.body,
+                    )?;
+                }
+                Statement::SetMeshPrimitive { index, value } => {
+                    let context = self.function.entry_point_context.as_ref();
+                    self.writer.write_set_mesh_primitive(
+                        context.and_then(|context| context.mesh_outputs.as_ref()),
+                        self.cached[index],
+                        self.cached[value],
+                        &mut block.body,
+                    )?;
+                }
+                Statement::SetMeshPrimitiveIndices { index, value } => {
+                    let context = self.function.entry_point_context.as_ref();
+                    self.writer.write_set_mesh_primitive_indices(
+                        context.and_then(|context| context.mesh_outputs.as_ref()),
+                        self.cached[index],
+                        self.cached[value],
+                        &mut block.body,
+                    )?;
                 }
                 Statement::DebugPrintf {
                     ref format,
