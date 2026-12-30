@@ -797,7 +797,14 @@ pub fn run_bench(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
         state.check(output.as_ref());
     }
 
-    let cases = state.cases();
+    let mut cases = state.cases();
+    if let Ok(skipped) = std::env::var("WGPU_MESH_BENCH_SKIP_VARIANTS") {
+        let skipped: Vec<_> = skipped.split(';').collect();
+        cases.retain(|case| {
+            let name = &state.variants[case.variant].name;
+            !skipped.iter().any(|skipped| name.starts_with(skipped))
+        });
+    }
     let targets: Vec<_> = state
         .scenes
         .iter()

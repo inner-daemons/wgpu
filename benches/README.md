@@ -127,6 +127,8 @@ On an M3, that is so for `typical` and `many primitives` from 64 steps on, but n
 It first checks that all variants draw the same image except for rounding, unless `WGPU_MESH_BENCH_SKIP_CHECK` is set. The results are averages. To get every sample, set
 `WGPU_MESH_BENCH_DIR` to an existing directory, where it writes `samples.csv` and the images.
 
+To save time, `WGPU_MESH_BENCH_SKIP_VARIANTS` skips the variants whose names start with one of its values, which are separated by `;`.
+
 Each process measures the variants in a different random order. It prints the seed as `WGPU_MESH_BENCH_SEED`, and setting that variable repeats the order.
 
 #### `naga::back`, `naga::compact`, `naga::front`, and `naga::valid`
