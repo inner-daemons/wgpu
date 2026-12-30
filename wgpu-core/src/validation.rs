@@ -19,6 +19,7 @@ use crate::{
     command::ColorAttachmentError, device::bgl, pipeline::ColorStateError,
     resource::InvalidResourceError,
     validation::shader_io_deductions::MaxFragmentShaderInputDeduction, FastHashMap, FastHashSet,
+    FastIndexMap,
 };
 
 pub mod shader_io_deductions;
@@ -87,7 +88,7 @@ struct Resource {
     class: naga::AddressSpace,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum NumericDimension {
     Scalar,
     Vector(naga::VectorSize),
@@ -104,10 +105,20 @@ impl fmt::Display for NumericDimension {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct NumericType {
     dim: NumericDimension,
     scalar: naga::Scalar,
+}
+
+impl NumericType {
+    /// Returns how many locations a mesh shader output of this type takes.
+    fn mesh_output_locations(self) -> u32 {
+        match self.dim {
+            NumericDimension::Vector(size) if size as u32 * u32::from(self.scalar.width) > 16 => 2,
+            _ => 1,
+        }
+    }
 }
 
 impl fmt::Display for NumericType {
@@ -177,6 +188,19 @@ enum Varying {
     BuiltIn(BuiltIn),
 }
 
+impl Varying {
+    /// Returns how many locations this takes as an output of a mesh shader.
+    fn mesh_output_locations(&self) -> u32 {
+        match *self {
+            Self::UserDefined { ref iv, .. } => iv.ty.mesh_output_locations(),
+            Self::BuiltIn(
+                BuiltIn::ClipDistances { array_size } | BuiltIn::CullDistances { array_size },
+            ) => array_size,
+            Self::BuiltIn(_) => 1,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum BuiltIn {
     Position { invariant: bool },
@@ -184,7 +208,7 @@ enum BuiltIn {
     BaseInstance,
     BaseVertex,
     ClipDistances { array_size: u32 },
-    CullDistance,
+    CullDistances { array_size: u32 },
     InstanceIndex,
     PointSize,
     VertexIndex,
@@ -231,7 +255,7 @@ impl BuiltIn {
             Self::BaseInstance => naga::BuiltIn::BaseInstance,
             Self::BaseVertex => naga::BuiltIn::BaseVertex,
             Self::ClipDistances { .. } => naga::BuiltIn::ClipDistances,
-            Self::CullDistance => naga::BuiltIn::CullDistance,
+            Self::CullDistances { .. } => naga::BuiltIn::CullDistance,
             Self::InstanceIndex => naga::BuiltIn::InstanceIndex,
             Self::PointSize => naga::BuiltIn::PointSize,
             Self::VertexIndex => naga::BuiltIn::VertexIndex,
@@ -276,9 +300,91 @@ impl BuiltIn {
 
 #[derive(Debug)]
 struct EntryPointMeshInfo {
+    outputs: MeshOutputs,
+    primitive_topology: wgt::PrimitiveTopology,
+}
+
+/// The highest size of a mesh shader's outputs, where one location of one
+/// vertex or primitive counts as 1.
+///
+/// This is the 32768 bytes that every device supports, in units of 16 bytes.
+const MAX_MESH_OUTPUT_SIZE: u32 = 2048;
+
+/// The number of outputs that a mesh shader declares.
+#[derive(Clone, Copy, Debug)]
+struct MeshOutputs {
     max_vertices: u32,
     max_primitives: u32,
-    primitive_topology: wgt::PrimitiveTopology,
+    /// The locations of each vertex, including those of built-ins and the
+    /// hidden point size.
+    vertex_locations: u32,
+    /// The locations of each primitive, including those of built-ins.
+    primitive_locations: u32,
+}
+
+impl MeshOutputs {
+    /// Checks the number of outputs against the limits.
+    ///
+    /// `view_count` is `None` in a pipeline without a multiview mask. Otherwise
+    /// it is how many views the outputs can be different for, or 1.
+    fn check(
+        self,
+        view_count: Option<NonZeroU32>,
+        max_mesh_output_locations: u32,
+    ) -> Result<(), StageError> {
+        let Self {
+            max_vertices,
+            max_primitives,
+            vertex_locations,
+            primitive_locations,
+        } = self;
+
+        if max_vertices > wgt::MAX_MESH_OUTPUT_VERTICES {
+            return Err(StageError::TooManyMeshVertices {
+                limit: wgt::MAX_MESH_OUTPUT_VERTICES,
+                value: max_vertices,
+            });
+        }
+        if max_primitives > wgt::MAX_MESH_OUTPUT_PRIMITIVES {
+            return Err(StageError::TooManyMeshPrimitives {
+                limit: wgt::MAX_MESH_OUTPUT_PRIMITIVES,
+                value: max_primitives,
+            });
+        }
+
+        let views = view_count.map_or(1, NonZeroU32::get);
+        let locations =
+            u64::from(views) * (u64::from(vertex_locations) + u64::from(primitive_locations));
+        if locations > u64::from(max_mesh_output_locations) {
+            return Err(StageError::TooManyMeshOutputLocations {
+                vertex_locations,
+                primitive_locations,
+                views,
+                limit: max_mesh_output_locations,
+            });
+        }
+
+        // D3D12 counts one more value for each primitive when it checks views.
+        let counted_primitive_locations = primitive_locations + u32::from(view_count.is_some());
+        let vertices = max_vertices.next_multiple_of(32);
+        let primitives = max_primitives.next_multiple_of(32);
+        let size = u64::from(views)
+            * (u64::from(vertices) * u64::from(vertex_locations)
+                + u64::from(primitives) * u64::from(counted_primitive_locations));
+        if size > u64::from(MAX_MESH_OUTPUT_SIZE) {
+            return Err(StageError::MeshOutputsTooLarge {
+                vertices,
+                vertex_locations,
+                primitives,
+                primitive_locations: counted_primitive_locations,
+                has_multiview: view_count.is_some(),
+                views,
+                size,
+                limit: MAX_MESH_OUTPUT_SIZE,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The [shader interface][si] of an entry point in a [`naga::Module`].
@@ -329,7 +435,8 @@ struct EntryPoint {
     /// [compute-like]: naga::ShaderStage::compute_like
     workgroup_size: [u32; 3],
 
-    /// Number of bytes needed for this entry point's `workgroup` globals.
+    /// Number of bytes needed for this entry point's `workgroup` globals,
+    /// without the task payload.
     ///
     /// Since `Limits::max_compute_workgroup_storage_size` could, in principle,
     /// be as high as `u32::MAX`, this is a `u64` to represent values beyond
@@ -339,9 +446,9 @@ struct EntryPoint {
     /// Indicates that the entry point uses dual source blending.
     dual_source_blending: bool,
 
-    /// For task shaders and mesh shaders, the size of the task payload global
-    /// they use to communicate.
-    task_payload_size: Option<TaskPayloadSize>,
+    /// For task shaders and mesh shaders, the task payload global they use to
+    /// communicate.
+    task_payload: Option<TaskPayload>,
 
     /// Additional information for mesh shader entry points.
     mesh_info: Option<EntryPointMeshInfo>,
@@ -350,7 +457,7 @@ struct EntryPoint {
     immediate_usage: naga::valid::ImmediateUsage,
 
     /// The payload for ray tracing, if this is a ray tracing stage.
-    ray_tracing_payload: Option<RayTracingPayloadType>,
+    ray_tracing_payload: Option<PayloadType>,
 }
 
 #[derive(Debug, Hash, PartialEq, Eq)]
@@ -365,87 +472,97 @@ impl hashbrown::Equivalent<EntryPointKey> for EntryPointKeyRef<'_> {
     }
 }
 
+/// The type of a ray tracing payload or task payload.
+///
+/// Two of these are equal if the types are the same, ignoring all names. They
+/// can be from different modules.
 #[derive(Debug, PartialEq, Eq, Clone)]
-/// An enum containing the types allowed in a ray tracing payload, to be
-/// stored in the interface so various shaders can be checked that they
-/// all have the same types. Roughly equal to naga's type inner, but without names,
-pub enum RayTracingPayloadType {
-    /// A single numeric type.
+pub struct PayloadType {
+    /// The type and those that it contains, each once. A type comes after those
+    /// it contains, in the order of its members, so the last one is the payload.
+    ///
+    /// A tree would be simpler, but untrusted shaders can nest types deeply, and
+    /// a small one can use the same type exponentially often.
+    parts: Vec<PayloadTypePart>,
+}
+
+/// A part of a [`PayloadType`], which refers to other parts by index.
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+enum PayloadTypePart {
     Numeric(NumericType),
-    /// A struct containing other payload types
     Struct {
-        /// The members of the struct and their offset
-        members: Vec<RayTracingPayloadMember>,
-        /// The span of the struct
+        /// The offset and type of each member.
+        members: Vec<(u32, usize)>,
         span: u32,
     },
-    /// An array containing other payload types
     Array {
-        /// The type the array contains within itself
-        inner: Box<RayTracingPayloadType>,
-        /// The size of the array, (non-override, non-dynamic).
+        base: usize,
         size: NonZeroU32,
-        /// The stride of each element in the array.
         stride: u32,
     },
 }
 
-#[derive(Debug, PartialEq, Eq, Clone)]
-pub struct RayTracingPayloadMember {
-    offset: u32,
-    ty: Box<RayTracingPayloadType>,
-}
-
-impl RayTracingPayloadType {
-    pub fn from_naga(ty: &naga::TypeInner, module: &naga::Module) -> Option<Self> {
-        Some(match ty {
-            naga::TypeInner::Scalar(scalar) => Self::Numeric(NumericType {
-                dim: NumericDimension::Scalar,
-                scalar: *scalar,
-            }),
-            naga::TypeInner::Vector { size, scalar } => Self::Numeric(NumericType {
-                dim: NumericDimension::Vector(*size),
-                scalar: *scalar,
-            }),
-            naga::TypeInner::Matrix {
-                columns,
-                rows,
-                scalar,
-            } => Self::Numeric(NumericType {
-                dim: NumericDimension::Matrix(*columns, *rows),
-                scalar: *scalar,
-            }),
-            naga::TypeInner::Struct { members, span } => {
-                let mut struct_members = Vec::with_capacity(members.len());
-
-                for member in members {
-                    let ty = &module.types[member.ty].inner;
-
-                    struct_members.push(RayTracingPayloadMember {
-                        offset: member.offset,
-                        ty: Box::new(Self::from_naga(ty, module)?),
-                    });
-                }
-
-                Self::Struct {
-                    members: struct_members,
-                    span: *span,
-                }
+impl PayloadType {
+    /// Returns `None` if `ty` contains a type that can't be in a payload.
+    fn from_naga(ty: naga::Handle<naga::Type>, module: &naga::Module) -> Option<Self> {
+        let mut parts = FastIndexMap::<PayloadTypePart, ()>::default();
+        let mut indices = FastHashMap::<naga::Handle<naga::Type>, usize>::default();
+        let mut pending = alloc::vec![ty];
+        while let Some(&ty) = pending.last() {
+            if indices.contains_key(&ty) {
+                pending.pop();
+                continue;
             }
-            naga::TypeInner::Array {
-                base,
-                size: naga::ArraySize::Constant(size),
-                stride,
-            } => {
-                let ty = &module.types[*base].inner;
-
-                Self::Array {
-                    inner: Box::new(Self::from_naga(ty, module)?),
-                    size: *size,
-                    stride: *stride,
+            let numeric = |dim, scalar| PayloadTypePart::Numeric(NumericType { dim, scalar });
+            let part = match module.types[ty].inner {
+                naga::TypeInner::Scalar(scalar) => numeric(NumericDimension::Scalar, scalar),
+                naga::TypeInner::Vector { size, scalar } => {
+                    numeric(NumericDimension::Vector(size), scalar)
                 }
-            }
-            _ => return None,
+                naga::TypeInner::Matrix {
+                    columns,
+                    rows,
+                    scalar,
+                } => numeric(NumericDimension::Matrix(columns, rows), scalar),
+                naga::TypeInner::Struct { ref members, span } => {
+                    let first_missing = pending.len();
+                    pending.extend(
+                        members
+                            .iter()
+                            .rev()
+                            .map(|member| member.ty)
+                            .filter(|ty| !indices.contains_key(ty)),
+                    );
+                    if pending.len() > first_missing {
+                        continue;
+                    }
+                    PayloadTypePart::Struct {
+                        members: members
+                            .iter()
+                            .map(|member| (member.offset, indices[&member.ty]))
+                            .collect(),
+                        span,
+                    }
+                }
+                naga::TypeInner::Array {
+                    base,
+                    size: naga::ArraySize::Constant(size),
+                    stride,
+                } => {
+                    let Some(&base) = indices.get(&base) else {
+                        pending.push(base);
+                        continue;
+                    };
+                    PayloadTypePart::Array { base, size, stride }
+                }
+                _ => return None,
+            };
+            let (index, _) = parts.insert_full(part, ());
+            indices.insert(ty, index);
+            pending.pop();
+        }
+        Some(Self {
+            parts: parts.into_keys().collect(),
         })
     }
 }
@@ -688,6 +805,19 @@ pub enum StageError {
         limit: u32,
         limit_desc: &'static str,
     },
+    #[error(
+        "The shader uses {used} bytes of workgroup memory{}, but \
+        `Limits::{limit_desc}` is {limit}. {payload} of them are the task payload",
+        DisplayViews(*views)
+    )]
+    MeshWorkgroupStorageSizeLimitExceeded {
+        /// All bytes, including those of the payload.
+        used: u64,
+        payload: u64,
+        views: u32,
+        limit: u32,
+        limit_desc: &'static str,
+    },
     #[error(transparent)]
     InvalidWorkgroupSize(#[from] InvalidWorkgroupSizeError),
     #[error("Shader global {0:?} is not available in the pipeline layout")]
@@ -709,24 +839,28 @@ pub enum StageError {
     #[error(transparent)]
     InvalidResource(#[from] InvalidResourceError),
     #[error(
-        "vertex shader output location Location[{location}] ({var}) exceeds the \
+        "{stage} shader output location Location[{location}] ({var}) exceeds the \
         `max_inter_stage_shader_variables` limit ({}, 0-based){}",
         // NOTE: Remember: the limit is 0-based for indices.
-        limit - 1,
+        limit.saturating_sub(1),
         display_deductions_as_optional_list(deductions, |d| d.for_location())
     )]
     VertexOutputLocationTooLarge {
+        /// Either `"vertex"` or `"mesh"`.
+        stage: &'static str,
         location: u32,
         var: InterfaceVar,
         limit: u32,
         deductions: Vec<MaxVertexShaderOutputDeduction>,
     },
     #[error(
-        "found {num_found} user-defined vertex shader output variables, which exceeds the \
+        "found {num_found} user-defined {stage} shader output variables, which exceeds the \
         `max_inter_stage_shader_variables` limit ({limit}){}",
         display_deductions_as_optional_list(deductions, |d| d.for_variables())
     )]
     TooManyUserDefinedVertexOutputs {
+        /// Either `"vertex"` or `"mesh"`.
+        stage: &'static str,
         num_found: u32,
         limit: u32,
         deductions: Vec<MaxVertexShaderOutputDeduction>,
@@ -769,18 +903,68 @@ pub enum StageError {
     TooManyMeshVertices { limit: u32, value: u32 },
     #[error("Mesh shaders are limited to {limit} output primitives by `MAX_MESH_OUTPUT_PRIMITIVES`, but the shader has a maximum number of {value}")]
     TooManyMeshPrimitives { limit: u32, value: u32 },
+    #[error(
+        "The mesh shader outputs {vertex_locations} locations per vertex and \
+        {primitive_locations} per primitive{}, including built-ins, but \
+        `Limits::max_mesh_output_locations` is {limit}",
+        DisplayViews(*views)
+    )]
+    TooManyMeshOutputLocations {
+        vertex_locations: u32,
+        primitive_locations: u32,
+        views: u32,
+        limit: u32,
+    },
+    #[error(
+        "The mesh shader outputs up to {vertices} vertices with {vertex_locations} locations \
+        and {primitives} primitives with {primitive_locations} locations{}. That is {size} in \
+        total, and the limit is {limit}. The maximum counts are rounded up to a multiple of 32{}",
+        DisplayViews(*views),
+        if *has_multiview {
+            ", and with a multiview mask, each primitive counts as one location more"
+        } else {
+            ""
+        }
+    )]
+    MeshOutputsTooLarge {
+        vertices: u32,
+        vertex_locations: u32,
+        primitives: u32,
+        primitive_locations: u32,
+        has_multiview: bool,
+        views: u32,
+        size: u64,
+        limit: u32,
+    },
+    #[error(
+        "Mesh shader output Location[{location}] ({var}) must end below location {limit} \
+        (`MAX_MESH_OUTPUT_LOCATIONS`)"
+    )]
+    MeshOutputLocationTooLarge {
+        location: u32,
+        var: InterfaceVar,
+        limit: u32,
+    },
     #[error("Mesh or task shaders are limited to {limit} bytes of task payload by `Limits::max_task_payload_size`, but the shader has a task payload of size {value}")]
     TaskPayloadTooLarge { limit: u32, value: u32 },
-    #[error("Mesh shader's task payload has size ({shader:?}), which doesn't match the payload declared in the task stage ({input:?}){hint}")]
+    #[error(
+        "The mesh shader declares {}, which doesn't match the task stage, which has {}{}",
+        DisplayPayload(*shader),
+        DisplayPayload(*input),
+        if input.is_some() && input == shader {
+            ". Their types must be the same, except for names"
+        } else {
+            ""
+        }
+    )]
     TaskPayloadMustMatch {
+        /// The size of the task shader's payload, if there is a task shader.
         input: Option<u32>,
+        /// The size of the mesh shader's payload.
         shader: Option<u32>,
-        hint: &'static str,
     },
     #[error("Primitive index can only be used in a fragment shader if the preceding shader was a vertex shader or a mesh shader that writes to primitive index.")]
     InvalidPrimitiveIndex,
-    #[error("DrawId cannot be used in a mesh shader in a pipeline with a task shader")]
-    DrawIdError,
     #[error("Pipeline uses dual-source blending, but the shader does not support it")]
     InvalidDualSourceBlending,
     #[error("Fragment shader writes depth, but pipeline does not have a depth attachment")]
@@ -793,6 +977,28 @@ pub enum StageError {
     LayoutImmediateSize { layout: u32, required: u32 },
     #[error("Ray tracing payloads do not match.")]
     RayTracingPayloadMismatch,
+}
+
+struct DisplayViews(u32);
+
+impl fmt::Display for DisplayViews {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.0 {
+            1 => Ok(()),
+            views => write!(f, " for each of {views} views"),
+        }
+    }
+}
+
+struct DisplayPayload(Option<u32>);
+
+impl fmt::Display for DisplayPayload {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.0 {
+            Some(size) => write!(f, "a task payload of {size} bytes"),
+            None => f.write_str("no task payload"),
+        }
+    }
 }
 
 impl WebGpuError for StageError {
@@ -811,6 +1017,7 @@ impl WebGpuError for StageError {
                 error,
             } => error.webgpu_error_type(),
             Self::WorkgroupStorageSizeLimitExceeded { .. }
+            | Self::MeshWorkgroupStorageSizeLimitExceeded { .. }
             | Self::NoEntryPointWithName { .. }
             | Self::NoEntryPointWithNameForStage { .. }
             | Self::NoEntryPoints
@@ -825,10 +1032,12 @@ impl WebGpuError for StageError {
             | Self::ColorAttachmentLocationTooLarge { .. }
             | Self::TooManyMeshVertices { .. }
             | Self::TooManyMeshPrimitives { .. }
+            | Self::TooManyMeshOutputLocations { .. }
+            | Self::MeshOutputsTooLarge { .. }
+            | Self::MeshOutputLocationTooLarge { .. }
             | Self::TaskPayloadTooLarge { .. }
             | Self::TaskPayloadMustMatch { .. }
             | Self::InvalidPrimitiveIndex
-            | Self::DrawIdError
             | Self::InvalidDualSourceBlending
             | Self::MissingFragDepthAttachment
             | Self::PerVertexNotTriangles
@@ -1358,12 +1567,11 @@ impl PipelineResources {
     }
 }
 
-/// The size of a task payload, which backends lay out with either naga's or
-/// WGSL's size of `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TaskPayloadSize {
-    naga: u32,
-    wgsl: u32,
+/// The type of a task payload, and its size in WGSL, where `bool` has 4 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskPayload {
+    ty: PayloadType,
+    size: u32,
 }
 
 /// Summary of one shader stage's outputs, presented as inputs to the next stage.
@@ -1375,10 +1583,10 @@ pub struct StageIo {
     /// The prior stage's [`Varying::UserDefined`] outputs.
     pub varyings: FastHashMap<wgt::ShaderLocation, InterfaceVar>,
 
-    /// If the prior stage was a task shader, the size of its payload global.
+    /// If the prior stage was a task shader, its payload global.
     ///
     /// This must match the mesh shader's payload global.
-    pub task_payload_size: Option<TaskPayloadSize>,
+    pub task_payload: Option<TaskPayload>,
 
     /// If the prior was a mesh shader, whether it output
     /// [`BuiltIn::PrimitiveIndex`].
@@ -1388,7 +1596,7 @@ pub struct StageIo {
     ///
     /// This is `None` if the prior stage was not a mesh shader.
     pub primitive_index: Option<bool>,
-    pub ray_tracing_payload: Option<RayTracingPayloadType>,
+    pub ray_tracing_payload: Option<PayloadType>,
 }
 
 impl Interface {
@@ -1437,7 +1645,9 @@ impl Interface {
             naga::TypeInner::Array { base, size, stride }
                 if matches!(
                     binding,
-                    Some(naga::Binding::BuiltIn(naga::BuiltIn::ClipDistances)),
+                    Some(naga::Binding::BuiltIn(
+                        naga::BuiltIn::ClipDistances | naga::BuiltIn::CullDistance
+                    )),
                 ) =>
             {
                 // NOTE: We should already have validated these in `naga`.
@@ -1454,11 +1664,16 @@ impl Interface {
                     // > The only valid use of a fixed-size array with an element count that is an
                     // > override-expression that is not a const-expression is as a memory view in
                     // > the workgroup address space.
-                    unreachable!("non-constant array size for `clip_distances`")
+                    unreachable!("non-constant array size for clip or cull distances")
                 };
                 let array_size = array_size.get();
 
-                list.push(Varying::BuiltIn(BuiltIn::ClipDistances { array_size }));
+                list.push(Varying::BuiltIn(match binding {
+                    Some(naga::Binding::BuiltIn(naga::BuiltIn::CullDistance)) => {
+                        BuiltIn::CullDistances { array_size }
+                    }
+                    _ => BuiltIn::ClipDistances { array_size },
+                }));
                 return;
             }
             ref other => {
@@ -1486,8 +1701,7 @@ impl Interface {
                 naga::BuiltIn::ViewIndex => BuiltIn::ViewIndex,
                 naga::BuiltIn::BaseInstance => BuiltIn::BaseInstance,
                 naga::BuiltIn::BaseVertex => BuiltIn::BaseVertex,
-                naga::BuiltIn::ClipDistances => unreachable!(),
-                naga::BuiltIn::CullDistance => BuiltIn::CullDistance,
+                naga::BuiltIn::ClipDistances | naga::BuiltIn::CullDistance => unreachable!(),
                 naga::BuiltIn::InstanceIndex => BuiltIn::InstanceIndex,
                 naga::BuiltIn::PointSize => BuiltIn::PointSize,
                 naga::BuiltIn::VertexIndex => BuiltIn::VertexIndex,
@@ -1646,30 +1860,49 @@ impl Interface {
 
             if let Some(task_payload) = entry_point.task_payload {
                 let ty = module.global_variables[task_payload].ty;
-                ep.task_payload_size = Some(TaskPayloadSize {
-                    naga: module.types[ty].inner.size(module.to_ctx()),
-                    wgsl: u32::try_from(type_sizes[ty.index()]).unwrap_or(u32::MAX),
+                ep.task_payload = Some(TaskPayload {
+                    ty: PayloadType::from_naga(ty, module)
+                        .expect("naga should already validate invalid payloads out!"),
+                    size: u32::try_from(type_sizes[ty.index()]).unwrap_or(u32::MAX),
                 });
             }
             if let Some(ref mesh_info) = entry_point.mesh_info {
-                ep.mesh_info = Some(EntryPointMeshInfo {
-                    max_vertices: mesh_info.max_vertices,
-                    max_primitives: mesh_info.max_primitives,
-                    primitive_topology: match mesh_info.topology {
-                        naga::MeshOutputTopology::Triangles => wgt::PrimitiveTopology::TriangleList,
-                        naga::MeshOutputTopology::Lines => wgt::PrimitiveTopology::LineList,
-                        naga::MeshOutputTopology::Points => wgt::PrimitiveTopology::PointList,
-                    },
-                });
+                debug_assert!(ep.outputs.is_empty());
                 Self::populate(
                     &mut ep.outputs,
                     None,
                     mesh_info.vertex_output_type,
                     &module.types,
                 );
+                let first_primitive_output = ep.outputs.len();
                 if let Some(primitive_output_type) = mesh_info.primitive_output_type {
                     Self::populate(&mut ep.outputs, None, primitive_output_type, &module.types);
                 }
+                let (vertex_outputs, primitive_outputs) =
+                    ep.outputs.split_at(first_primitive_output);
+                let count_locations = |outputs: &[Varying]| {
+                    outputs
+                        .iter()
+                        .map(Varying::mesh_output_locations)
+                        .sum::<u32>()
+                };
+
+                // Backends add a point size to each vertex.
+                let point_size_locations =
+                    u32::from(mesh_info.topology == naga::MeshOutputTopology::Points);
+                ep.mesh_info = Some(EntryPointMeshInfo {
+                    outputs: MeshOutputs {
+                        max_vertices: mesh_info.max_vertices,
+                        max_primitives: mesh_info.max_primitives,
+                        vertex_locations: count_locations(vertex_outputs) + point_size_locations,
+                        primitive_locations: count_locations(primitive_outputs),
+                    },
+                    primitive_topology: match mesh_info.topology {
+                        naga::MeshOutputTopology::Triangles => wgt::PrimitiveTopology::TriangleList,
+                        naga::MeshOutputTopology::Lines => wgt::PrimitiveTopology::LineList,
+                        naga::MeshOutputTopology::Points => wgt::PrimitiveTopology::PointList,
+                    },
+                });
             }
 
             // Set the payload if there is an incoming payload set and it is a shader that should have one.
@@ -1683,7 +1916,7 @@ impl Interface {
                 let ty = module.global_variables[ray_payload].ty;
 
                 ep.ray_tracing_payload = Some(
-                    RayTracingPayloadType::from_naga(&module.types[ty].inner, module)
+                    PayloadType::from_naga(ty, module)
                         .expect("naga should already validate invalid payloads out!"),
                 );
             }
@@ -1693,7 +1926,7 @@ impl Interface {
                 for (handle, gv) in module.global_variables.iter() {
                     if !func_info[handle].is_empty() && gv.space == naga::AddressSpace::RayPayload {
                         ep.ray_tracing_payload = Some(
-                            RayTracingPayloadType::from_naga(&module.types[gv.ty].inner, module)
+                            PayloadType::from_naga(gv.ty, module)
                                 .expect("naga should already validate invalid payloads out!"),
                         );
                     }
@@ -1895,6 +2128,35 @@ impl Interface {
             }
         }
 
+        // The payload comes first, because its error is clearer than the one
+        // about workgroup memory, which includes the payload.
+        if let Some(TaskPayload { size, .. }) = entry_point.task_payload {
+            if size > self.limits.max_task_payload_size {
+                return Err(StageError::TaskPayloadTooLarge {
+                    limit: self.limits.max_task_payload_size,
+                    value: size,
+                });
+            }
+        }
+
+        // How many views the outputs and workgroup memory of a mesh shader count for.
+        let view_count = match shader_stage {
+            ShaderStageForValidation::Mesh {
+                multiview_mask: Some(mask),
+            } => {
+                let uses_view_index = entry_point
+                    .inputs
+                    .contains(&Varying::BuiltIn(BuiltIn::ViewIndex));
+                let views = if uses_view_index {
+                    32 - mask.leading_zeros()
+                } else {
+                    1
+                };
+                NonZeroU32::new(views)
+            }
+            _ => None,
+        };
+
         // check workgroup size limits
         if shader_stage.to_naga().compute_like() {
             let workgroup_size_check = match shader_stage.to_naga() {
@@ -1929,7 +2191,37 @@ impl Interface {
                 _ => unreachable!(),
             };
 
-            if entry_point.workgroup_storage_size
+            let mesh_storage_limit = match shader_stage {
+                ShaderStageForValidation::Task => Some((
+                    self.limits.max_task_workgroup_storage_size,
+                    "max_task_workgroup_storage_size",
+                )),
+                ShaderStageForValidation::Mesh { .. } => Some((
+                    self.limits.max_mesh_workgroup_storage_size,
+                    "max_mesh_workgroup_storage_size",
+                )),
+                _ => None,
+            };
+            if let Some((limit, limit_desc)) = mesh_storage_limit {
+                let payload = entry_point
+                    .task_payload
+                    .as_ref()
+                    .map_or(0, |payload| u64::from(payload.size).next_multiple_of(16));
+                let views = view_count.map_or(1, NonZeroU32::get);
+                let used = entry_point
+                    .workgroup_storage_size
+                    .saturating_mul(u64::from(views))
+                    .saturating_add(payload);
+                if used > u64::from(limit) {
+                    return Err(StageError::MeshWorkgroupStorageSizeLimitExceeded {
+                        used,
+                        payload,
+                        views,
+                        limit,
+                        limit_desc,
+                    });
+                }
+            } else if entry_point.workgroup_storage_size
                 > u64::from(self.limits.max_compute_workgroup_storage_size)
             {
                 return Err(StageError::WorkgroupStorageSizeLimitExceeded {
@@ -1950,7 +2242,6 @@ impl Interface {
         }
 
         let mut this_stage_primitive_index = false;
-        let mut has_draw_id = false;
         let mut has_per_vertex = false;
 
         // check inputs compatibility
@@ -2017,9 +2308,6 @@ impl Interface {
                 Varying::BuiltIn(BuiltIn::PrimitiveIndex) => {
                     this_stage_primitive_index = true;
                 }
-                Varying::BuiltIn(BuiltIn::DrawIndex) => {
-                    has_draw_id = true;
-                }
                 Varying::BuiltIn(_) => {}
             }
         }
@@ -2029,61 +2317,9 @@ impl Interface {
                 topology,
                 compare_function,
             } => {
-                let mut max_vertex_shader_output_variables =
-                    self.limits.max_inter_stage_shader_variables;
-                let mut max_vertex_shader_output_location = max_vertex_shader_output_variables - 1;
-
-                let point_list_deduction = if topology == wgt::PrimitiveTopology::PointList {
-                    Some(MaxVertexShaderOutputDeduction::PointListPrimitiveTopology)
-                } else {
-                    None
-                };
-
-                let clip_distance_deductions = entry_point.outputs.iter().filter_map(|output| {
-                    if let &Varying::BuiltIn(BuiltIn::ClipDistances { array_size }) = output {
-                        Some(MaxVertexShaderOutputDeduction::ClipDistances { array_size })
-                    } else {
-                        None
-                    }
-                });
-                debug_assert!(
-                    clip_distance_deductions.clone().count() <= 1,
-                    "multiple `clip_distances` outputs found"
-                );
-
-                let deductions = point_list_deduction
-                    .into_iter()
-                    .chain(clip_distance_deductions);
-
-                for deduction in deductions.clone() {
-                    // NOTE: Deductions, in the current version of the spec. we implement, do not
-                    // ever exceed the minimum variables available.
-                    max_vertex_shader_output_variables = max_vertex_shader_output_variables
-                        .checked_sub(deduction.for_variables())
-                        .unwrap();
-                    max_vertex_shader_output_location = max_vertex_shader_output_location
-                        .checked_sub(deduction.for_location())
-                        .unwrap();
-                }
-
-                let mut num_user_defined_outputs = 0;
+                self.check_inter_stage_outputs(entry_point, "vertex", topology)?;
 
                 for output in entry_point.outputs.iter() {
-                    match *output {
-                        Varying::UserDefined { ref iv, location } => {
-                            if location > max_vertex_shader_output_location {
-                                return Err(StageError::VertexOutputLocationTooLarge {
-                                    location,
-                                    var: iv.clone(),
-                                    limit: self.limits.max_inter_stage_shader_variables,
-                                    deductions: deductions.collect(),
-                                });
-                            }
-                            num_user_defined_outputs += 1;
-                        }
-                        Varying::BuiltIn(_) => {}
-                    };
-
                     if let Some(
                         cmp @ wgt::CompareFunction::Equal | cmp @ wgt::CompareFunction::NotEqual,
                     ) = compare_function
@@ -2105,14 +2341,6 @@ impl Interface {
                             );
                         }
                     }
-                }
-
-                if num_user_defined_outputs > max_vertex_shader_output_variables {
-                    return Err(StageError::TooManyUserDefinedVertexOutputs {
-                        num_found: num_user_defined_outputs,
-                        limit: self.limits.max_inter_stage_shader_variables,
-                        deductions: deductions.collect(),
-                    });
                 }
             }
             ShaderStageForValidation::Fragment {
@@ -2202,60 +2430,49 @@ impl Interface {
                     return Err(StageError::MissingFragDepthAttachment);
                 }
             }
-            ShaderStageForValidation::Mesh => {
+            ShaderStageForValidation::Mesh { .. } => {
+                if entry_point.task_payload != inputs.task_payload {
+                    let size = |payload: &Option<TaskPayload>| payload.as_ref().map(|p| p.size);
+                    return Err(StageError::TaskPayloadMustMatch {
+                        input: size(&inputs.task_payload),
+                        shader: size(&entry_point.task_payload),
+                    });
+                }
+
+                let mesh_info = entry_point
+                    .mesh_info
+                    .as_ref()
+                    .expect("mesh shaders have this information");
+                mesh_info
+                    .outputs
+                    .check(view_count, self.limits.max_mesh_output_locations)?;
+
                 for output in &entry_point.outputs {
-                    if matches!(output, Varying::BuiltIn(BuiltIn::PrimitiveIndex)) {
-                        this_stage_primitive_index = true;
+                    match *output {
+                        Varying::UserDefined { location, ref iv } => {
+                            let last_location =
+                                location.saturating_add(iv.ty.mesh_output_locations() - 1);
+                            if last_location >= wgt::MAX_MESH_OUTPUT_LOCATIONS {
+                                return Err(StageError::MeshOutputLocationTooLarge {
+                                    location,
+                                    var: iv.clone(),
+                                    limit: wgt::MAX_MESH_OUTPUT_LOCATIONS,
+                                });
+                            }
+                        }
+                        Varying::BuiltIn(BuiltIn::PrimitiveIndex) => {
+                            this_stage_primitive_index = true;
+                        }
+                        Varying::BuiltIn(_) => {}
                     }
+                }
+                self.check_inter_stage_outputs(entry_point, "mesh", mesh_info.primitive_topology)?;
+
+                if primitive_topology != Some(mesh_info.primitive_topology) {
+                    return Err(StageError::MeshTopologyMismatch);
                 }
             }
             _ => (),
-        }
-
-        if let Some(ref mesh_info) = entry_point.mesh_info {
-            if mesh_info.max_vertices > wgt::MAX_MESH_OUTPUT_VERTICES {
-                return Err(StageError::TooManyMeshVertices {
-                    limit: wgt::MAX_MESH_OUTPUT_VERTICES,
-                    value: mesh_info.max_vertices,
-                });
-            }
-            if mesh_info.max_primitives > wgt::MAX_MESH_OUTPUT_PRIMITIVES {
-                return Err(StageError::TooManyMeshPrimitives {
-                    limit: wgt::MAX_MESH_OUTPUT_PRIMITIVES,
-                    value: mesh_info.max_primitives,
-                });
-            }
-            if primitive_topology != Some(mesh_info.primitive_topology) {
-                return Err(StageError::MeshTopologyMismatch);
-            }
-        }
-        if let Some(TaskPayloadSize { wgsl, .. }) = entry_point.task_payload_size {
-            if wgsl > self.limits.max_task_payload_size {
-                return Err(StageError::TaskPayloadTooLarge {
-                    limit: self.limits.max_task_payload_size,
-                    value: wgsl,
-                });
-            }
-        }
-        if shader_stage.to_naga() == naga::ShaderStage::Mesh
-            && entry_point.task_payload_size != inputs.task_payload_size
-        {
-            // Report naga's sizes if only those differ.
-            let mut hint = "";
-            let (input, shader) = (inputs.task_payload_size, entry_point.task_payload_size);
-            let wgsl = |size: Option<TaskPayloadSize>| size.map(|size| size.wgsl);
-            let naga = |size: Option<TaskPayloadSize>| size.map(|size| size.naga);
-            let (input, shader) = if wgsl(input) != wgsl(shader) {
-                (wgsl(input), wgsl(shader))
-            } else {
-                hint = " (counting bool as 1 byte, as some backends do)";
-                (naga(input), naga(shader))
-            };
-            return Err(StageError::TaskPayloadMustMatch {
-                input,
-                shader,
-                hint,
-            });
         }
 
         // Fragment shader primitive index is treated like a varying
@@ -2264,12 +2481,6 @@ impl Interface {
             && inputs.primitive_index == Some(false)
         {
             return Err(StageError::InvalidPrimitiveIndex);
-        }
-        if shader_stage.to_naga() == naga::ShaderStage::Mesh
-            && inputs.task_payload_size.is_some()
-            && has_draw_id
-        {
-            return Err(StageError::DrawIdError);
         }
 
         if primitive_topology.is_none_or(|e| !e.is_triangles()) && has_per_vertex {
@@ -2321,7 +2532,7 @@ impl Interface {
         }
 
         Ok(StageIo {
-            task_payload_size: entry_point.task_payload_size,
+            task_payload: entry_point.task_payload.clone(),
             varyings: outputs,
             primitive_index: if shader_stage.to_naga() == naga::ShaderStage::Mesh {
                 Some(this_stage_primitive_index)
@@ -2330,6 +2541,70 @@ impl Interface {
             },
             ray_tracing_payload,
         })
+    }
+
+    /// Check the user-defined outputs of a vertex or mesh shader against
+    /// [`wgt::Limits::max_inter_stage_shader_variables`].
+    fn check_inter_stage_outputs(
+        &self,
+        entry_point: &EntryPoint,
+        stage: &'static str,
+        topology: wgt::PrimitiveTopology,
+    ) -> Result<(), StageError> {
+        let limit = self.limits.max_inter_stage_shader_variables;
+
+        let point_list_deduction = (topology == wgt::PrimitiveTopology::PointList)
+            .then_some(MaxVertexShaderOutputDeduction::PointListPrimitiveTopology);
+        let is_mesh = entry_point.mesh_info.is_some();
+        let distance_deductions = entry_point
+            .outputs
+            .iter()
+            .filter_map(|output| match *output {
+                Varying::BuiltIn(BuiltIn::ClipDistances { array_size }) => {
+                    Some(MaxVertexShaderOutputDeduction::ClipDistances { array_size })
+                }
+                Varying::BuiltIn(BuiltIn::CullDistances { array_size }) if is_mesh => {
+                    Some(MaxVertexShaderOutputDeduction::CullDistances { array_size })
+                }
+                _ => None,
+            });
+        let deductions = point_list_deduction
+            .into_iter()
+            .chain(distance_deductions)
+            .collect::<Vec<_>>();
+        let deducted_variables = deductions.iter().map(|d| d.for_variables()).sum::<u32>();
+        let deducted_locations = deductions.iter().map(|d| d.for_location()).sum::<u32>();
+
+        let mut num_found = 0;
+        for output in entry_point.outputs.iter() {
+            let Varying::UserDefined { ref iv, location } = *output else {
+                continue;
+            };
+            let count = if is_mesh {
+                iv.ty.mesh_output_locations()
+            } else {
+                1
+            };
+            if location.saturating_add(count - 1 + deducted_locations) >= limit {
+                return Err(StageError::VertexOutputLocationTooLarge {
+                    stage,
+                    location,
+                    var: iv.clone(),
+                    limit,
+                    deductions,
+                });
+            }
+            num_found += count;
+        }
+        if num_found + deducted_variables > limit {
+            return Err(StageError::TooManyUserDefinedVertexOutputs {
+                stage,
+                num_found,
+                limit,
+                deductions,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -2387,7 +2662,7 @@ pub enum InvalidWorkgroupSizeError {
         dimensions: [u32; 3],
         per_dimension_limits: [u32; 3],
         per_dimension_limits_desc: &'static str,
-        total: u32,
+        total: u64,
         total_limit: u32,
         total_limit_desc: &'static str,
     },
@@ -2425,9 +2700,9 @@ impl WorkgroupSizeCheck<'_> {
 
         let total = dimensions
             .iter()
-            .fold(1u32, |total, &dim| total.saturating_mul(dim));
+            .fold(1u64, |total, &dim| total.saturating_mul(u64::from(dim)));
 
-        let invalid_total_invocations = total > total_limit;
+        let invalid_total_invocations = total > u64::from(total_limit);
 
         let dimension_too_large = dimensions
             .iter()
@@ -2444,7 +2719,7 @@ impl WorkgroupSizeCheck<'_> {
                 total_limit_desc,
             })
         } else {
-            Ok(total)
+            Ok(total as u32)
         }
     }
 }
@@ -2454,7 +2729,9 @@ pub enum ShaderStageForValidation {
         topology: wgt::PrimitiveTopology,
         compare_function: Option<wgt::CompareFunction>,
     },
-    Mesh,
+    Mesh {
+        multiview_mask: Option<NonZeroU32>,
+    },
     Fragment {
         dual_source_blending: bool,
         has_depth_attachment: bool,
@@ -2475,7 +2752,7 @@ impl ShaderStageForValidation {
     pub fn to_naga(&self) -> naga::ShaderStage {
         match self {
             Self::Vertex { .. } => naga::ShaderStage::Vertex,
-            Self::Mesh => naga::ShaderStage::Mesh,
+            Self::Mesh { .. } => naga::ShaderStage::Mesh,
             Self::Fragment { .. } => naga::ShaderStage::Fragment,
             Self::Compute => naga::ShaderStage::Compute,
             Self::Task => naga::ShaderStage::Task,
@@ -2489,7 +2766,7 @@ impl ShaderStageForValidation {
     pub fn to_wgt_bit(&self) -> wgt::ShaderStages {
         match self {
             Self::Vertex { .. } => wgt::ShaderStages::VERTEX,
-            Self::Mesh => wgt::ShaderStages::MESH,
+            Self::Mesh { .. } => wgt::ShaderStages::MESH,
             Self::Fragment { .. } => wgt::ShaderStages::FRAGMENT,
             Self::Compute => wgt::ShaderStages::COMPUTE,
             Self::Task => wgt::ShaderStages::TASK,
@@ -2498,5 +2775,133 @@ impl ShaderStageForValidation {
             Self::AnyHit { .. } => wgt::ShaderStages::ANY_HIT,
             Self::ClosestHit { .. } => wgt::ShaderStages::CLOSEST_HIT,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Calls `f` for all outputs with counts that are multiples of 32 and that are accepted.
+    fn for_each_accepted(
+        view_count: Option<NonZeroU32>,
+        max_mesh_output_locations: u32,
+        mut f: impl FnMut(MeshOutputs),
+    ) {
+        for vertex_locations in 1..=wgt::MAX_MESH_OUTPUT_LOCATIONS {
+            for primitive_locations in 0..=wgt::MAX_MESH_OUTPUT_LOCATIONS {
+                for max_vertices in (32..=256).step_by(32) {
+                    for max_primitives in (32..=256).step_by(32) {
+                        let outputs = MeshOutputs {
+                            max_vertices,
+                            max_primitives,
+                            vertex_locations,
+                            primitive_locations,
+                        };
+                        if outputs.check(view_count, max_mesh_output_locations).is_ok() {
+                            f(outputs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// C02 of `docs/mesh-shader-rework-tests.md`: neither many paths to the same type nor deep
+    /// nesting may need much time, memory or stack.
+    #[test]
+    fn payload_types_with_shared_or_nested_types() {
+        let part_count = |depth: u32, members: u32| {
+            let mut module = naga::Module::default();
+            let mut add = |inner| {
+                let ty = naga::Type { name: None, inner };
+                module.types.insert(ty, naga::Span::UNDEFINED)
+            };
+            let mut ty = add(naga::TypeInner::Scalar(naga::Scalar::U32));
+            for span in 1..=depth {
+                let member = |offset| naga::StructMember {
+                    name: None,
+                    ty,
+                    binding: None,
+                    offset,
+                };
+                let members = (0..members).map(member).collect();
+                ty = add(naga::TypeInner::Struct { members, span });
+            }
+            PayloadType::from_naga(ty, &module).unwrap().parts.len()
+        };
+        assert_eq!(part_count(64, 2), 65);
+        assert_eq!(part_count(100_000, 1), 100_001);
+    }
+
+    /// V13 of `docs/mesh-shader-rework-tests.md`: no accepted output needs more memory than a
+    /// Vulkan driver has.
+    #[test]
+    fn mesh_outputs_fit_with_views() {
+        // The granularity, the output memory and the resulting limit. See the tests of wgpu-hal.
+        for (granularity, memory, limit) in [
+            (1, 32768, 31),
+            (8, 32768, 31),
+            (32, 32768, 31),
+            (128, 65536, 22),
+            (128, 32768, 8),
+            (256, 32768, 8),
+            (64, 32768, 8),
+            (256, 65536, 16),
+            (128, 131072, 31),
+            (24, 65536, 31),
+            (48, 65536, 31),
+            (192, 65536, 13),
+        ] {
+            for views in 1..=8 {
+                let mut largest = 0;
+                for_each_accepted(NonZeroU32::new(views), limit, |outputs| {
+                    let vertices = outputs.max_vertices.next_multiple_of(granularity);
+                    let primitives = outputs.max_primitives.next_multiple_of(granularity);
+                    let size = 16
+                        * views
+                        * (vertices * outputs.vertex_locations
+                            + primitives * outputs.primitive_locations);
+                    assert!(
+                        size <= memory,
+                        "{granularity}, {memory}, {views}: {outputs:?}"
+                    );
+                    largest = largest.max(size);
+                });
+                assert!(largest > 0);
+            }
+        }
+    }
+
+    /// V21 of `docs/mesh-shader-rework-tests.md`: no accepted output is over D3D12's limits.
+    #[test]
+    fn mesh_outputs_fit_on_d3d12_with_views() {
+        let scalars_and_size = |views: u32, outputs: MeshOutputs| {
+            let vertex = 4 * outputs.vertex_locations;
+            let primitive = 4 * outputs.primitive_locations + 1;
+            let size = 4
+                * views
+                * (outputs.max_vertices.next_multiple_of(32) * vertex
+                    + outputs.max_primitives.next_multiple_of(32) * primitive);
+            (views * (vertex + primitive), size)
+        };
+        for views in 1..=4 {
+            for_each_accepted(NonZeroU32::new(views), 31, |outputs| {
+                let (scalars, size) = scalars_and_size(views, outputs);
+                assert!(scalars <= 128, "{views}: {outputs:?}");
+                assert!(size <= 32768, "{views}: {outputs:?}");
+            });
+        }
+
+        // So the additional location per primitive is needed.
+        let outputs = MeshOutputs {
+            max_vertices: 256,
+            max_primitives: 256,
+            vertex_locations: 8,
+            primitive_locations: 0,
+        };
+        assert!(outputs.check(None, 31).is_ok());
+        assert!(outputs.check(NonZeroU32::new(1), 31).is_err());
+        assert!(scalars_and_size(1, outputs).1 > 32768);
     }
 }

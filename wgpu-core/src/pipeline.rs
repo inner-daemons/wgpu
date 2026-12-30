@@ -1134,6 +1134,12 @@ pub enum RenderError {
         highest_layer: u32,
         limit: u32,
     },
+    #[error("Multiview mask {mask:#b} uses layer {highest_layer}, which is not less than `Limits::max_mesh_multiview_view_count` ({limit})")]
+    TooManyMeshMultiviewViews {
+        mask: u32,
+        highest_layer: u32,
+        limit: u32,
+    },
     #[error("Vertex buffer {index} stride {given} exceeds the limit {limit}")]
     VertexStrideTooLarge { index: u32, given: u32, limit: u32 },
     #[error("Vertex attribute at location {location} stride {given} exceeds the limit {limit}")]
@@ -1185,6 +1191,7 @@ impl WebGpuError for RenderError {
             | Self::TooManyVertexAttributes { .. }
             | Self::VertexAttributeLocationTooLarge { .. }
             | Self::TooManyMultiviewViews { .. }
+            | Self::TooManyMeshMultiviewViews { .. }
             | Self::VertexStrideTooLarge { .. }
             | Self::UnalignedVertexStride { .. }
             | Self::InvalidVertexAttributeOffset { .. }

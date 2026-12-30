@@ -4,7 +4,7 @@ use core::fmt::{self, Debug, Display, Formatter};
 #[expect(unused_imports)]
 use crate::validation::StageError;
 
-/// Max shader I/O variable deductions for vertex shader output. Used by
+/// Max shader I/O variable deductions for vertex and mesh shader output. Used by
 /// [`StageError::TooManyUserDefinedVertexOutputs`] and
 /// [`StageError::VertexOutputLocationTooLarge`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,6 +14,8 @@ pub enum MaxVertexShaderOutputDeduction {
     PointListPrimitiveTopology,
     /// When a clip distances array primitive is used in an output.
     ClipDistances { array_size: u32 },
+    /// When a mesh shader outputs cull distances, which WGSL has no name for.
+    CullDistances { array_size: u32 },
 }
 
 impl MaxVertexShaderOutputDeduction {
@@ -26,7 +28,7 @@ impl MaxVertexShaderOutputDeduction {
     pub fn for_variables(self) -> u32 {
         match self {
             Self::PointListPrimitiveTopology => 1,
-            Self::ClipDistances { array_size } => {
+            Self::ClipDistances { array_size } | Self::CullDistances { array_size } => {
                 Self::variables_from_clip_distance_slot(array_size)
             }
         }
@@ -35,7 +37,7 @@ impl MaxVertexShaderOutputDeduction {
     pub fn for_location(self) -> u32 {
         match self {
             Self::PointListPrimitiveTopology => 0,
-            Self::ClipDistances { array_size } => {
+            Self::ClipDistances { array_size } | Self::CullDistances { array_size } => {
                 Self::variables_from_clip_distance_slot(array_size)
             }
         }

@@ -5199,9 +5199,10 @@ impl Device {
                     ),
                     None => None,
                 };
-                mesh_stage = Some(
-                    compiler.compile(&mesh.stage, validation::ShaderStageForValidation::Mesh)?,
-                );
+                let stage = validation::ShaderStageForValidation::Mesh {
+                    multiview_mask: desc.multiview_mask,
+                };
+                mesh_stage = Some(compiler.compile(&mesh.stage, stage)?);
             }
         }
 
@@ -5319,6 +5320,17 @@ impl Device {
                     limit: self.limits.max_multiview_view_count,
                 }
                 .into());
+            }
+            if mesh_stage.is_some() {
+                self.require_features(wgt::Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW)?;
+                if highest_layer >= self.limits.max_mesh_multiview_view_count {
+                    return Err(pipeline::RenderError::TooManyMeshMultiviewViews {
+                        mask: mv_mask.get(),
+                        highest_layer,
+                        limit: self.limits.max_mesh_multiview_view_count,
+                    }
+                    .into());
+                }
             }
         }
 

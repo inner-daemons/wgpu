@@ -130,31 +130,20 @@ fn task_payload(task_ty: &str, mesh_ty: &str, expected_error: Option<&str>) {
         var<task_payload> task_data: {task_ty};
         var<task_payload> mesh_data: {mesh_ty};
 
-        @task @payload(task_data) @workgroup_size(1)
-        fn ts_main() -> @builtin(mesh_task_size) vec3<u32> {{
-            _ = &task_data;
-            return vec3(1);
-        }}
-
-        struct VertexOutput {{
+        struct Vertex {{
             @builtin(position) position: vec4<f32>,
         }}
-        struct PrimitiveOutput {{
-            @builtin(triangle_indices) indices: vec3<u32>,
-        }}
-        struct MeshOutput {{
-            @builtin(vertices) vertices: array<VertexOutput, 3>,
-            @builtin(primitives) primitives: array<PrimitiveOutput, 1>,
-            @builtin(vertex_count) vertex_count: u32,
-            @builtin(primitive_count) primitive_count: u32,
+
+        @task @payload(task_data) @workgroup_size(1)
+        fn ts_main() {{
+            _ = &task_data;
+            emitMeshTasks(1, 1, 1);
         }}
 
-        var<workgroup> mesh_output: MeshOutput;
-
-        @mesh(mesh_output) @payload(mesh_data) @workgroup_size(1)
+        @mesh(triangles) @vertices(3, Vertex) @primitives(1) @payload(mesh_data) @workgroup_size(1)
         fn ms_main() {{
             _ = &mesh_data;
-            mesh_output.vertex_count = 0;
+            setMeshOutputs(0, 0);
         }}
         "
     );
@@ -202,7 +191,6 @@ fn task_payload(task_ty: &str, mesh_ty: &str, expected_error: Option<&str>) {
 }
 
 #[test]
-#[ignore = "uses the old mesh shader syntax, ported in step 10 of docs/mesh-shader-rework-plan.md"]
 fn task_payload_bool_array_limit() {
     task_payload("array<bool, 64>", "array<bool, 64>", None);
     task_payload(
@@ -213,7 +201,6 @@ fn task_payload_bool_array_limit() {
 }
 
 #[test]
-#[ignore = "uses the old mesh shader syntax, ported in step 10 of docs/mesh-shader-rework-plan.md"]
 fn task_payload_sizes_must_match() {
     // Equal in WGSL only, then equal in naga only.
     for mesh_ty in ["vec4<u32>", "u32"] {
