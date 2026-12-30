@@ -36,6 +36,31 @@ use crate::{
 // this has to match Naga's HLSL backend, and also needs to be null-terminated
 const NAGA_LOCATION_SEMANTIC: &[u8] = c"LOC".to_bytes();
 
+/// Whether the mesh shader `stage` has a `num_workgroups` input.
+fn uses_num_workgroups(stage: &crate::ProgrammableStage<super::ShaderModule>) -> bool {
+    let super::ShaderModuleSource::Naga(ref shader) = stage.module.source else {
+        return false;
+    };
+    let is_num_workgroups = |binding: &Option<naga::Binding>| {
+        *binding == Some(naga::Binding::BuiltIn(naga::BuiltIn::NumWorkGroups))
+    };
+    let types = &shader.module.types;
+    shader.module.entry_points.iter().any(|ep| {
+        ep.stage == naga::ShaderStage::Mesh
+            && ep.name == stage.entry_point
+            && ep
+                .function
+                .arguments
+                .iter()
+                .any(|argument| match types[argument.ty].inner {
+                    naga::TypeInner::Struct { ref members, .. } => members
+                        .iter()
+                        .any(|member| is_num_workgroups(&member.binding)),
+                    _ => is_num_workgroups(&argument.binding),
+                })
+    })
+}
+
 impl super::Device {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -278,6 +303,9 @@ impl super::Device {
     /// When generating the vertex shader, the fragment stage must be passed if it exists!
     /// Otherwise, the generated HLSL may be incorrect since the fragment shader inputs are
     /// allowed to be a subset of the vertex outputs.
+    ///
+    /// `mesh_grid_in_payload` must be the same for the task and mesh shader of a pipeline.
+    #[allow(clippy::too_many_arguments)]
     fn load_shader(
         &self,
         stage: &crate::ProgrammableStage<super::ShaderModule>,
@@ -285,6 +313,7 @@ impl super::Device {
         naga_stage: naga::ShaderStage,
         fragment_stage: Option<&crate::ProgrammableStage<super::ShaderModule>>,
         multisampled: bool,
+        mesh_grid_in_payload: bool,
     ) -> Result<super::CompiledShader, crate::PipelineError> {
         let stage_bit = auxil::map_naga_stage(naga_stage);
 
@@ -294,6 +323,7 @@ impl super::Device {
             || !stage.module.runtime_checks.task_shader_dispatch_tracking
             || !stage.module.runtime_checks.mesh_shader_output_checks
             || !stage.module.runtime_checks.mesh_shader_output_zero_init
+            || mesh_grid_in_payload != layout.naga_options.mesh_grid_in_payload
             || stage.module.runtime_checks.force_loop_bounding
                 != layout.naga_options.force_loop_bounding
             || stage
@@ -314,6 +344,7 @@ impl super::Device {
                 checks: stage.module.runtime_checks.mesh_shader_output_checks,
                 zero_init: stage.module.runtime_checks.mesh_shader_output_zero_init,
             };
+            temp_options.mesh_grid_in_payload = mesh_grid_in_payload;
             temp_options.ray_query_initialization_tracking = stage
                 .module
                 .runtime_checks
@@ -1575,6 +1606,7 @@ impl crate::Device for super::Device {
                     max_mesh_workgroups_total: self.limits.max_mesh_workgroup_total_count,
                 }),
                 mesh_output: Default::default(),
+                mesh_grid_in_payload: false,
                 ray_query_initialization_tracking: true,
                 passes: Default::default(),
             },
@@ -2049,6 +2081,7 @@ impl crate::Device for super::Device {
                     naga::ShaderStage::Fragment,
                     None,
                     1 < desc.multisample.count,
+                    false,
                 )?)
             }
             None => None,
@@ -2163,6 +2196,7 @@ impl crate::Device for super::Device {
                     naga::ShaderStage::Vertex,
                     desc.fragment_stage.as_ref(),
                     1 < desc.multisample.count,
+                    false,
                 )?);
 
                 for (i, (stride, vbuf)) in vertex_strides.iter_mut().zip(vertex_buffers).enumerate()
@@ -2229,6 +2263,7 @@ impl crate::Device for super::Device {
                 task_stage,
                 mesh_stage,
             } => {
+                let mesh_grid_in_payload = task_stage.is_some() && uses_num_workgroups(mesh_stage);
                 blob_ts = if let Some(ts) = task_stage {
                     shader_stages |= wgt::ShaderStages::TASK;
                     Some(self.load_shader(
@@ -2237,6 +2272,7 @@ impl crate::Device for super::Device {
                         naga::ShaderStage::Task,
                         desc.fragment_stage.as_ref(),
                         1 < desc.multisample.count,
+                        mesh_grid_in_payload,
                     )?)
                 } else {
                     None
@@ -2253,6 +2289,7 @@ impl crate::Device for super::Device {
                     naga::ShaderStage::Mesh,
                     desc.fragment_stage.as_ref(),
                     1 < desc.multisample.count,
+                    mesh_grid_in_payload,
                 )?);
                 stream_desc.task_shader = task_shader;
                 stream_desc.mesh_shader = blob_ms.as_ref().unwrap().create_native_shader();
@@ -2310,6 +2347,7 @@ impl crate::Device for super::Device {
             desc.layout,
             naga::ShaderStage::Compute,
             None,
+            false,
             false,
         )?;
 
