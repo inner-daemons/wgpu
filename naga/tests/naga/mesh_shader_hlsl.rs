@@ -280,10 +280,7 @@ fn unused_mesh_helpers() {
         fn fs() -> @location(0) vec4<f32> { return vec4(1.0); }";
     for compact in [false, true] {
         let options = Options {
-            passes: PassOptions {
-                compact,
-                ..Default::default()
-            },
+            passes: PassOptions { compact },
             ..options()
         };
         let output = write(SOURCE, &options, ShaderStage::Fragment, "fs").unwrap();
