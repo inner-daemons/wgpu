@@ -1404,34 +1404,15 @@ impl super::Device {
                     && self.naga_options.zero_initialize_workgroup_memory
                         == naga::back::spv::ZeroInitializeWorkgroupMemoryMode::Native;
                 let needs_temp_options = polyfill_zero_init
-                    || !runtime_checks.bounds_checks
-                    || !runtime_checks.force_loop_bounding
-                    || !runtime_checks.ray_query_initialization_tracking
+                    || has_disabled_checks(&runtime_checks)
                     || !binding_map.is_empty()
                     || naga_shader.debug_source.is_some()
-                    || !stage.zero_initialize_workgroup_memory
-                    || !runtime_checks.task_shader_dispatch_tracking
-                    || !runtime_checks.mesh_shader_output_checks
-                    || !runtime_checks.mesh_shader_output_zero_init
-                    || !runtime_checks.int_div_checks;
+                    || !stage.zero_initialize_workgroup_memory;
 
                 let mut temp_options;
                 let options = if needs_temp_options {
                     temp_options = self.naga_options.clone();
-                    if !runtime_checks.bounds_checks {
-                        temp_options.bounds_check_policies = naga::proc::BoundsCheckPolicies {
-                            index: naga::proc::BoundsCheckPolicy::Unchecked,
-                            buffer: naga::proc::BoundsCheckPolicy::Unchecked,
-                            image_load: naga::proc::BoundsCheckPolicy::Unchecked,
-                            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
-                        };
-                    }
-                    if !runtime_checks.force_loop_bounding {
-                        temp_options.force_loop_bounding = false;
-                    }
-                    if !runtime_checks.ray_query_initialization_tracking {
-                        temp_options.ray_query_initialization_tracking = false;
-                    }
+                    disable_checks(&mut temp_options, &runtime_checks);
                     if !binding_map.is_empty() {
                         temp_options.binding_map = binding_map.clone();
                     }
@@ -1450,14 +1431,6 @@ impl super::Device {
                         temp_options.zero_initialize_workgroup_memory =
                             naga::back::spv::ZeroInitializeWorkgroupMemoryMode::Polyfill;
                     }
-                    if !runtime_checks.task_shader_dispatch_tracking {
-                        temp_options.task_dispatch_limits = None;
-                    }
-                    temp_options.mesh_output = naga::back::MeshOutputOptions {
-                        checks: runtime_checks.mesh_shader_output_checks,
-                        zero_init: runtime_checks.mesh_shader_output_zero_init,
-                    };
-                    temp_options.emit_int_div_checks = runtime_checks.int_div_checks;
 
                     &temp_options
                 } else {
@@ -4017,4 +3990,72 @@ struct VkImageParams {
 struct ImageWithoutMemory {
     raw: vk::Image,
     requirements: vk::MemoryRequirements,
+}
+
+/// Whether any of the checks that naga adds to shaders is off.
+fn has_disabled_checks(checks: &wgt::ShaderRuntimeChecks) -> bool {
+    !checks.bounds_checks
+        || !checks.force_loop_bounding
+        || !checks.ray_query_initialization_tracking
+        || !checks.task_shader_dispatch_tracking
+        || !checks.mesh_shader_output_checks
+        || !checks.mesh_shader_output_zero_init
+        || !checks.int_div_checks
+}
+
+/// Turn off everything in `options` that `checks` doesn't ask for.
+fn disable_checks(options: &mut naga::back::spv::Options, checks: &wgt::ShaderRuntimeChecks) {
+    if !checks.bounds_checks {
+        options.bounds_check_policies = naga::proc::BoundsCheckPolicies {
+            index: naga::proc::BoundsCheckPolicy::Unchecked,
+            buffer: naga::proc::BoundsCheckPolicy::Unchecked,
+            image_load: naga::proc::BoundsCheckPolicy::Unchecked,
+            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
+        };
+    }
+    if !checks.force_loop_bounding {
+        options.force_loop_bounding = false;
+    }
+    if !checks.ray_query_initialization_tracking {
+        options.ray_query_initialization_tracking = false;
+    }
+    if !checks.task_shader_dispatch_tracking {
+        options.task_dispatch_limits = None;
+    }
+    options.mesh_output = naga::back::MeshOutputOptions {
+        checks: checks.mesh_shader_output_checks,
+        zero_init: checks.mesh_shader_output_zero_init,
+    };
+    options.emit_int_div_checks = checks.int_div_checks;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mesh_shader_checks_reach_naga() {
+        for mask in 0..8 {
+            let [tracking, checks, zero_init] = [1, 2, 4].map(|bit| mask & bit != 0);
+            let runtime_checks = wgt::ShaderRuntimeChecks {
+                task_shader_dispatch_tracking: tracking,
+                mesh_shader_output_checks: checks,
+                mesh_shader_output_zero_init: zero_init,
+                ..wgt::ShaderRuntimeChecks::checked()
+            };
+            let mut options = naga::back::spv::Options {
+                task_dispatch_limits: Some(naga::back::TaskDispatchLimits {
+                    max_mesh_workgroups_per_dim: 1,
+                    max_mesh_workgroups_total: 1,
+                }),
+                ..Default::default()
+            };
+            assert_eq!(has_disabled_checks(&runtime_checks), mask != 7);
+            disable_checks(&mut options, &runtime_checks);
+            assert_eq!(options.task_dispatch_limits.is_some(), tracking);
+            assert_eq!(options.mesh_output.checks, checks);
+            assert_eq!(options.mesh_output.zero_init, zero_init);
+            assert!(options.force_loop_bounding && options.emit_int_div_checks);
+        }
+    }
 }
