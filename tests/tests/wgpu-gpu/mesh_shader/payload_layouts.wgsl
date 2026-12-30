@@ -168,7 +168,8 @@ fn after_stores() -> Payload {
     return p;
 }
 
-// The same with stores to local variables. Matrices are changed in variables of their own: the HLSL backend loses stores to a `matCx2` member of a local structure.
+// The same with stores to local variables. Matrices are changed in variables of their own,
+// because the HLSL backend loses stores to a `matCx2` member of a local structure.
 fn changed() -> Payload {
     let i = params.y;
     let column = params.z;
