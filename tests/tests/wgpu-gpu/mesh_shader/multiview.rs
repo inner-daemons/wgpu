@@ -156,7 +156,8 @@ pub static MESH_LARGEST_MULTIVIEW: GpuTestConfiguration = GpuTestConfiguration::
     .parameters(
         // A bug in Apple's driver, seen on an M3 with macOS 26.5.1. In all views but the first,
         // fragment shaders that write to a buffer read per-primitive attributes at the wrong
-        // offset. The two tests below avoid it. See section 1.16 of
+        // offset, and `p.data.x` is uninitialized. Whatever it is, record 0 has no correct write
+        // from view 1. The two tests below avoid the bug. See section 1.16 of
         // `docs/mesh-shader-rework-plan.md`.
         multiview_params(2).expect_fail(
             FailureCase::backend(wgpu::Backends::METAL)

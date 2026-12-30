@@ -110,9 +110,13 @@ async fn check_locations(ctx: &TestingContext, counts: [u32; 2], locations: [u32
         values[is_primitive] += &format!(", vec4<{ty}>(value(i, {location}))");
         let (input, element) =
             [("v", format!("id % {vertices}")), ("p", "id".into())][is_primitive].clone();
-        comparisons += &format!(
-            "wrong |= u32(any({input}.a{location} != vec4<{ty}>(value({element}, {location})))) << {location};\n"
-        );
+        // Comparing whole vectors crashes WARP 1.0.20, because of how DXC optimizes `value`. See
+        // section 1.9 of `docs/mesh-shader-rework-plan.md`.
+        for (i, component) in ["x", "y", "z", "w"].iter().enumerate() {
+            comparisons += &format!(
+                "wrong |= u32({input}.a{location}.{component} != {ty}(component({element}, {location}, {i}))) << {location};\n"
+            );
+        }
     }
     let [vertex_members, primitive_members] = members;
     let [vertex_values, primitive_values] = values;
@@ -139,8 +143,10 @@ async fn check_locations(ctx: &TestingContext, counts: [u32; 2], locations: [u32
         "
         struct V {{ @builtin(position) position: vec4<f32>, {vertex_members} }}
         {primitive_struct}
+        fn component(i: u32, location: u32, c: u32) -> u32 {{ return i * 256 + location * 4 + c; }}
         fn value(i: u32, location: u32) -> vec4<u32> {{
-            return i * 256 + location * 4 + vec4(0, 1, 2, 3);
+            return vec4(component(i, location, 0), component(i, location, 1),
+                component(i, location, 2), component(i, location, 3));
         }}
         @mesh(triangles) @vertices({vertices}, V) @primitives({primitives}{primitive_type})
         @workgroup_size(128)
