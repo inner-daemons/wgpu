@@ -237,7 +237,17 @@ fn read() {
 }
 ```
 
-So a payload still gets transposed matrices from an array that such code loaded or built, as in `payload.ms = s.ms` with a variable `s`. That isn't fixed here. O19 writes its arrays one element at a time.
+More code triggers it. naga writes the array to a local variable of its own in each of these cases, with only one side `row_major`:
+
+- `s` is a `var` and its array is used as a whole: `payload.ms = s.ms`, or `f(s.ms)`.
+- `s` is a value, such as a parameter or `let s = payload.s`, and the array gets a name: `let x = s.ms`, for reads of `x` and for `payload.ms = x`.
+- A function returns `s.ms`.
+- `s.ms` is passed to a function that also takes a pointer into the payload. DXC gets a call right, but naga inlines this function, and that makes a variable of the parameter.
+
+These are right: `payload.ms = s.ms` and `f(s.ms)` with a value `s` if `f` isn't inlined, passing or copying the whole structure, and `s.ms[i]`.
+
+So a payload still gets transposed matrices from an array that such code loaded or built. That isn't fixed here. Copying such arrays one element at a time, both out of
+structures and into them, should fix all these cases. O19 writes its arrays that way.
 
 ### 1.10 Payload uniformity through functions and pointers
 
