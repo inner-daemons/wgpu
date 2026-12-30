@@ -326,6 +326,7 @@ pub struct Device {
     pub(crate) adapter: Arc<Adapter>,
     #[cfg(feature = "trace")]
     pub(crate) trace: Mutex<Option<Box<dyn trace::Trace + Send + Sync + 'static>>>,
+    pub(crate) pipeline_recording: Mutex<Option<wgpu_shaders::Recording>>,
 }
 
 #[cfg(send_sync)]
@@ -368,6 +369,7 @@ const _: () = {
             default_external_texture_params_buffer,
             raw,
             adapter,
+            pipeline_recording,
             #[cfg(feature = "trace")]
             trace,
         } = obj;
@@ -401,6 +403,7 @@ const _: () = {
         _check_bound(default_external_texture_params_buffer);
         _check_bound(raw);
         _check_bound(adapter);
+        _check_bound(pipeline_recording);
         #[cfg(feature = "trace")]
         _check_bound(trace);
     }
@@ -738,6 +741,7 @@ impl Device {
                 bgl_pool: ResourcePool::new(),
                 #[cfg(feature = "trace")]
                 trace: Mutex::new(rank::DEVICE_TRACE, trace),
+                pipeline_recording: Mutex::new(rank::DEVICE_PIPELINE_RECORDING, None),
                 alignments,
                 limits: desc.required_limits.clone(),
                 features: desc.required_features,
@@ -2763,11 +2767,11 @@ impl Device {
         // result.
         let module = pipeline::ShaderModule {
             state: ResourceState::Valid(pipeline::ShaderModuleState::NagaModule {
-                shader: hal::NagaShader {
+                shader: Arc::new(hal::NagaShader {
                     module,
                     info,
                     debug_source,
-                },
+                }),
                 runtime_checks: desc.runtime_checks,
             }),
             device: self.clone(),
@@ -4670,6 +4674,16 @@ impl Device {
 
         let raw = unsafe { self.raw().create_compute_pipeline(&pipeline_desc) }
             .map_err(|error| self.handle_hal_pipeline_error(error))?;
+        self.record_pipeline(
+            desc.label.as_deref(),
+            &pipeline_layout,
+            &[(
+                naga::ShaderStage::Compute,
+                &desc.stage,
+                &compute_stage.entry_point,
+            )],
+            || wgpu_shaders::RecordedState::Compute,
+        );
         drop(compute_stage);
 
         let pipeline = pipeline::ComputePipeline {
@@ -5371,6 +5385,54 @@ impl Device {
             unsafe { self.raw().create_render_pipeline(&pipeline_desc) }
                 .map_err(|err| self.handle_hal_pipeline_error(err))?
         };
+        {
+            let (vertex, task, mesh) = match desc.vertex {
+                pipeline::RenderPipelineVertexProcessor::Vertex(ref v) => (Some(v), None, None),
+                pipeline::RenderPipelineVertexProcessor::Mesh(ref t, ref m) => {
+                    (None, t.as_ref(), Some(m))
+                }
+            };
+            let stages: ArrayVec<_, 3> = [
+                (
+                    naga::ShaderStage::Vertex,
+                    vertex.map(|v| &v.stage),
+                    &vertex_stage,
+                ),
+                (naga::ShaderStage::Task, task.map(|t| &t.stage), &task_stage),
+                (naga::ShaderStage::Mesh, mesh.map(|m| &m.stage), &mesh_stage),
+                (
+                    naga::ShaderStage::Fragment,
+                    desc.fragment.as_ref().map(|f| &f.stage),
+                    &fragment_stage,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(stage, stage_desc, compiled)| {
+                Some((stage, stage_desc?, compiled.as_ref()?.entry_point.as_str()))
+            })
+            .collect();
+            self.record_pipeline(desc.label.as_deref(), &pipeline_layout, &stages, || {
+                wgpu_shaders::RecordedState::Render {
+                    vertex_buffers: vertex.map(|v| {
+                        v.buffers
+                            .iter()
+                            .map(|buffer| {
+                                buffer.as_ref().map(|b| wgpu_shaders::RecordedVertexBuffer {
+                                    array_stride: b.array_stride,
+                                    step_mode: b.step_mode,
+                                    attributes: b.attributes.to_vec(),
+                                })
+                            })
+                            .collect()
+                    }),
+                    primitive: desc.primitive,
+                    depth_stencil: desc.depth_stencil.clone(),
+                    multisample: desc.multisample,
+                    color_targets: color_targets.to_vec(),
+                    multiview_mask: desc.multiview_mask,
+                }
+            });
+        }
         drop((vertex_stage, task_stage, mesh_stage, fragment_stage));
 
         let pass_context = RenderPassContext {

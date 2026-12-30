@@ -77,6 +77,8 @@ mod samplers;
 mod scissor_tests;
 mod shader;
 mod shader_barycentric;
+#[cfg(not(target_arch = "wasm32"))]
+mod shader_precompile;
 mod shader_primitive_index;
 mod shader_view_format;
 mod subgroup_ballot_find_bit;
@@ -180,6 +182,8 @@ fn all_tests() -> Vec<wgpu_test::GpuTestInitializer> {
     shader_barycentric::all_tests(&mut tests);
     shader_view_format::all_tests(&mut tests);
     shader::all_tests(&mut tests);
+    #[cfg(not(target_arch = "wasm32"))]
+    shader_precompile::all_tests(&mut tests);
     subgroup_ballot_find_bit::all_tests(&mut tests);
     subgroup_operations::all_tests(&mut tests);
     #[cfg(wasm_test)]

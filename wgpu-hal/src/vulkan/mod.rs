@@ -745,7 +745,9 @@ pub struct Device {
     mem_allocator: MemoryAllocators,
     desc_allocator: Mutex<descriptor::DescriptorAllocator>,
     valid_ash_memory_types: u32,
-    naga_options: naga::back::spv::Options<'static>,
+    shader_compiler: wgpu_shaders::vulkan::VulkanCompiler,
+    /// SPIR-V given to `vkCreateShaderModule`, while capturing.
+    spirv_capture: Mutex<Option<Vec<Vec<u32>>>>,
     #[cfg(feature = "renderdoc")]
     render_doc: crate::auxil::renderdoc::RenderDoc,
     counters: Arc<wgt::HalCounters>,
@@ -1145,16 +1147,6 @@ pub struct Sampler {
 
 impl crate::DynSampler for Sampler {}
 
-/// Information about a binding within a specific BindGroupLayout / BindGroup.
-/// This will be used to construct a [`naga::back::spv::BindingInfo`], where
-/// the descriptor set value will be taken from the index of the group.
-#[derive(Copy, Clone, Debug)]
-struct BindingInfo {
-    binding: u32,
-    binding_array_size: Option<NonZeroU32>,
-    external_texture: bool,
-}
-
 #[derive(Debug)]
 pub struct BindGroupLayout {
     raw: vk::DescriptorSetLayout,
@@ -1163,7 +1155,7 @@ pub struct BindGroupLayout {
     entries: Box<[wgt::BindGroupLayoutEntry]>,
     /// Map of original binding index to remapped binding index and optional
     /// array size.
-    binding_map: Vec<(u32, BindingInfo)>,
+    binding_map: Vec<(u32, wgpu_shaders::vulkan::Slot)>,
     contains_binding_arrays: bool,
 }
 

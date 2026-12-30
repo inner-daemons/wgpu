@@ -4758,6 +4758,7 @@ dependencies = [
  "wgpu-core-deps-windows",
  "wgpu-hal",
  "wgpu-naga-bridge",
+ "wgpu-shaders",
  "wgpu-sync",
  "wgpu-types",
 ]
@@ -4947,6 +4948,7 @@ dependencies = [
  "wayland-sys",
  "web-sys",
  "wgpu-naga-bridge",
+ "wgpu-shaders",
  "wgpu-sync",
  "wgpu-types",
  "windows",
@@ -4976,6 +4978,16 @@ name = "wgpu-naga-bridge"
 version = "31.0.0"
 dependencies = [
  "naga",
+ "wgpu-types",
+]
+
+[[package]]
+name = "wgpu-shaders"
+version = "31.0.0"
+dependencies = [
+ "naga",
+ "thiserror 2.0.21",
+ "wgpu-naga-bridge",
  "wgpu-types",
 ]
 
@@ -5035,6 +5047,7 @@ dependencies = [
  "wgpu",
  "wgpu-core",
  "wgpu-hal",
+ "wgpu-shaders",
  "wgpu-sync",
  "wgpu-types",
  "windows",

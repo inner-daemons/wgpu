@@ -1,4 +1,4 @@
-use alloc::{borrow::ToOwned as _, collections::BTreeMap, ffi::CString, sync::Arc, vec::Vec};
+use alloc::{borrow::ToOwned as _, ffi::CString, sync::Arc, vec::Vec};
 use core::{
     ffi::CStr,
     mem::{self, MaybeUninit},
@@ -1351,6 +1351,10 @@ impl super::Device {
             .flags(vk::ShaderModuleCreateFlags::empty())
             .code(spv);
 
+        if let Some(captured) = self.spirv_capture.lock().as_mut() {
+            captured.push(spv.to_vec());
+        }
+
         let raw = unsafe {
             profiling::scope!("vkCreateShaderModule");
             self.shared
@@ -1384,92 +1388,27 @@ impl super::Device {
                 ref naga_shader,
                 runtime_checks,
             } => {
-                let pipeline_options = naga::back::spv::PipelineOptions {
-                    entry_point: stage.entry_point.to_owned(),
-                    shader_stage: naga_stage,
+                let input = wgpu_shaders::StageInput {
+                    shader: naga_shader,
+                    stage: naga_stage,
+                    entry_point: stage.entry_point,
+                    constants: stage.constants,
+                    runtime_checks,
+                    zero_initialize_workgroup_memory: stage.zero_initialize_workgroup_memory,
                 };
-                let polyfill_zero_init = matches!(
-                    naga_stage,
-                    naga::ShaderStage::Task | naga::ShaderStage::Mesh
-                ) && self
-                    .shared
-                    .workarounds
-                    .contains(super::Workarounds::POLYFILL_MESH_TASK_WORKGROUP_ZERO_INIT)
-                    && self.naga_options.zero_initialize_workgroup_memory
-                        == naga::back::spv::ZeroInitializeWorkgroupMemoryMode::Native;
-                let needs_temp_options = polyfill_zero_init
-                    || !runtime_checks.bounds_checks
-                    || !runtime_checks.force_loop_bounding
-                    || !runtime_checks.ray_query_initialization_tracking
-                    || !binding_map.is_empty()
-                    || naga_shader.debug_source.is_some()
-                    || !stage.zero_initialize_workgroup_memory
-                    || !runtime_checks.task_shader_dispatch_tracking
-                    || !runtime_checks.mesh_shader_primitive_indices_clamp
-                    || !runtime_checks.int_div_checks;
-
-                let mut temp_options;
-                let options = if needs_temp_options {
-                    temp_options = self.naga_options.clone();
-                    if !runtime_checks.bounds_checks {
-                        temp_options.bounds_check_policies = naga::proc::BoundsCheckPolicies {
-                            index: naga::proc::BoundsCheckPolicy::Unchecked,
-                            buffer: naga::proc::BoundsCheckPolicy::Unchecked,
-                            image_load: naga::proc::BoundsCheckPolicy::Unchecked,
-                            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
-                        };
-                    }
-                    if !runtime_checks.force_loop_bounding {
-                        temp_options.force_loop_bounding = false;
-                    }
-                    if !runtime_checks.ray_query_initialization_tracking {
-                        temp_options.ray_query_initialization_tracking = false;
-                    }
-                    if !binding_map.is_empty() {
-                        temp_options.binding_map = binding_map.clone();
-                    }
-
-                    if let Some(ref debug) = naga_shader.debug_source {
-                        temp_options.debug_info = Some(naga::back::spv::DebugInfo {
-                            source_code: &debug.source_code,
-                            file_name: debug.file_name.as_ref(),
-                            language: naga::back::spv::SourceLanguage::WGSL,
-                        })
-                    }
-                    if !stage.zero_initialize_workgroup_memory {
-                        temp_options.zero_initialize_workgroup_memory =
-                            naga::back::spv::ZeroInitializeWorkgroupMemoryMode::None;
-                    } else if polyfill_zero_init {
-                        temp_options.zero_initialize_workgroup_memory =
-                            naga::back::spv::ZeroInitializeWorkgroupMemoryMode::Polyfill;
-                    }
-                    if !runtime_checks.task_shader_dispatch_tracking {
-                        temp_options.task_dispatch_limits = None;
-                    }
-                    temp_options.mesh_shader_primitive_indices_clamp =
-                        runtime_checks.mesh_shader_primitive_indices_clamp;
-                    temp_options.emit_int_div_checks = runtime_checks.int_div_checks;
-
-                    &temp_options
-                } else {
-                    &self.naga_options
-                };
-
-                let (module, info) = naga::back::pipeline_constants::process_overrides(
-                    &naga_shader.module,
-                    &naga_shader.info,
-                    Some((naga_stage, stage.entry_point)),
-                    stage.constants,
-                )
-                .map_err(|e| {
-                    crate::PipelineError::PipelineConstants(stage_flags, format!("{e}"))
-                })?;
-
                 let spv = {
-                    profiling::scope!("naga::spv::write_vec");
-                    naga::back::spv::write_vec(&module, &info, options, Some(&pipeline_options))
+                    profiling::scope!("wgpu_shaders::vulkan::compile_stage");
+                    self.shader_compiler.compile_stage(&input, binding_map)
                 }
-                .map_err(|e| crate::PipelineError::Linkage(stage_flags, format!("{e}")))?;
+                .map_err(|e| match e {
+                    wgpu_shaders::CompileError::PipelineConstants(msg) => {
+                        crate::PipelineError::PipelineConstants(stage_flags, msg)
+                    }
+                    wgpu_shaders::CompileError::Backend(msg)
+                    | wgpu_shaders::CompileError::Unsupported(msg) => {
+                        crate::PipelineError::Linkage(stage_flags, msg)
+                    }
+                })?;
                 self.create_shader_module_impl(&spv, &None)?
             }
         };
@@ -1505,6 +1444,22 @@ impl super::Device {
     /// for example).
     pub fn queue_family_index(&self) -> u32 {
         self.shared.family_index
+    }
+
+    /// The profile this device compiles shaders for.
+    pub fn shader_profile(&self) -> &wgpu_shaders::vulkan::VulkanProfile {
+        self.shader_compiler.profile()
+    }
+
+    /// Start keeping a copy of all SPIR-V given to the driver.
+    #[doc(hidden)]
+    pub fn start_spirv_capture(&self) {
+        *self.spirv_capture.lock() = Some(Vec::new());
+    }
+
+    #[doc(hidden)]
+    pub fn finish_spirv_capture(&self) -> Vec<Vec<u32>> {
+        self.spirv_capture.lock().take().unwrap_or_default()
     }
 
     pub fn queue_index(&self) -> u32 {
@@ -2165,11 +2120,10 @@ impl crate::Device for super::Device {
         // Note: not bothering with on stack arrays here as it's low frequency
         let mut vk_bindings = Vec::new();
         let mut binding_flags = Vec::new();
-        let mut binding_map = Vec::new();
-        let mut next_binding = 0;
+        let binding_map = wgpu_shaders::vulkan::assign_slots(desc.entries);
         let mut contains_binding_arrays = false;
         let mut desc_count = DescriptorCounts::default();
-        for entry in desc.entries {
+        for (entry, &(_, slot)) in desc.entries.iter().zip(&binding_map) {
             if entry.count.is_some() {
                 contains_binding_arrays = true;
             }
@@ -2192,7 +2146,7 @@ impl crate::Device for super::Device {
                         count == 1 && entry.count.is_none() && flags.is_empty(),
                         "ExternalTexture binding arrays are not supported"
                     );
-                    vk_bindings.extend((next_binding..next_binding + 3).map(|binding| {
+                    vk_bindings.extend((slot.binding..slot.binding + 3).map(|binding| {
                         vk::DescriptorSetLayoutBinding {
                             binding,
                             descriptor_type: vk::DescriptorType::SAMPLED_IMAGE,
@@ -2203,7 +2157,7 @@ impl crate::Device for super::Device {
                         }
                     }));
                     vk_bindings.push(vk::DescriptorSetLayoutBinding {
-                        binding: next_binding + 3,
+                        binding: slot.binding + 3,
                         descriptor_type: vk::DescriptorType::UNIFORM_BUFFER,
                         descriptor_count: 1,
                         stage_flags: conv::map_shader_stage(entry.visibility),
@@ -2211,19 +2165,10 @@ impl crate::Device for super::Device {
                         _marker: Default::default(),
                     });
                     binding_flags.extend(core::iter::repeat_n(flags, 4));
-                    binding_map.push((
-                        entry.binding,
-                        super::BindingInfo {
-                            binding: next_binding,
-                            binding_array_size: None,
-                            external_texture: true,
-                        },
-                    ));
-                    next_binding += 4;
                 }
                 _ => {
                     vk_bindings.push(vk::DescriptorSetLayoutBinding {
-                        binding: next_binding,
+                        binding: slot.binding,
                         descriptor_type: conv::map_binding_type(entry.ty),
                         descriptor_count: count,
                         stage_flags: conv::map_shader_stage(entry.visibility),
@@ -2231,15 +2176,6 @@ impl crate::Device for super::Device {
                         _marker: Default::default(),
                     });
                     binding_flags.push(flags);
-                    binding_map.push((
-                        entry.binding,
-                        super::BindingInfo {
-                            binding: next_binding,
-                            binding_array_size: entry.count,
-                            external_texture: false,
-                        },
-                    ));
-                    next_binding += 1;
                 }
             }
 
@@ -2397,27 +2333,11 @@ impl crate::Device for super::Device {
             unsafe { self.shared.set_object_name(raw, label) };
         }
 
-        let mut binding_map = BTreeMap::new();
-        for (group, layout) in desc.bind_group_layouts.iter().enumerate() {
-            let Some(layout) = layout else {
-                continue;
-            };
-
-            for &(binding, binding_info) in &layout.binding_map {
-                binding_map.insert(
-                    naga::ResourceBinding {
-                        group: group as u32,
-                        binding,
-                    },
-                    naga::back::spv::BindingInfo {
-                        descriptor_set: group as u32,
-                        binding: binding_info.binding,
-                        binding_array_size: binding_info.binding_array_size.map(NonZeroU32::get),
-                        external_texture: binding_info.external_texture,
-                    },
-                );
-            }
-        }
+        let binding_map = wgpu_shaders::vulkan::binding_map(
+            desc.bind_group_layouts
+                .iter()
+                .map(|layout| layout.map(|layout| layout.binding_map.as_slice())),
+        );
 
         self.counters.pipeline_layouts.add(1);
         Ok(super::PipelineLayout { raw, binding_map })
@@ -2721,31 +2641,10 @@ impl crate::Device for super::Device {
                 }
             }
             crate::ShaderInput::Naga(naga_shader) => {
-                let mut naga_options = self.naga_options.clone();
-                naga_options.debug_info =
-                    naga_shader
-                        .debug_source
-                        .as_ref()
-                        .map(|d| naga::back::spv::DebugInfo {
-                            source_code: d.source_code.as_ref(),
-                            file_name: d.file_name.as_ref(),
-                            language: naga::back::spv::SourceLanguage::WGSL,
-                        });
-                if !desc.runtime_checks.bounds_checks {
-                    naga_options.bounds_check_policies = naga::proc::BoundsCheckPolicies {
-                        index: naga::proc::BoundsCheckPolicy::Unchecked,
-                        buffer: naga::proc::BoundsCheckPolicy::Unchecked,
-                        image_load: naga::proc::BoundsCheckPolicy::Unchecked,
-                        binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
-                    };
-                }
-                let spv = naga::back::spv::write_vec(
-                    &naga_shader.module,
-                    &naga_shader.info,
-                    &naga_options,
-                    None,
-                )
-                .map_err(|e| crate::ShaderError::Compilation(format!("{e}")))?;
+                let spv = self
+                    .shader_compiler
+                    .compile_module(&naga_shader, desc.runtime_checks)
+                    .map_err(|e| crate::ShaderError::Compilation(format!("{e}")))?;
                 super::ShaderModule::Raw(self.create_shader_module_impl(&spv, &desc.label)?)
             }
             crate::ShaderInput::SpirV(data) => {

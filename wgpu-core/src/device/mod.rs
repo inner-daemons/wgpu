@@ -22,6 +22,7 @@ use wgt::{
 
 pub(crate) mod bgl;
 mod life;
+mod pipeline_recording;
 pub mod queue;
 pub mod ray_tracing;
 pub mod resource;

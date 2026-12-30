@@ -26,6 +26,7 @@ members = [
     "wgpu-hal",
     "wgpu-info",
     "wgpu-naga-bridge",
+    "wgpu-shaders",
     "wgpu-sync",
     "wgpu-types",
     "wgpu",
@@ -54,6 +55,7 @@ default-members = [
     "wgpu-hal",
     "wgpu-info",
     "wgpu-naga-bridge",
+    "wgpu-shaders",
     "wgpu-sync",
     "wgpu-types",
     "wgpu",
@@ -100,6 +102,7 @@ wgpu-core-remote = { version = "31.0.0", path = "./wgpu-core-remote" }
 wgpu-core-remote-types = { version = "31.0.0", path = "./wgpu-core-remote-types" }
 wgpu-hal = { version = "31.0.0", path = "./wgpu-hal", default-features = false }
 wgpu-naga-bridge = { version = "31.0.0", path = "./wgpu-naga-bridge" }
+wgpu-shaders = { version = "31.0.0", path = "./wgpu-shaders" }
 wgpu-sync = { version = "31.0.0", path = "./wgpu-sync", default-features = false }
 wgpu-test = { version = "31.0.0", path = "./tests" }
 wgpu-types = { version = "31.0.0", path = "./wgpu-types", default-features = false }

@@ -1,0 +1,29 @@
+[package]
+name = "wgpu-shaders"
+version.workspace = true
+edition.workspace = true
+description = "Device-independent shader compilation for wgpu backends"
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+license.workspace = true
+rust-version = "1.87"
+
+[features]
+vulkan = ["naga/spv-out"]
+
+[dependencies]
+naga.workspace = true
+thiserror.workspace = true
+wgpu-naga-bridge.workspace = true
+wgpu-types.workspace = true
+
+[dev-dependencies]
+naga = { workspace = true, features = ["wgsl-in"] }
+
+[[test]]
+name = "precompile"
+required-features = ["vulkan"]
+
+[lints]
+workspace = true

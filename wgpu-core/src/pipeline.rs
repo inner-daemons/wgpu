@@ -71,16 +71,12 @@ pub struct PassthroughInterface {
     pub entry_point_names: FastHashSet<String>,
 }
 
-// Most shaders will use a standard interface which is very large.
-// Passthrough shaders have a much smaller interface. No reason to
-// box the standard interface though.
-#[expect(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum ShaderModuleState {
     /// A Naga module, from which we generate a `wgpu_hal` shader module
     /// for each pipeline stage that uses it.
     NagaModule {
-        shader: hal::NagaShader,
+        shader: Arc<hal::NagaShader>,
         runtime_checks: wgt::ShaderRuntimeChecks,
     },
     Passthrough {

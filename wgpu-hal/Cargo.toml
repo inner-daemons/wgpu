@@ -90,6 +90,7 @@ metal = [
 ]
 vulkan = [
     "naga/spv-out",
+    "wgpu-shaders/vulkan",
     "wgpu-sync/std", # Required for send/sync
     "dep:android_system_properties",
     "dep:arrayvec",
@@ -218,6 +219,7 @@ required-features = ["gles"]
 naga.workspace = true
 wgpu-naga-bridge.workspace = true
 naga-types = { workspace = true }
+wgpu-shaders = { workspace = true }
 wgpu-sync = { workspace = true, default-features = false }
 wgpu-types = { workspace = true, default-features = false }
 

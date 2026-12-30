@@ -295,7 +295,7 @@ pub use dynamic::{
 
 #[allow(unused)]
 use alloc::boxed::Box;
-use alloc::{borrow::Cow, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::{
     borrow::Borrow,
     error::Error,
@@ -2723,24 +2723,7 @@ pub struct CommandEncoderDescriptor<'a, Q: DynQueue + ?Sized> {
     pub queue: &'a Q,
 }
 
-/// Naga shader module.
-#[derive(Default)]
-pub struct NagaShader {
-    /// Shader module IR.
-    pub module: Cow<'static, naga::Module>,
-    /// Analysis information of the module.
-    pub info: naga::valid::ModuleInfo,
-    /// Source codes for debug
-    pub debug_source: Option<DebugSource>,
-}
-
-// Custom implementation avoids the need to generate Debug impl code
-// for the whole Naga module and info.
-impl fmt::Debug for NagaShader {
-    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        write!(formatter, "Naga shader")
-    }
-}
+pub use wgpu_shaders::{DebugSource, NagaShader};
 
 /// Shader input.
 pub enum ShaderInput<'a> {
@@ -2791,12 +2774,6 @@ pub struct ShaderModuleDescriptor<'a> {
     ///
     /// [src]: wgt::ShaderRuntimeChecks
     pub runtime_checks: wgt::ShaderRuntimeChecks,
-}
-
-#[derive(Debug, Clone)]
-pub struct DebugSource {
-    pub file_name: Cow<'static, str>,
-    pub source_code: Cow<'static, str>,
 }
 
 /// Describes a programmable pipeline stage.
