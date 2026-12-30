@@ -54,6 +54,7 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
         MULTI_DRAW_INDEXED_INDIRECT_POSITIVE_BASE_VERTEX,
         MULTI_DRAW_INDEXED_INDIRECT_NEGATIVE_BASE_VERTEX,
         DIRECT_DRAW_AFTER_INDIRECT_DRAW,
+        DIRECT_DRAW_AFTER_INDIRECT_COUNT_DRAW,
     ]);
 }
 
@@ -2860,9 +2861,25 @@ static DIRECT_DRAW_AFTER_INDIRECT_DRAW: GpuTestConfiguration = GpuTestConfigurat
             // https://github.com/gfx-rs/wgpu/issues/9187
             .expect_fail(FailureCase::kosmic_krisp().panic("assertion `left == right` failed")),
     )
-    .run_async(direct_draw_after_indirect_draw);
+    .run_async(|ctx| direct_draw_after_indirect_draw(ctx, false));
 
-async fn direct_draw_after_indirect_draw(ctx: TestingContext) {
+/// The same for draws with a count buffer.
+#[apply(gpu_test!)]
+static DIRECT_DRAW_AFTER_INDIRECT_COUNT_DRAW: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .test_features_limits()
+            .instance_flags(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+            .downlevel_flags(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+            .features(
+                wgpu::Features::VERTEX_WRITABLE_STORAGE | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT,
+            )
+            // https://github.com/gfx-rs/wgpu/issues/9187
+            .expect_fail(FailureCase::kosmic_krisp().panic("assertion `left == right` failed")),
+    )
+    .run_async(|ctx| direct_draw_after_indirect_draw(ctx, true));
+
+async fn direct_draw_after_indirect_draw(ctx: TestingContext, use_count: bool) {
     const VERTICES_PER_INSTANCE: usize = 16;
 
     let shader = ctx
@@ -2970,6 +2987,12 @@ async fn direct_draw_after_indirect_draw(ctx: TestingContext) {
         usage: wgpu::BufferUsages::INDIRECT,
     });
 
+    let count_buffer = ctx.device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::bytes_of(&1u32),
+        usage: wgpu::BufferUsages::INDIRECT,
+    });
+
     let (_, target_view) = create_rgba8_render_target(&ctx, 1, 1);
 
     let mut encoder = ctx
@@ -2995,9 +3018,18 @@ async fn direct_draw_after_indirect_draw(ctx: TestingContext) {
 
         // The direct draws all have the same `first_vertex` and `first_instance`.
         rpass.draw(3..4, 1..2);
-        rpass.draw_indirect(&indirect_buffer, 0);
+        if use_count {
+            rpass.multi_draw_indirect_count(&indirect_buffer, 0, &count_buffer, 0, 1);
+        } else {
+            rpass.draw_indirect(&indirect_buffer, 0);
+        }
         rpass.draw(3..6, 1..2);
-        rpass.draw_indexed_indirect(&indexed_indirect_buffer, 0);
+        if use_count {
+            let args = &indexed_indirect_buffer;
+            rpass.multi_draw_indexed_indirect_count(args, 0, &count_buffer, 0, 1);
+        } else {
+            rpass.draw_indexed_indirect(&indexed_indirect_buffer, 0);
+        }
         rpass.draw(3..8, 1..2);
     }
     ctx.queue.submit([encoder.finish()]);

@@ -1697,6 +1697,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 count_offset,
             )
         }
+        self.invalidate_special_constants();
     }
     unsafe fn draw_indexed_indirect_count(
         &mut self,
@@ -1738,6 +1739,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 count_offset,
             )
         }
+        self.invalidate_special_constants();
     }
     unsafe fn draw_mesh_tasks_indirect_count(
         &mut self,
