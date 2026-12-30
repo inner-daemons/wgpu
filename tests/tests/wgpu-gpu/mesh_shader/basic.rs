@@ -743,19 +743,15 @@ pub static MESH_UNREAD_OUTPUTS: GpuTestConfiguration = GpuTestConfiguration::new
                 }",
             ..Default::default()
         };
-        let expected: [(_, fn(u32) -> [u32; 4]); 2] = [
-            ("fs_location", |i| [i, i * i, 0, 1]),
-            ("fs_index", |i| [500 + i, 0, 0, 1]),
-        ];
-        for (fragment, expected) in expected {
+        for fragment in ["fs_location", "fs_index"] {
             let draw = Draw::new(Geometry::mesh("ms_main"), fragment);
             let output = render(&ctx, &program, &[draw]).await;
             output.assert_pixels(|x, y| {
                 let i = y * SIZE + x;
-                if i < 64 {
-                    expected(i)
-                } else {
-                    [0; 4]
+                match fragment {
+                    _ if i >= 64 => [0; 4],
+                    "fs_location" => [i, i * i, 0, 1],
+                    _ => [500 + i, 0, 0, 1],
                 }
             });
         }

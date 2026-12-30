@@ -2,7 +2,7 @@
 
 #![cfg(all(spv_out, feature = "wgsl-in"))]
 
-use std::{
+use alloc::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };

@@ -188,6 +188,10 @@ the mesh snapshots: `spirv-val --target-env vulkan1.3`, and a second DXC run wit
 puts `Offset` and `ArrayStride` on types of workgroup variables (VUID-StandaloneSpirv-None-10684, #7696). #11173 fixes that for mesh shaders too, so don't write
 another fix. Until it lands, the run ignores this VUID and no other. `spirv-val` reports only one error per module, so this one can hide another. When a module hits it, the command therefore validates a copy without these decorations on the types of workgroup variables.
 
+From SPIR-V 1.5 on, `spirv-val` also reports this VUID for `Function` and `Private` variables. The snapshots use 1.4, so they don't show it, but wgpu-hal writes 1.6 on newer
+drivers. It hides the VUID there for all storage classes, and another error in such a module with it. In step 6, all mesh snapshots were also validated once as 1.6, by hand, without the layouts of these types. They
+were valid.
+
 A `.toml` for these tests looks like this. Leave out HLSL for points and `clip_distances`:
 
 ```toml
@@ -220,6 +224,10 @@ gives it 31 locations. It can therefore test the whole location rule. It was rea
 Other facts for GPU tests:
 
 - nextest stops a test after 90 seconds.
+- lavapipe 26.2.6 has two bugs with mesh shaders, which also show up with SPIR-V from glslang. It reads a `cull_primitive` that isn't a constant as garbage, so
+  `MESH_COMPUTED_CULL_PRIMITIVE` is an expected failure there. And it draws lines wrongly if they need clipping. B04 only draws lines inside the viewport.
+- lavapipe allocates task payloads zeroed and gives points a size of 1 without `PointSize`. wgpu-hal flips the y coordinate with the viewport. Only naga's unit tests notice
+  if the SPIR-V code for these is missing.
 - `LVP_POISON_MEMORY` doesn't cover mesh outputs, which llvmpipe keeps on the stack. Zero-initialization
   tests need the "dirty" draw from section 3.5.
 - Metal's shader validation breaks multi-draw mesh commands from indirect command buffers. Keep
@@ -300,6 +308,7 @@ fn fs_main(v: V, p: P) {
 }
 ```
 
+- The harness uses 16 words per record, because B08 stores two vectors.
 - `flat, first` passes the attributes of the first corner. Running with a rotation of 0, 1 and 2 checks
   all three.
 - Fill `records` with `0xDEADBEEF`, except for the hit counts, before the draw. The CPU computes the
@@ -1261,4 +1270,4 @@ A row counts as one test, although many rows have several cases.
 - That D3D12 accepts outputs that nobody reads (Q12). Its specification does.
 - Which views and output sizes real Vulkan devices and Metal support with multiview.
 - How many locations to report on Metal. Spec 5.3 lists it as open, and L03 on a Mac can help answer it.
-- The WGSL in section 3 and section 12.2, because the syntax isn't implemented.
+- The WGSL in section 12.2, and the log probe in section 3.2.
