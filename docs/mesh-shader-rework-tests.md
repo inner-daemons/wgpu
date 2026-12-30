@@ -231,10 +231,9 @@ Other facts for GPU tests:
   `MESH_WORKGROUP_MEMORY_STARTS_ZEROED` is an expected failure there. wgpu-hal could avoid this with `POLYFILL_MESH_TASK_WORKGROUP_ZERO_INIT`, which it only sets for AMD's driver.
 - Metal only prints shader validation errors to the system's log. `MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1` shows them in the tests' output. wgpu-hal doesn't look at failed command buffers, so the harness
   checks that something in the readback buffer still has its initial value.
-- With multiview on Metal, fragment shaders that write to buffers or textures or output a depth read wrong per-primitive data, because of a bug in Apple's driver (plan 1.16). So `MESH_LARGEST_MULTIVIEW` is an expected failure there. The other
+- With multiview on Metal, fragment shaders that write to buffers or textures or output a depth read wrong per-primitive data and uninitialized memory, because of a bug in Apple's driver (plan 1.16). So `MESH_LARGEST_MULTIVIEW` is an expected failure there. The other
   tests of V19 avoid the bug, and pass.
-- `MESH_MOST_LOCATIONS` crashes WARP 1.0.20 in CI, with an access violation after the first draw is submitted: 256 vertices and primitives with 1 and 7 locations. D3D12 had accepted the pipeline. The output has 32768 bytes, exactly
-  what D3D12 allows. DXC's validator accepts the DXIL, and an interpreter found no access out of range and no wrong value. The cause is **open**.
+- `MESH_MOST_LOCATIONS` crashed WARP 1.0.20 in CI because of a bug in that version, which its fragment shader triggered (plan 1.9). WARP 1.0.16.1 and 1.0.23 ran it. The test now compares single components instead of vectors, and hasn't run on WARP since.
 - lavapipe allocates task payloads zeroed and gives points a size of 1 without `PointSize`. wgpu-hal flips the y coordinate with the viewport. Only naga's unit tests notice
   if the SPIR-V code for these is missing.
 - `LVP_POISON_MEMORY` doesn't cover mesh outputs, which llvmpipe keeps on the stack. Zero-initialization
