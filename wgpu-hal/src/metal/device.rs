@@ -1755,7 +1755,7 @@ impl crate::Device for super::Device {
                         unsafe { descriptor.setObjectFunction(Some(&ts.function)) };
                         if supports_mutability {
                             Self::set_buffers_mutability(
-                                &descriptor.meshBuffers(),
+                                &descriptor.objectBuffers(),
                                 ts.immutable_buffer_mask,
                             );
                         }
