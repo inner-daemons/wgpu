@@ -186,6 +186,32 @@ fn task_payload_pointer() {
     assert!(inline(&module, InlineStrategy::OnlyNeeded(InlineTarget::Msl)).is_none());
 }
 
+/// The payload is a parameter of the entry point of an HLSL mesh shader.
+#[test]
+fn hlsl_mesh_payload() {
+    const HELPER: &str = "
+        enable wgpu_mesh_shader;
+        struct Payload { a: u32 }
+        struct V { @builtin(position) position: vec4<f32> }
+        var<task_payload> payload: Payload;
+        fn read() -> u32 { return payload.a; }
+    ";
+    let task = "
+        @task @payload(payload) @workgroup_size(1)
+        fn ts() { let a = read(); emitMeshTasks(1, 1, 1); }";
+    let mesh = "
+        @mesh(triangles) @vertices(3, V) @primitives(1) @payload(payload) @workgroup_size(1)
+        fn ms() { setMeshOutputs(read(), 1); }";
+    for (source, needs_inline) in [(task, false), (mesh, true)] {
+        let (module, _) = parse(&format!("{HELPER}{source}"));
+        let target = InlineStrategy::OnlyNeeded(InlineTarget::Hlsl);
+        assert_eq!(inline(&module, target).is_some(), needs_inline);
+        for target in [InlineTarget::Spirv, InlineTarget::Glsl, InlineTarget::Msl] {
+            assert!(inline(&module, InlineStrategy::OnlyNeeded(target)).is_none());
+        }
+    }
+}
+
 #[test]
 fn binding_array_inlined_for_every_target() {
     {

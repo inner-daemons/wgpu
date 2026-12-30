@@ -19,8 +19,8 @@ use crate::{
     compact::{compact, KeepUnused},
     non_max_u32::NonMaxU32,
     valid::{Capabilities, FunctionInfo, ModuleInfo, ValidationError, ValidationFlags, Validator},
-    AddressSpace, Block, Expression, Function, Literal, LocalVariable, Module, Scalar, Span,
-    Statement, SwitchCase, SwitchValue, Type, TypeInner, WithSpan,
+    AddressSpace, Block, Expression, Function, GlobalVariable, Literal, LocalVariable, Module,
+    Scalar, ShaderStage, Span, Statement, SwitchCase, SwitchValue, Type, TypeInner, WithSpan,
 };
 
 /// Which calls [`inline`] replaces with the body of the called function.
@@ -52,7 +52,9 @@ pub enum InlineTarget {
     /// Inline calls to functions with `storage`, `uniform`, `workgroup`,
     /// `immediate` or `task_payload` pointer parameters, and calls with
     /// pointer arguments that refer to part of a variable, since HLSL `inout`
-    /// parameters copy the value in and out.
+    /// parameters copy the value in and out. If the module has a mesh shader
+    /// with a task payload, also inline calls to functions that use a payload,
+    /// which is a parameter of the entry point there.
     Hlsl,
     /// Inline calls to functions with `storage`, `uniform`, `workgroup`,
     /// `immediate` or `task_payload` pointer parameters.
@@ -213,7 +215,17 @@ const fn is_unrestricted_pointer_space(space: AddressSpace) -> bool {
 }
 
 /// Return `true` if every call to `function` must be inlined for `target`.
-fn function_needs_inline(module: &Module, function: &Function, target: InlineTarget) -> bool {
+///
+/// Without `info`, look only at what `function` does itself, not at its callees.
+fn function_needs_inline(
+    module: &Module,
+    function: &Function,
+    info: Option<&FunctionInfo>,
+    target: InlineTarget,
+) -> bool {
+    if target == InlineTarget::Hlsl && uses_mesh_payload(module, function, info) {
+        return true;
+    }
     function
         .arguments
         .iter()
@@ -227,6 +239,30 @@ fn function_needs_inline(module: &Module, function: &Function, target: InlineTar
             TypeInner::BindingArray { .. } => true,
             _ => false,
         })
+}
+
+/// Return `true` if `function` uses a task payload in a module where a mesh
+/// shader has one.
+fn uses_mesh_payload(module: &Module, function: &Function, info: Option<&FunctionInfo>) -> bool {
+    let has_mesh_payload = module
+        .entry_points
+        .iter()
+        .any(|ep| ep.stage == ShaderStage::Mesh && ep.task_payload.is_some());
+    let is_payload = |handle: Handle<GlobalVariable>| {
+        module.global_variables[handle].space == AddressSpace::TaskPayload
+    };
+    let uses_directly = || {
+        function.expressions.iter().any(
+            |(_, expr)| matches!(*expr, Expression::GlobalVariable(handle) if is_payload(handle)),
+        )
+    };
+    let callees_use = |info: &FunctionInfo| {
+        module
+            .global_variables
+            .iter()
+            .any(|(handle, _)| is_payload(handle) && !info[handle].is_empty())
+    };
+    has_mesh_payload && (uses_directly() || info.is_some_and(callees_use))
 }
 
 /// Return `true` if every call to a function must be inlined for all backends,
@@ -279,7 +315,8 @@ impl Checker {
                     || match strategy {
                         InlineStrategy::Never => false,
                         InlineStrategy::OnlyNeeded(target) => {
-                            function_needs_inline(module, function, target)
+                            let info = info.map(|info| &info[handle]);
+                            function_needs_inline(module, function, info, target)
                         }
                         InlineStrategy::All => true,
                     }
