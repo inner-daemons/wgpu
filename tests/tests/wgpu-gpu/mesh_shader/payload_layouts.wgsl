@@ -41,7 +41,7 @@ fn m43(x: f32) -> mat4x3<f32> {
 fn outer(x: f32) -> Outer {
     return Outer(true, Inner(m22(x), v3(x + 100.0), x + 200.0), m33(x + 300.0));
 }
-fn expected() -> Payload {
+fn expected_with(narrow: mat2x2<f32>) -> Payload {
     let x = f32(params.x);
     return Payload(
         v3(x + 1000.0),
@@ -49,7 +49,7 @@ fn expected() -> Payload {
         true,
         m33(x + 3000.0),
         m43(x + 4000.0),
-        m22(x + 5000.0),
+        narrow,
         array(m33(x + 6000.0), m33(x + 6100.0)),
         array(m43(x + 7000.0), m43(x + 7100.0)),
         array(m22(x + 8000.0), m22(x + 8100.0)),
@@ -58,6 +58,7 @@ fn expected() -> Payload {
         array(outer(x + 11000.0), outer(x + 12000.0)),
     );
 }
+fn expected() -> Payload { return expected_with(m22(f32(params.x) + 5000.0)); }
 
 fn wrong22(a: mat2x2<f32>, b: mat2x2<f32>) -> u32 {
     return u32(any(a[0] != b[0]) || any(a[1] != b[1]));
@@ -86,6 +87,44 @@ fn wrong(a: Payload, b: Payload) -> u32 {
     return count + wrong_outer(a.outer, b.outer);
 }
 
+// The payload after the partial stores in `ts_main`. Matrices are changed in variables of
+// their own: the HLSL backend loses stores to a `matCx2` member of a local structure.
+fn changed() -> Payload {
+    let i = params.y;
+    let column = params.z;
+    let row = params.w;
+    var c = m22(f32(params.x) + 5000.0);
+    c[column][row] = 3.0;
+    var p = expected_with(c);
+    var a = p.m33;
+    a[column] = v3(1.0);
+    p.m33 = a;
+    var b = p.m43;
+    b[column][row] = 2.0;
+    p.m43 = b;
+    p.m43s[i] = m43(4.0);
+    var d = p.m22s[i];
+    d[column] = v2(5.0);
+    p.m22s[i] = d;
+    var e = p.m22s[1 - i];
+    e[column][row] = 6.0;
+    p.m22s[1 - i] = e;
+    var f = p.m33s[i];
+    f[column][row] = 7.0;
+    p.m33s[i] = f;
+    p.vectors[i][row] = 8.0;
+    p.outers[i] = outer(9.0);
+    let other = p.outers[1 - i];
+    var g = other.inner.m;
+    g[column] = v2(10.0);
+    p.outers[1 - i] = Outer(other.flag, Inner(g, other.inner.v, other.inner.s), other.big);
+    var h = p.outer.big;
+    h[column] = v3(11.0);
+    p.outer.big = h;
+    p.flag = false;
+    return p;
+}
+
 @task @payload(payload) @workgroup_size(1)
 fn ts_main() {
     payload = expected();
@@ -93,22 +132,21 @@ fn ts_main() {
     payload = Payload();
     payload = copy;
 
-    // Write some parts again, with indices that aren't constant.
     let i = params.y;
     let column = params.z;
     let row = params.w;
-    payload.m33[column] = vec3(0.0);
-    payload.m33[column] = copy.m33[column];
-    payload.m22[column][row] = 0.0;
-    payload.m22[column][row] = copy.m22[column][row];
-    payload.m43s[i] = mat4x3<f32>();
-    payload.m43s[i] = copy.m43s[i];
-    payload.m22s[i][column] = vec2(0.0);
-    payload.m22s[i][column] = copy.m22s[i][column];
-    payload.m33s[i][column][row] = 0.0;
-    payload.m33s[i][column][row] = copy.m33s[i][column][row];
-    payload.outers[i] = Outer();
-    payload.outers[i] = copy.outers[i];
+    payload.m33[column] = v3(1.0);
+    payload.m43[column][row] = 2.0;
+    payload.m22[column][row] = 3.0;
+    payload.m43s[i] = m43(4.0);
+    payload.m22s[i][column] = v2(5.0);
+    payload.m22s[1 - i][column][row] = 6.0;
+    payload.m33s[i][column][row] = 7.0;
+    payload.vectors[i][row] = 8.0;
+    payload.outers[i] = outer(9.0);
+    payload.outers[1 - i].inner.m[column] = v2(10.0);
+    payload.outer.big[column] = v3(11.0);
+    payload.flag = false;
     emitMeshTasks(1, 1, 1);
 }
 
@@ -118,7 +156,7 @@ fn ms_main(@builtin(local_invocation_index) index: u32) {
     setVertex(index, V(fullscreen(index)));
     setPrimitiveIndices(0, vec3(0, 1, 2));
 
-    let e = expected();
+    let e = changed();
     let i = params.y;
     let column = params.z;
     let row = params.w;
