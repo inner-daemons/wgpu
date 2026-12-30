@@ -16,6 +16,43 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     ]);
 }
 
+/// The bits of `wrong` in `payload_layouts.wgsl`
+const MEMBERS: &[&str] = &[
+    "v",
+    "after",
+    "flag",
+    "m33",
+    "m43",
+    "m22",
+    "m33s[0]",
+    "m33s[1]",
+    "m43s[0]",
+    "m43s[1]",
+    "m22s[0]",
+    "m22s[1]",
+    "vectors[0]",
+    "vectors[1]",
+    "vectors[2]",
+    "outer",
+    "outers[0]",
+    "outers[1]",
+];
+/// The bits of `parts` in `payload_layouts.wgsl`
+const ACCESSES: &[&str] = &[
+    "m33[column]",
+    "m43[column][row]",
+    "m43s[i][column]",
+    "m22[column]",
+    "m22[column][row]",
+    "m22s[i][column][row]",
+    "m33s[i][column][row]",
+    "outers[i].inner.m[column]",
+    "outers[i].big[0].x",
+    "outers[1 - i].big[column][row]",
+    "vectors[i][row]",
+    "outers[i]",
+];
+
 /// O19 and R02. DXC crashes when some of these are copied as a whole.
 #[apply(gpu_test!)]
 pub static MESH_PAYLOAD_LAYOUTS: GpuTestConfiguration = GpuTestConfiguration::new()
@@ -36,7 +73,21 @@ pub static MESH_PAYLOAD_LAYOUTS: GpuTestConfiguration = GpuTestConfiguration::ne
                 ..Draw::new(geometry, "fs_main")
             };
             let output = render(&ctx, &program, &[draw]).await;
-            // The number of wrong members in each way to read them.
+            let [copy, parts, locals, _] = output.pixels[0];
+            let names = |bits: u32, names: &[&'static str]| -> Vec<_> {
+                let is_set = |&(bit, _): &(usize, _)| bits >> bit & 1 != 0;
+                let names = names.iter().copied().enumerate();
+                names.filter(is_set).map(|(_, name)| name).collect()
+            };
+            let wrong = [
+                ("payload", names(copy, MEMBERS)),
+                ("parts of the payload", names(parts, ACCESSES)),
+                ("local variables, without a payload", names(locals, MEMBERS)),
+            ];
+            assert!(
+                wrong.iter().all(|w| w.1.is_empty()),
+                "{params:?}: {wrong:?}"
+            );
             output.assert_pixels(|_, _| [0, 0, 0, 1]);
         }
     });

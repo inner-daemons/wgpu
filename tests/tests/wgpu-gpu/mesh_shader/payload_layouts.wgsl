@@ -26,7 +26,7 @@ struct V {
     @builtin(position) position: vec4<f32>,
 }
 struct P {
-    @location(0) @interpolate(per_primitive) wrong: vec3<u32>,
+    @location(0) @interpolate(per_primitive) wrong: vec2<u32>,
 }
 
 var<task_payload> payload: Payload;
@@ -41,54 +41,134 @@ fn m43(x: f32) -> mat4x3<f32> {
 fn outer(x: f32) -> Outer {
     return Outer(true, Inner(m22(x), v3(x + 100.0), x + 200.0), m33(x + 300.0));
 }
+// The arrays of matrices are written one element at a time, because DXC transposes the
+// matrices when it assigns a whole array to the member.
 fn expected_with(narrow: mat2x2<f32>) -> Payload {
     let x = f32(params.x);
-    return Payload(
+    var p = Payload(
         v3(x + 1000.0),
         x + 2000.0,
         true,
         m33(x + 3000.0),
         m43(x + 4000.0),
         narrow,
-        array(m33(x + 6000.0), m33(x + 6100.0)),
-        array(m43(x + 7000.0), m43(x + 7100.0)),
+        array<mat3x3<f32>, 2>(),
+        array<mat4x3<f32>, 2>(),
         array(m22(x + 8000.0), m22(x + 8100.0)),
         array(v2(x + 9000.0), v2(x + 9100.0), v2(x + 9200.0)),
         outer(x + 10000.0),
         array(outer(x + 11000.0), outer(x + 12000.0)),
     );
+    p.m33s[0] = m33(x + 6000.0);
+    p.m33s[1] = m33(x + 6100.0);
+    p.m43s[0] = m43(x + 7000.0);
+    p.m43s[1] = m43(x + 7100.0);
+    return p;
 }
 fn expected() -> Payload { return expected_with(m22(f32(params.x) + 5000.0)); }
 
-fn wrong22(a: mat2x2<f32>, b: mat2x2<f32>) -> u32 {
-    return u32(any(a[0] != b[0]) || any(a[1] != b[1]));
+fn wrong22(a: mat2x2<f32>, b: mat2x2<f32>) -> bool {
+    return any(a[0] != b[0]) || any(a[1] != b[1]);
 }
-fn wrong33(a: mat3x3<f32>, b: mat3x3<f32>) -> u32 {
-    return u32(any(a[0] != b[0]) || any(a[1] != b[1]) || any(a[2] != b[2]));
+fn wrong33(a: mat3x3<f32>, b: mat3x3<f32>) -> bool {
+    return any(a[0] != b[0]) || any(a[1] != b[1]) || any(a[2] != b[2]);
 }
-fn wrong43(a: mat4x3<f32>, b: mat4x3<f32>) -> u32 {
+fn wrong43(a: mat4x3<f32>, b: mat4x3<f32>) -> bool {
     let first = any(a[0] != b[0]) || any(a[1] != b[1]);
-    return u32(first || any(a[2] != b[2]) || any(a[3] != b[3]));
+    return first || any(a[2] != b[2]) || any(a[3] != b[3]);
 }
-fn wrong_outer(a: Outer, b: Outer) -> u32 {
-    return u32(a.flag != b.flag) + wrong22(a.inner.m, b.inner.m) + u32(any(a.inner.v != b.inner.v))
-        + u32(a.inner.s != b.inner.s) + wrong33(a.big, b.big);
+fn wrong_outer(a: Outer, b: Outer) -> bool {
+    let inner = wrong22(a.inner.m, b.inner.m) || any(a.inner.v != b.inner.v) || a.inner.s != b.inner.s;
+    return a.flag != b.flag || inner || wrong33(a.big, b.big);
 }
+// A bit for each member that differs, in the order of `MEMBERS` in `payloads.rs`
 fn wrong(a: Payload, b: Payload) -> u32 {
-    var count = u32(any(a.v != b.v)) + u32(a.after != b.after) + u32(a.flag != b.flag);
-    count += wrong33(a.m33, b.m33) + wrong43(a.m43, b.m43) + wrong22(a.m22, b.m22);
+    var bits = u32(any(a.v != b.v)) | u32(a.after != b.after) << 1 | u32(a.flag != b.flag) << 2;
+    bits |= u32(wrong33(a.m33, b.m33)) << 3 | u32(wrong43(a.m43, b.m43)) << 4;
+    bits |= u32(wrong22(a.m22, b.m22)) << 5;
     for (var i = 0u; i < 2; i++) {
-        count += wrong33(a.m33s[i], b.m33s[i]) + wrong43(a.m43s[i], b.m43s[i]);
-        count += wrong22(a.m22s[i], b.m22s[i]) + wrong_outer(a.outers[i], b.outers[i]);
+        bits |= u32(wrong33(a.m33s[i], b.m33s[i])) << (6 + i);
+        bits |= u32(wrong43(a.m43s[i], b.m43s[i])) << (8 + i);
+        bits |= u32(wrong22(a.m22s[i], b.m22s[i])) << (10 + i);
+        bits |= u32(wrong_outer(a.outers[i], b.outers[i])) << (16 + i);
     }
     for (var i = 0u; i < 3; i++) {
-        count += u32(any(a.vectors[i] != b.vectors[i]));
+        bits |= u32(any(a.vectors[i] != b.vectors[i])) << (12 + i);
     }
-    return count + wrong_outer(a.outer, b.outer);
+    return bits | u32(wrong_outer(a.outer, b.outer)) << 15;
 }
 
-// The payload after the partial stores in `ts_main`. Matrices are changed in variables of
-// their own: the HLSL backend loses stores to a `matCx2` member of a local structure.
+// `a` with component `row` of column `column` replaced, or the whole column if `row` is 3.
+// This stores nothing through an index that isn't constant.
+fn with2(a: mat2x2<f32>, column: u32, row: u32, value: vec2<f32>) -> mat2x2<f32> {
+    let rows = vec2(0u, 1u) == vec2(row) | vec2(row == 3);
+    return mat2x2(select(a[0], value, rows & vec2(column == 0)), select(a[1], value, rows & vec2(column == 1)));
+}
+fn with3(a: vec3<f32>, is_column: bool, row: u32, value: vec3<f32>) -> vec3<f32> {
+    return select(a, value, (vec3(0u, 1u, 2u) == vec3(row) | vec3(row == 3)) & vec3(is_column));
+}
+fn with33(a: mat3x3<f32>, column: u32, row: u32, value: vec3<f32>) -> mat3x3<f32> {
+    return mat3x3(
+        with3(a[0], column == 0, row, value),
+        with3(a[1], column == 1, row, value),
+        with3(a[2], column == 2, row, value),
+    );
+}
+fn with43(a: mat4x3<f32>, column: u32, row: u32, value: vec3<f32>) -> mat4x3<f32> {
+    return mat4x3(
+        with3(a[0], column == 0, row, value),
+        with3(a[1], column == 1, row, value),
+        with3(a[2], column == 2, row, value),
+        with3(a[3], column == 3, row, value),
+    );
+}
+fn outer_after(a: Outer, index: u32) -> Outer {
+    if index == params.y { return outer(9.0); }
+    let m = with2(a.inner.m, params.z, 3, v2(10.0));
+    return Outer(a.flag, Inner(m, a.inner.v, a.inner.s), with33(a.big, params.z, params.w, vec3(12.0)));
+}
+fn m33_after(a: mat3x3<f32>, index: u32) -> mat3x3<f32> {
+    if index == params.y { return with33(a, params.z, params.w, vec3(7.0)); }
+    return with33(with33(a, 2, params.w, vec3(13.0)), params.z, 3, v3(14.0));
+}
+fn m43_after(a: mat4x3<f32>, index: u32) -> mat4x3<f32> {
+    if index == params.y { return m43(4.0); }
+    return with43(with43(a, params.z, params.w, vec3(15.0)), 3, 1, vec3(16.0));
+}
+fn m22_after(a: mat2x2<f32>, index: u32) -> mat2x2<f32> {
+    if index == params.y { return with2(a, params.z, 3, v2(5.0)); }
+    return with2(a, params.z, params.w, vec2(6.0));
+}
+fn vector_after(a: vec2<f32>, index: u32) -> vec2<f32> {
+    return select(a, vec2(8.0), (vec2(0u, 1u) == vec2(params.w)) & vec2(index == params.y));
+}
+// The payload after the partial stores in `ts_main`
+fn after_stores() -> Payload {
+    let a = expected();
+    let column = params.z;
+    let row = params.w;
+    var p = Payload(
+        a.v,
+        a.after,
+        false,
+        with33(a.m33, column, 3, v3(1.0)),
+        with43(a.m43, column, row, vec3(2.0)),
+        with2(a.m22, column, row, vec2(3.0)),
+        array<mat3x3<f32>, 2>(),
+        array<mat4x3<f32>, 2>(),
+        array(m22_after(a.m22s[0], 0), m22_after(a.m22s[1], 1)),
+        array(vector_after(a.vectors[0], 0), vector_after(a.vectors[1], 1), a.vectors[2]),
+        Outer(a.outer.flag, a.outer.inner, with33(a.outer.big, column, 3, v3(11.0))),
+        array(outer_after(a.outers[0], 0), outer_after(a.outers[1], 1)),
+    );
+    p.m33s[0] = m33_after(a.m33s[0], 0);
+    p.m33s[1] = m33_after(a.m33s[1], 1);
+    p.m43s[0] = m43_after(a.m43s[0], 0);
+    p.m43s[1] = m43_after(a.m43s[1], 1);
+    return p;
+}
+
+// The same with stores to local variables. Matrices are changed in variables of their own: the HLSL backend loses stores to a `matCx2` member of a local structure.
 fn changed() -> Payload {
     let i = params.y;
     let column = params.z;
@@ -117,7 +197,17 @@ fn changed() -> Payload {
     let other = p.outers[1 - i];
     var g = other.inner.m;
     g[column] = v2(10.0);
-    p.outers[1 - i] = Outer(other.flag, Inner(g, other.inner.v, other.inner.s), other.big);
+    var k = other.big;
+    k[column][row] = 12.0;
+    p.outers[1 - i] = Outer(other.flag, Inner(g, other.inner.v, other.inner.s), k);
+    var l = p.m33s[1 - i];
+    l[2][row] = 13.0;
+    l[column] = v3(14.0);
+    p.m33s[1 - i] = l;
+    var m = p.m43s[1 - i];
+    m[column][row] = 15.0;
+    m[3].y = 16.0;
+    p.m43s[1 - i] = m;
     var h = p.outer.big;
     h[column] = v3(11.0);
     p.outer.big = h;
@@ -146,6 +236,11 @@ fn ts_main() {
     payload.outers[i] = outer(9.0);
     payload.outers[1 - i].inner.m[column] = v2(10.0);
     payload.outer.big[column] = v3(11.0);
+    payload.outers[1 - i].big[column][row] = 12.0;
+    payload.m33s[1 - i][2][row] = 13.0;
+    payload.m33s[1 - i][column] = v3(14.0);
+    payload.m43s[1 - i][column][row] = 15.0;
+    payload.m43s[1 - i][3].y = 16.0;
     payload.flag = false;
     emitMeshTasks(1, 1, 1);
 }
@@ -156,26 +251,30 @@ fn ms_main(@builtin(local_invocation_index) index: u32) {
     setVertex(index, V(fullscreen(index)));
     setPrimitiveIndices(0, vec3(0, 1, 2));
 
-    let e = changed();
+    let e = after_stores();
     let i = params.y;
     let column = params.z;
     let row = params.w;
+    // A bit for each access, in the order of `ACCESSES` in `payloads.rs`
     var parts = u32(any(payload.m33[column] != e.m33[column]));
-    parts += u32(any(payload.m43s[i][column] != e.m43s[i][column]));
-    parts += u32(any(payload.m22[column] != e.m22[column]));
-    parts += u32(payload.m22[column][row] != e.m22[column][row]);
-    parts += u32(payload.m22s[i][column][row] != e.m22s[i][column][row]);
-    parts += u32(payload.m33s[i][column][row] != e.m33s[i][column][row]);
-    parts += u32(any(payload.outers[i].inner.m[column] != e.outers[i].inner.m[column]));
-    parts += u32(payload.outers[i].big[0].x != e.outers[i].big[0].x);
-    parts += u32(payload.vectors[i][row] != e.vectors[i][row]);
+    parts |= u32(payload.m43[column][row] != e.m43[column][row]) << 1;
+    parts |= u32(any(payload.m43s[i][column] != e.m43s[i][column])) << 2;
+    parts |= u32(any(payload.m22[column] != e.m22[column])) << 3;
+    parts |= u32(payload.m22[column][row] != e.m22[column][row]) << 4;
+    parts |= u32(payload.m22s[i][column][row] != e.m22s[i][column][row]) << 5;
+    parts |= u32(payload.m33s[i][column][row] != e.m33s[i][column][row]) << 6;
+    parts |= u32(any(payload.outers[i].inner.m[column] != e.outers[i].inner.m[column])) << 7;
+    parts |= u32(payload.outers[i].big[0].x != e.outers[i].big[0].x) << 8;
+    parts |= u32(payload.outers[1 - i].big[column][row] != e.outers[1 - i].big[column][row]) << 9;
+    parts |= u32(payload.vectors[i][row] != e.vectors[i][row]) << 10;
+    let element = payload.outers[i];
+    parts |= u32(wrong_outer(element, e.outers[i])) << 11;
 
     let copy = payload;
-    let element = payload.outers[i];
-    setPrimitive(0, P(vec3(wrong(copy, e), wrong(payload, e) + wrong_outer(element, e.outers[i]), parts)));
+    setPrimitive(0, P(vec2(wrong(copy, e), parts)));
 }
 
 @fragment
 fn fs_main(p: P) -> @location(0) vec4<u32> {
-    return vec4(p.wrong, 1);
+    return vec4(p.wrong, wrong(changed(), after_stores()), 1);
 }
