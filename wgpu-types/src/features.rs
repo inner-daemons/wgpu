@@ -1163,10 +1163,10 @@ features! {
         /// Supported platforms:
         /// - GLES
         /// - Vulkan
+        /// - Metal
         ///
         /// Potential platforms:
         /// - DX12
-        /// - Metal
         ///
         /// This is a native only feature.
         #[name("wgpu-shader-draw-index")]
