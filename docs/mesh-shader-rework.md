@@ -454,6 +454,10 @@ With a `multiview_mask`, it also checks (**chosen for now**):
   `SELECTIVE_MULTIVIEW`.
 - The highest layer in the mask is less than `max_multiview_view_count`, as in every pipeline, and less than `max_mesh_multiview_view_count`.
 - The rule in section 5.2 with the view count.
+- On Metal, the fragment shader doesn't combine two things if the mask has 2 or more layers: reading per-primitive data (`primitive_index` or a
+  `@interpolate(per_primitive)` input), and writing to a storage buffer or storage texture or outputting a depth. A bug in Apple's driver then gives
+  it wrong values and uninitialized memory. `@early_depth_test(force)` avoids the bug, so shaders with it are accepted. The pipeline itself is
+  valid, so this is an internal error and not a validation error, and it only lasts as long as the bug.
 
 A mesh draw while a pipeline statistics query with the vertex or clipper counters is active is an error, because Vulkan forbids those
 (VUID-vkCmdDrawMeshTasksEXT-pipelineStatistics-07076, and the same for the indirect commands). This covers direct, indirect, multi and count draws,
@@ -606,7 +610,8 @@ Newer Intel drivers for Windows (from about 101.88) report 4, so Intel Arc can c
 
 **Decided**: locations are counted like this:
 
-- Each user-defined member and each built-in, including the position, counts as one location.
+- Each user-defined member and each built-in, including the position, counts as one location. A user-defined `vec3` or `vec4` of 64-bit
+  components (`f64`, `i64` or `u64`, all native extensions) counts as two and takes the location after its own too, as in Vulkan.
 - `clip_distances` counts as one location per element. So does naga's `cull_distance`, which WGSL has no name for.
 - Primitive indices don't count.
 - With `points`, one more location per vertex counts towards `LV`, on every backend. Without
