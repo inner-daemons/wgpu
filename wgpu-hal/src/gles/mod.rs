@@ -715,6 +715,7 @@ struct PipelineInner {
     program: glow::Program,
     sampler_map: SamplerBindMap,
     first_instance_location: Option<glow::UniformLocation>,
+    draw_index_location: Option<glow::UniformLocation>,
     immediates_descs: ArrayVec<ImmediateDesc, MAX_IMMEDIATES_COMMANDS>,
     clip_distance_count: u32,
 }
@@ -907,6 +908,10 @@ enum Command {
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
         first_instance_location: Option<glow::UniformLocation>,
+    },
+    SetDrawIndex {
+        location: glow::UniformLocation,
+        draw_index: u32,
     },
     Dispatch([u32; 3]),
     DispatchIndirect {

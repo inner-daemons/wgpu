@@ -169,6 +169,10 @@ bitflags::bitflags! {
         /// The variable gl_PointSize is intended for a shader to write the size of the point to be rasterized. It is measured in pixels.
         /// If gl_PointSize is not written to, its value is undefined in subsequent pipe stages.
         const FORCE_POINT_SIZE = 0x20;
+        /// Read `draw_index` from the `uint` uniform named by
+        /// [`DRAW_INDEX_BINDING`] instead of `gl_DrawID`, for hosts that
+        /// issue the draws of a multi-draw one at a time.
+        const EMULATE_DRAW_INDEX = 0x40;
     }
 }
 
@@ -331,6 +335,7 @@ struct VaryingOptions {
     output: bool,
     targeting_webgl: bool,
     draw_parameters: bool,
+    emulate_draw_index: bool,
 }
 
 impl VaryingOptions {
@@ -339,6 +344,9 @@ impl VaryingOptions {
             output,
             targeting_webgl: options.version.is_webgl(),
             draw_parameters: options.writer_flags.contains(WriterFlags::DRAW_PARAMETERS),
+            emulate_draw_index: options
+                .writer_flags
+                .contains(WriterFlags::EMULATE_DRAW_INDEX),
         }
     }
 }

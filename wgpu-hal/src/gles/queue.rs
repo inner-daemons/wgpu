@@ -321,6 +321,12 @@ impl super::Queue {
                     gl.draw_elements_indirect_offset(topology, index_type, indirect_offset as i32)
                 };
             }
+            C::SetDrawIndex {
+                ref location,
+                draw_index,
+            } => {
+                unsafe { gl.uniform_1_u32(Some(location), draw_index) };
+            }
             C::Dispatch(group_counts) => {
                 unsafe { gl.dispatch_compute(group_counts[0], group_counts[1], group_counts[2]) };
             }

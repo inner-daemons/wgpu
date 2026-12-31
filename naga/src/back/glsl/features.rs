@@ -59,6 +59,8 @@ bitflags::bitflags! {
         const SHADER_BARYCENTRICS = 1 << 26;
         /// Primitive index builtin
         const PRIMITIVE_INDEX = 1 << 27;
+        /// `draw_index` read from a uniform
+        const EMULATED_DRAW_INDEX = 1 << 28;
     }
 }
 
@@ -641,9 +643,20 @@ impl<W> ModuleWriter<'_, W> {
                         self.features.request(Features::SAMPLE_VARIABLES)
                     }
                     crate::BuiltIn::ViewIndex => self.features.request(Features::MULTI_VIEW),
-                    crate::BuiltIn::InstanceIndex | crate::BuiltIn::DrawIndex => {
+                    crate::BuiltIn::InstanceIndex => {
                         self.features.request(Features::INSTANCE_INDEX)
                     }
+                    crate::BuiltIn::DrawIndex => self.features.request(
+                        if self
+                            .options
+                            .writer_flags
+                            .contains(WriterFlags::EMULATE_DRAW_INDEX)
+                        {
+                            Features::EMULATED_DRAW_INDEX
+                        } else {
+                            Features::INSTANCE_INDEX
+                        },
+                    ),
                     crate::BuiltIn::Barycentric { .. } => {
                         self.features.request(Features::SHADER_BARYCENTRICS)
                     }

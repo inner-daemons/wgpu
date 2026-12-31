@@ -35,6 +35,7 @@ pub(super) struct State {
     dirty_vbuf_mask: usize,
     active_first_instance: u32,
     first_instance_location: Option<glow::UniformLocation>,
+    draw_index_location: Option<glow::UniformLocation>,
     immediates_descs: ArrayVec<super::ImmediateDesc, { super::MAX_IMMEDIATES_COMMANDS }>,
     // The current state of the immediate data block.
     current_immediates_data: [u32; super::MAX_IMMEDIATES],
@@ -65,6 +66,7 @@ impl Default for State {
             dirty_vbuf_mask: Default::default(),
             active_first_instance: Default::default(),
             first_instance_location: Default::default(),
+            draw_index_location: Default::default(),
             immediates_descs: Default::default(),
             current_immediates_data: [0; super::MAX_IMMEDIATES],
             end_of_pass_timestamp: Default::default(),
@@ -229,12 +231,28 @@ impl super::CommandEncoder {
         }
     }
 
+    fn set_draw_index(&mut self, draw_index: u32) {
+        if let Some(ref location) = self.state.draw_index_location {
+            #[allow(
+                clippy::clone_on_copy,
+                reason = "False positive when cloning glow::UniformLocation"
+            )]
+            self.cmd_buffer.commands.push(C::SetDrawIndex {
+                location: location.clone(),
+                draw_index,
+            });
+        }
+    }
+
     fn set_pipeline_inner(&mut self, inner: &super::PipelineInner) {
         self.cmd_buffer.commands.push(C::SetProgram(inner.program));
 
         self.state
             .first_instance_location
             .clone_from(&inner.first_instance_location);
+        self.state
+            .draw_index_location
+            .clone_from(&inner.draw_index_location);
         self.state
             .immediates_descs
             .clone_from(&inner.immediates_descs);
@@ -1080,6 +1098,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         instance_count: u32,
     ) {
         self.prepare_draw(first_instance);
+        self.set_draw_index(0);
         #[allow(
             clippy::clone_on_copy,
             reason = "False positive when cloning glow::UniformLocation"
@@ -1107,6 +1126,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             wgt::IndexFormat::Uint32 => (4, glow::UNSIGNED_INT),
         };
         let index_offset = self.state.index_offset + index_size * first_index as wgt::BufferAddress;
+        self.set_draw_index(0);
         #[allow(
             clippy::clone_on_copy,
             reason = "False positive when cloning glow::UniformLocation"
@@ -1140,6 +1160,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for draw in 0..draw_count as wgt::BufferAddress {
             let indirect_offset =
                 offset + draw * size_of::<wgt::DrawIndirectArgs>() as wgt::BufferAddress;
+            self.set_draw_index(draw as u32);
             #[allow(
                 clippy::clone_on_copy,
                 reason = "False positive when cloning glow::UniformLocation"
@@ -1166,6 +1187,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for draw in 0..draw_count as wgt::BufferAddress {
             let indirect_offset =
                 offset + draw * size_of::<wgt::DrawIndexedIndirectArgs>() as wgt::BufferAddress;
+            self.set_draw_index(draw as u32);
             #[allow(
                 clippy::clone_on_copy,
                 reason = "False positive when cloning glow::UniformLocation"

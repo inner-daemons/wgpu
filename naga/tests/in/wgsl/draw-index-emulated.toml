@@ -1,0 +1,6 @@
+capabilities = "DRAW_INDEX"
+targets = "GLSL"
+
+[glsl]
+version.Embedded = { version = 300, is_webgl = false }
+writer_flags = "ADJUST_COORDINATE_SPACE | EMULATE_DRAW_INDEX"

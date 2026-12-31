@@ -102,7 +102,14 @@ pub(in crate::back::glsl) const fn glsl_built_in(
         }
         Bi::PointSize => "gl_PointSize",
         Bi::VertexIndex => "uint(gl_VertexID)",
-        Bi::DrawIndex => "gl_DrawID",
+        Bi::DrawIndex => {
+            if options.emulate_draw_index {
+                // Must match DRAW_INDEX_BINDING
+                "naga_vs_draw_index"
+            } else {
+                "gl_DrawID"
+            }
+        }
         // fragment
         Bi::FragDepth => "gl_FragDepth",
         Bi::PointCoord => "gl_PointCoord",

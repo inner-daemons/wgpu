@@ -948,10 +948,17 @@ impl super::Device {
             None
         };
 
+        let draw_index_location = if has_stages.contains(wgt::ShaderStages::VERTEX) {
+            unsafe { gl.get_uniform_location(program, naga::back::glsl::DRAW_INDEX_BINDING) }
+        } else {
+            None
+        };
+
         Ok(Arc::new(super::PipelineInner {
             program,
             sampler_map,
             first_instance_location,
+            draw_index_location,
             immediates_descs: uniforms,
             clip_distance_count,
         }))
@@ -1664,7 +1671,9 @@ impl crate::Device for super::Device {
         let mut num_uniform_buffers = 0u8;
         let mut num_storage_buffers = 0u8;
 
-        let mut writer_flags = glsl::WriterFlags::ADJUST_COORDINATE_SPACE;
+        // wgpu issues each draw of a multi-draw separately, so `gl_DrawID` would read 0.
+        let mut writer_flags =
+            glsl::WriterFlags::ADJUST_COORDINATE_SPACE | glsl::WriterFlags::EMULATE_DRAW_INDEX;
         writer_flags.set(
             glsl::WriterFlags::TEXTURE_SHADOW_LOD,
             self.shared

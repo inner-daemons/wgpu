@@ -492,6 +492,7 @@ pub const RESERVED_KEYWORDS: &[&str] = &[
     super::MODF_FUNCTION,
     super::FREXP_FUNCTION,
     super::FIRST_INSTANCE_BINDING,
+    super::DRAW_INDEX_BINDING,
 ];
 
 /// The above set of reserved keywords, turned into a cached HashSet. This saves

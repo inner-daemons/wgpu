@@ -495,6 +495,7 @@ impl super::Adapter {
             | wgt::Features::DEPTH32FLOAT_STENCIL8
             | wgt::Features::IMMEDIATES
             | wgt::Features::PASSTHROUGH_SHADERS
+            | wgt::Features::SHADER_DRAW_INDEX
             | wgt::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
             | wgt::Features::UNRESTRICTED_BYTES_PER_ROW;
         features.set(

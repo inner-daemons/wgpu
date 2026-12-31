@@ -219,6 +219,13 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
             writeln!(self.out)?;
         }
 
+        if self.entry_point.stage == ShaderStage::Vertex
+            && self.features.contains(Features::EMULATED_DRAW_INDEX)
+        {
+            writeln!(self.out, "uniform uint {DRAW_INDEX_BINDING};")?;
+            writeln!(self.out)?;
+        }
+
         // Enable early depth tests if needed
         if let Some(early_depth_test) = self.entry_point.early_depth_test {
             // If early depth test is supported for this version of GLSL
