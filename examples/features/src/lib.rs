@@ -15,6 +15,7 @@ pub mod hello_synchronization;
 pub mod hello_triangle;
 pub mod hello_windows;
 pub mod hello_workgroups;
+pub mod mesh_culling;
 pub mod mesh_shader;
 pub mod mipmap;
 pub mod msaa_line;
@@ -53,6 +54,8 @@ fn all_tests() -> Vec<wgpu_test::GpuTestInitializer> {
         cube::TEST,
         cube::TEST_LINES,
         hello_synchronization::tests::SYNC,
+        mesh_culling::TEST,
+        mesh_culling::TEST_CULLING,
         mesh_shader::TEST,
         mipmap::TEST,
         mipmap::TEST_QUERY,

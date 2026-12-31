@@ -207,6 +207,12 @@ const EXAMPLES: &[ExampleDesc] = &[
         webgpu: false, // No Ray-tracing extensions (yet)
     },
     ExampleDesc {
+        name: "mesh_culling",
+        function: wgpu_examples::mesh_culling::main,
+        webgl: false,  // No mesh shaders
+        webgpu: false, // No mesh shaders
+    },
+    ExampleDesc {
         name: "mesh_shader",
         function: wgpu_examples::mesh_shader::main,
         webgl: false,
