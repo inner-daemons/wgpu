@@ -251,6 +251,11 @@ pub static MESH_CONSTANT_ZERO_COUNTS: GpuTestConfiguration = GpuTestConfiguratio
         ];
         for (counts, members, (topology, indices, primitive_topology)) in cases {
             println!("{counts}, {topology}, {members}");
+            // D3D12 rejects the pipeline if an input that is read is never written.
+            let (input, color) = match members.contains("@location(0)") {
+                true => (ONE, "a + 1"),
+                false => ("", "vec4(1)"),
+            };
             let source = format!(
                 "
                 override zero: u32 = 0;
@@ -266,7 +271,7 @@ pub static MESH_CONSTANT_ZERO_COUNTS: GpuTestConfiguration = GpuTestConfiguratio
                     atomicAdd(&records[0][0], 1);
                 }}
                 @fragment
-                fn fs_main() -> @location(0) vec4<u32> {{ return vec4(1); }}"
+                fn fs_main({input}) -> @location(0) vec4<u32> {{ return {color}; }}"
             );
             let program = Program {
                 source: &source,
