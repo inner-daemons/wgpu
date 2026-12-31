@@ -1,7 +1,7 @@
 //! O09 and O11 of `docs/mesh-shader-rework-tests.md`, and subgroup operations
 
 use wgpu::ShaderRuntimeChecks;
-use wgpu_test::{apply, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer};
+use wgpu_test::{apply, gpu_test, GpuTestConfiguration, GpuTestInitializer};
 
 use super::harness::{mesh_params, render, Draw, Geometry, Program, UNWRITTEN};
 
@@ -178,12 +178,7 @@ pub static MESH_RACING_OUTPUTS: GpuTestConfiguration = GpuTestConfiguration::new
 /// Every workgroup leaves other values behind.
 #[apply(gpu_test!)]
 pub static MESH_WORKGROUP_MEMORY_STARTS_ZEROED: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(
-        // `llvmpipe_draw_mesh_tasks` in Mesa doesn't zero this memory, unlike its code for compute
-        // shaders. Read in Mesa's source, and seen with 26.2.6.
-        mesh_params()
-            .expect_fail(FailureCase::llvmpipe().panic("assertion `left == right` failed")),
-    )
+    .parameters(mesh_params())
     .run_async(|ctx| async move {
         let program = Program {
             source: "

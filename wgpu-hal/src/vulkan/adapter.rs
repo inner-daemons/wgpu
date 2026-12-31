@@ -2518,7 +2518,9 @@ impl super::Instance {
             );
             workarounds.set(
                 super::Workarounds::POLYFILL_MESH_TASK_WORKGROUP_ZERO_INIT,
-                phd_capabilities.is_driver(vk::DriverId::AMD_PROPRIETARY),
+                // Mesa's `llvmpipe_draw_mesh_tasks` never sets `zero_initialize_shared_memory`.
+                phd_capabilities.is_driver(vk::DriverId::AMD_PROPRIETARY)
+                    || phd_capabilities.is_driver(vk::DriverId::MESA_LLVMPIPE),
             );
             // Matched by driver ID rather than vendor ID: Mesa's PanVK also reports Arm's
             // vendor ID and is not affected.

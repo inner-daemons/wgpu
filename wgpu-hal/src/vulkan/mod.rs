@@ -621,7 +621,8 @@ bitflags::bitflags!(
         const FORCE_FILL_BUFFER_WITH_SIZE_GREATER_4096_ALIGNED_OFFSET_16 = 1 << 2;
         /// AMD's proprietary driver fails with VK_ERROR_INITIALIZATION_FAILED on mesh
         /// and task shaders that zero-initialize workgroup memory with `OpVariable`
-        /// initializers, so polyfill it in those stages.
+        /// initializers, so polyfill it in those stages. lavapipe ignores the initializers
+        /// there.
         const POLYFILL_MESH_TASK_WORKGROUP_ZERO_INIT = 1 << 3;
         /// Don't use timeline semaphores, even if the device supports them, and fall back
         /// to binary fences ([`FencePool`]) for [`Fence`]s instead.

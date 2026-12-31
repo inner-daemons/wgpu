@@ -230,7 +230,7 @@ Other facts for GPU tests:
   It reads others as garbage on aarch64, and on x86_64 LLVM aborts the process with "Cannot emit physreg copy instruction". So `MESH_COMPUTED_CULL_PRIMITIVE`
   is skipped there, since an abort can't be an expected failure. And it draws lines wrongly if they need clipping. B04 only draws lines inside the viewport.
 - lavapipe doesn't zero workgroup memory in task and mesh shaders: `llvmpipe_draw_mesh_tasks` never sets `zero_initialize_shared_memory`, unlike the code for compute shaders.
-  `MESH_WORKGROUP_MEMORY_STARTS_ZEROED` is an expected failure there. wgpu-hal could avoid this with `POLYFILL_MESH_TASK_WORKGROUP_ZERO_INIT`, which it only sets for AMD's driver.
+  So wgpu-hal sets `POLYFILL_MESH_TASK_WORKGROUP_ZERO_INIT` for it, as for AMD's driver, and the shader zeroes the memory. `MESH_WORKGROUP_MEMORY_STARTS_ZEROED` tests that.
 - Metal only prints shader validation errors to the system's log. `MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1` shows them in the tests' output. wgpu-hal doesn't look at failed command buffers, so the harness
   checks that something in the readback buffer still has its initial value.
 - With multiview on Metal, fragment shaders that write to buffers or textures or output a depth read wrong per-primitive data and uninitialized memory, because of a bug in Apple's driver (plan 1.16). So wgpu rejects the pipeline of `MESH_LARGEST_MULTIVIEW` there,
