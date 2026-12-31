@@ -67,7 +67,7 @@ void ms_main(uint local_invocation_index : SV_GroupIndex, out indices uint3 tria
     uint _e56 = (_e55 ? 0u : _e50);
     uint _e57 = (_e55 ? 0u : _e51);
     SetMeshOutputCounts(_e56, _e57);
-    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; primitives_[0] = (MeshPrimitiveOutput_ms_main)0; }
     zero_init_index = local_invocation_index;
     uint2 loop_bound = uint2(4294967295u, 4294967295u);
     bool loop_init = true;

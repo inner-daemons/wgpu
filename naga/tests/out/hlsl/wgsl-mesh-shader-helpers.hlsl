@@ -75,7 +75,7 @@ void ms_triangles(uint local_invocation_index : SV_GroupIndex, out indices uint3
     uint _e61 = (_e60 ? 0u : _e55);
     uint _e62 = (_e60 ? 0u : _e56);
     SetMeshOutputCounts(_e61, _e62);
-    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_triangles)0; }
+    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_triangles)0; primitives_[0] = (MeshPrimitiveOutput_ms_triangles)0; }
     zero_init_index = local_invocation_index;
     uint2 loop_bound = uint2(4294967295u, 4294967295u);
     bool loop_init = true;

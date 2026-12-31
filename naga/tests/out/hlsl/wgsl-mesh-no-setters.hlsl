@@ -28,6 +28,6 @@ void ms_main(uint local_invocation_index : SV_GroupIndex, out indices uint3 tria
     uint _e9 = min(_e5, 124u);
     bool _e13 = ((_e8 == 0u) || (_e9 == 0u));
     SetMeshOutputCounts((_e13 ? 0u : _e8), (_e13 ? 0u : _e9));
-    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; primitives_[0] = (MeshPrimitiveOutput_ms_main)0; }
     return;
 }

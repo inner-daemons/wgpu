@@ -214,7 +214,7 @@ void ms_main(uint3 group_1 : SV_GroupID, uint i_1 : SV_GroupIndex, uint view : S
     uint _e62 = (_e61 ? 0u : _e56);
     uint _e63 = (_e61 ? 0u : _e57);
     SetMeshOutputCounts(_e62, _e63);
-    if (i_1 == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+    if (i_1 == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; primitives_[0] = (MeshPrimitiveOutput_ms_main)0; }
     if ((i_1 < _e62)) {
         uint index_2 = i_1;
         const V value = ZeroValueV();

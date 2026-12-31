@@ -443,17 +443,17 @@ impl<W: Write> super::Writer<'_, W> {
         self.write_expr(module, primitive_count, func_ctx)?;
         writeln!(self.out, ");")?;
 
-        // DXC requires a store to every built-in vertex output. This one never runs.
-        let vertices = &self.entry_point_io[&ep_index]
-            .mesh
-            .as_ref()
-            .unwrap()
-            .vertices;
-        writeln!(
+        // DXC and D3D12 require outputs to be written, even if the counts are 0. These never run.
+        let outputs = self.entry_point_io[&ep_index].mesh.as_ref().unwrap();
+        write!(
             self.out,
-            "{level}if ({} == 0xffffffffu) {{ {}[0] = ({})0; }}",
-            self.local_invocation_index, vertices.arg_name, vertices.ty_name
+            "{level}if ({} == 0xffffffffu) {{",
+            self.local_invocation_index
         )?;
+        for output in core::iter::once(&outputs.vertices).chain(&outputs.primitives) {
+            write!(self.out, " {}[0] = ({})0;", output.arg_name, output.ty_name)?;
+        }
+        writeln!(self.out, " }}")?;
         Ok(())
     }
 

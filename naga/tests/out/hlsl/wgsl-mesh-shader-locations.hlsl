@@ -59,7 +59,7 @@ void ms_main(uint i : SV_GroupIndex, out indices uint3 triangleIndices[1], out v
     uint _e50 = (_e49 ? 0u : _e44);
     uint _e51 = (_e49 ? 0u : _e45);
     SetMeshOutputCounts(_e50, _e51);
-    if (i == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+    if (i == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; primitives_[0] = (MeshPrimitiveOutput_ms_main)0; }
     if ((i < _e50)) {
         uint index = i;
         const VertexOutput value = ZeroValueVertexOutput();

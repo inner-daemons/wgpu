@@ -76,7 +76,7 @@ void ms_cull(uint local_invocation_index : SV_GroupIndex, out indices uint3 tria
     uint _e39 = (_e38 ? 0u : _e33);
     uint _e40 = (_e38 ? 0u : _e34);
     SetMeshOutputCounts(_e39, _e40);
-    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_cull)0; }
+    if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_cull)0; primitives_[0] = (MeshPrimitiveOutput_ms_cull)0; }
     zero_init_index = local_invocation_index;
     uint2 loop_bound = uint2(4294967295u, 4294967295u);
     bool loop_init = true;
@@ -154,7 +154,7 @@ void ms_index(uint local_invocation_index_1 : SV_GroupIndex, out indices uint3 t
     uint _e39 = (_e38 ? 0u : _e33);
     uint _e40 = (_e38 ? 0u : _e34);
     SetMeshOutputCounts(_e39, _e40);
-    if (local_invocation_index_1 == 0xffffffffu) { vertices_1[0] = (MeshVertexOutput_ms_index)0; }
+    if (local_invocation_index_1 == 0xffffffffu) { vertices_1[0] = (MeshVertexOutput_ms_index)0; primitives_1[0] = (MeshPrimitiveOutput_ms_index)0; }
     zero_init_index_1 = local_invocation_index_1;
     uint2 loop_bound_1 = uint2(4294967295u, 4294967295u);
     bool loop_init_1 = true;
@@ -233,7 +233,7 @@ void ms_both(uint local_invocation_index_2 : SV_GroupIndex, out indices uint3 tr
     uint _e40 = (_e39 ? 0u : _e34);
     uint _e41 = (_e39 ? 0u : _e35);
     SetMeshOutputCounts(_e40, _e41);
-    if (local_invocation_index_2 == 0xffffffffu) { vertices_2[0] = (MeshVertexOutput_ms_both)0; }
+    if (local_invocation_index_2 == 0xffffffffu) { vertices_2[0] = (MeshVertexOutput_ms_both)0; primitives_2[0] = (MeshPrimitiveOutput_ms_both)0; }
     zero_init_index_2 = local_invocation_index_2;
     uint2 loop_bound_2 = uint2(4294967295u, 4294967295u);
     bool loop_init_2 = true;

@@ -96,7 +96,7 @@ void ms_main(MeshInput_ms_main meshinput_ms_main, out indices uint3 triangleIndi
     uint _e43 = (_e42 ? 0u : _e37);
     uint _e44 = (_e42 ? 0u : _e38);
     SetMeshOutputCounts(_e43, _e44);
-    if (meshinput_ms_main.index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+    if (meshinput_ms_main.index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; primitives_[0] = (MeshPrimitiveOutput_ms_main)0; }
     if ((inputs.index < _e43)) {
         uint index_1 = inputs.index;
         const VertexOutput value = ZeroValueVertexOutput();

@@ -133,7 +133,7 @@ void ms_main(uint lid_1 : SV_GroupIndex, out indices uint3 triangleIndices[256],
     uint _e54 = (_e53 ? 0u : _e48);
     uint _e55 = (_e53 ? 0u : _e49);
     SetMeshOutputCounts(_e54, _e55);
-    if (lid_1 == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+    if (lid_1 == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; primitives_[0] = (MeshPrimitiveOutput_ms_main)0; }
     zero_init_index = lid_1;
     uint2 loop_bound = uint2(4294967295u, 4294967295u);
     bool loop_init = true;
@@ -263,7 +263,7 @@ void ms_num_workgroups(MeshInput_ms_num_workgroups meshinput_ms_num_workgroups, 
     uint _e56 = (_e55 ? 0u : _e50);
     uint _e57 = (_e55 ? 0u : _e51);
     SetMeshOutputCounts(_e56, _e57);
-    if (meshinput_ms_num_workgroups.lid_5 == 0xffffffffu) { vertices_1[0] = (MeshVertexOutput_ms_num_workgroups)0; }
+    if (meshinput_ms_num_workgroups.lid_5 == 0xffffffffu) { vertices_1[0] = (MeshVertexOutput_ms_num_workgroups)0; primitives_1[0] = (MeshPrimitiveOutput_ms_num_workgroups)0; }
     zero_init_index_1 = lid_3;
     uint2 loop_bound_3 = uint2(4294967295u, 4294967295u);
     bool loop_init_3 = true;
