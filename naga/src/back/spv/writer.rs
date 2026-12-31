@@ -125,6 +125,7 @@ impl Writer {
             debug_printf: None,
             task_dispatch_limits: options.task_dispatch_limits,
             mesh_output: options.mesh_output,
+            workaround_unwritten_mesh_outputs: options.workaround_unwritten_mesh_outputs,
         })
     }
 
@@ -146,6 +147,7 @@ impl Writer {
             super::f16_polyfill::F16IoPolyfill::new(options.use_storage_input_output_16);
         self.task_dispatch_limits = options.task_dispatch_limits;
         self.mesh_output = options.mesh_output;
+        self.workaround_unwritten_mesh_outputs = options.workaround_unwritten_mesh_outputs;
         Ok(())
     }
 
@@ -187,6 +189,7 @@ impl Writer {
             binding_map: take(&mut self.binding_map),
             task_dispatch_limits: self.task_dispatch_limits,
             mesh_output: self.mesh_output,
+            workaround_unwritten_mesh_outputs: self.workaround_unwritten_mesh_outputs,
             emit_int_div_checks: self.emit_int_div_checks,
             passes: self.passes,
 
@@ -4331,6 +4334,7 @@ impl Writer {
                     crate::inline::InlineTarget::Spirv,
                 ),
                 mesh_output: Some(self.mesh_output),
+                workaround_unwritten_mesh_outputs: self.workaround_unwritten_mesh_outputs,
                 ..self.passes.into()
             },
         )?;

@@ -2522,6 +2522,10 @@ impl super::Instance {
                 phd_capabilities.is_driver(vk::DriverId::AMD_PROPRIETARY)
                     || phd_capabilities.is_driver(vk::DriverId::MESA_LLVMPIPE),
             );
+            workarounds.set(
+                super::Workarounds::UNWRITTEN_MESH_OUTPUTS,
+                phd_capabilities.is_driver(vk::DriverId::MESA_LLVMPIPE),
+            );
             // Matched by driver ID rather than vendor ID: Mesa's PanVK also reports Arm's
             // vendor ID and is not affected.
             workarounds.set(
@@ -3254,6 +3258,9 @@ impl super::Adapter {
                     max_mesh_workgroups_total: limits.max_mesh_workgroup_total_count,
                 }),
                 mesh_output: Default::default(),
+                workaround_unwritten_mesh_outputs: self
+                    .workarounds
+                    .contains(super::Workarounds::UNWRITTEN_MESH_OUTPUTS),
                 trace_ray_argument_validation: true,
                 emit_int_div_checks: true,
             }

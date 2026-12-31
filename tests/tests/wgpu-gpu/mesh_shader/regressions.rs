@@ -12,6 +12,8 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_INDEX_BEFORE_BARRIER,
         MESH_DRAW_NUM_WORKGROUPS,
         MESH_BINDING_ARRAYS,
+        MESH_CONSTANT_ZERO_COUNTS,
+        MESH_UNUSED_PRIMITIVE_OUTPUTS,
     ]);
 }
 
@@ -215,4 +217,97 @@ pub static MESH_BINDING_ARRAYS: GpuTestConfiguration = GpuTestConfiguration::new
                 });
             }
         }
+    });
+
+/// Without a workaround, lavapipe writes out of bounds if it can tell that no outputs are ever
+/// written, and then crashes or hangs.
+#[apply(gpu_test!)]
+pub static MESH_CONSTANT_ZERO_COUNTS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        const ONE: &str = "@location(0) @interpolate(per_primitive) a: vec4<u32>";
+        const THREE: &str = "
+            @location(0) @interpolate(per_primitive) a: vec4<u32>,
+            @location(1) @interpolate(per_primitive) b: f32,
+            @location(2) @interpolate(per_primitive) c: vec2<i32>";
+        const CULL: &str = "@builtin(cull_primitive) cull: bool";
+        let triangles = (
+            "triangles",
+            "vec3(0)",
+            wgpu::PrimitiveTopology::TriangleList,
+        );
+        let lines = ("lines", "vec2(0)", wgpu::PrimitiveTopology::LineList);
+        let cases = [
+            ("0, 0", ONE, triangles),
+            ("0, 0", THREE, triangles),
+            ("0, 0", CULL, triangles),
+            ("0, 0", ONE, lines),
+            ("3, 0", ONE, triangles),
+            ("0, 1", ONE, triangles),
+            ("zero, zero", ONE, triangles),
+            // Only the driver evaluates these.
+            ("params.x & 0, params.x & 0", ONE, triangles),
+            ("local, local", ONE, triangles),
+        ];
+        for (counts, members, (topology, indices, primitive_topology)) in cases {
+            println!("{counts}, {topology}, {members}");
+            let source = format!(
+                "
+                override zero: u32 = 0;
+                struct V {{ @builtin(position) position: vec4<f32> }}
+                struct P {{ {members} }}
+                @mesh({topology}) @vertices(3, V) @primitives(1, P) @workgroup_size(1)
+                fn ms_main(@builtin(local_invocation_index) lid: u32) {{
+                    var local = 0u;
+                    setMeshOutputs({counts});
+                    setVertex(lid, V(fullscreen(lid)));
+                    setPrimitiveIndices(lid, {indices});
+                    setPrimitive(lid, P());
+                    atomicAdd(&records[0][0], 1);
+                }}
+                @fragment
+                fn fs_main() -> @location(0) vec4<u32> {{ return vec4(1); }}"
+            );
+            let program = Program {
+                source: &source,
+                topology: primitive_topology,
+                ..Default::default()
+            };
+            let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+            let output = render(&ctx, &program, &[draw]).await;
+            assert_eq!(output.records[0][0], 1);
+            output.assert_pixels(|_, _| [0; 4]);
+        }
+    });
+
+/// Like [`MESH_CONSTANT_ZERO_COUNTS`], but with a triangle, and without zeroing.
+#[apply(gpu_test!)]
+pub static MESH_UNUSED_PRIMITIVE_OUTPUTS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let mut checks = wgpu::ShaderRuntimeChecks::checked();
+        checks.mesh_shader_output_zero_init = false;
+        let program = Program {
+            source: "
+                struct V { @builtin(position) position: vec4<f32> }
+                struct P {
+                    @location(0) @interpolate(per_primitive) a: vec4<f32>,
+                    @location(1) @interpolate(per_primitive) b: vec4<f32>,
+                    @location(2) @interpolate(per_primitive) c: vec4<f32>,
+                }
+                @mesh(triangles) @vertices(3, V) @primitives(1, P) @workgroup_size(1)
+                fn ms_main(@builtin(local_invocation_index) lid: u32) {
+                    setMeshOutputs(3, 1);
+                    for (var i = 0u; i < 3; i++) { setVertex(i, V(fullscreen(i))); }
+                    setPrimitiveIndices(0, vec3(0, 1, 2));
+                    if lid < 0 { setPrimitive(0, P()); }
+                }
+                @fragment
+                fn fs_main() -> @location(0) vec4<u32> { return vec4(1); }",
+            checks,
+            ..Default::default()
+        };
+        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+        let output = render(&ctx, &program, &[draw]).await;
+        output.assert_pixels(|_, _| [1; 4]);
     });

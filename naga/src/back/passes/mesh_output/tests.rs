@@ -65,21 +65,23 @@ fn parse(source: &str) -> (Module, ModuleInfo) {
 fn try_prepare(
     &(ref module, ref info): &(Module, ModuleInfo),
     mesh_output: MeshOutputOptions,
+    workaround_unwritten_mesh_outputs: bool,
 ) -> Result<Module, PassError> {
     let passes = Passes {
         compact: false,
         inline: InlineStrategy::Never,
         mesh_output: Some(mesh_output),
+        workaround_unwritten_mesh_outputs,
     };
     run(Cow::Borrowed(module), info, &passes).map(|(module, _)| module.into_owned())
 }
 
 fn prepare(source: &str, mesh_output: MeshOutputOptions) -> Module {
-    try_prepare(&parse(source), mesh_output).unwrap()
+    try_prepare(&parse(source), mesh_output, false).unwrap()
 }
 
 fn mesh_output_error(source: &(Module, ModuleInfo), options: MeshOutputOptions) -> MeshOutputError {
-    match try_prepare(source, options) {
+    match try_prepare(source, options, false) {
         Err(PassError::MeshOutput(error)) => error,
         result => panic!("{result:?}"),
     }
@@ -674,6 +676,10 @@ fn execute(module: &Module, index: usize, uniform: [u32; 4]) -> Run {
                 if is_id(&argument.binding) {
                     return Value::U32(id);
                 }
+                if argument.binding == Some(crate::Binding::BuiltIn(crate::BuiltIn::NumWorkGroups))
+                {
+                    return Value::Composite(vec![Value::U32(1); 3]);
+                }
                 let mut value = Value::zero(module, argument.ty);
                 if let crate::TypeInner::Struct { ref members, .. } =
                     module.types[argument.ty].inner
@@ -717,8 +723,10 @@ fn check_behavior(source: &str, index: usize, uniform: [u32; 4]) {
     let context = format!("entry point {index}, {uniform:?}");
     let original = execute(&parse(source).0, index, uniform);
 
-    for options in ALL_OPTIONS {
-        let module = prepare(source, options);
+    let all_options = ALL_OPTIONS.map(|options| [(options, false), (options, true)]);
+    for (options, workaround) in all_options.into_iter().flatten() {
+        let context = format!("{context}, workaround: {workaround}");
+        let module = try_prepare(&parse(source), options, workaround).unwrap();
         let ep = &module.entry_points[index];
         let info = ep.mesh_info.as_ref().unwrap();
         let result = execute(&module, index, uniform);
@@ -735,6 +743,17 @@ fn check_behavior(source: &str, index: usize, uniform: [u32; 4]) {
         assert_eq!(result.counts, expected_counts, "{context}, {options:?}");
 
         let own_phase = u32::from(options.zero_init);
+
+        // Other writes are undefined behavior in Vulkan. Without checks, the shader itself may do
+        // them, but the zeroing may not.
+        for write in result.writes.iter().flatten() {
+            let count = result.counts[usize::from(write.output != Output::Vertex)];
+            assert!(
+                write.index < count || !options.checks && write.phase >= own_phase,
+                "{context}, {options:?}: {write:?}"
+            );
+        }
+
         let [vertices, primitives] = expected_counts;
         for (invocation, original) in result.writes.iter().zip(&original.writes) {
             let own: Vec<_> = invocation
@@ -1039,6 +1058,7 @@ fn flags() {
         compact: false,
         inline: InlineStrategy::Never,
         mesh_output: Some(OFF),
+        workaround_unwritten_mesh_outputs: false,
     };
     let (module, _) = run(Cow::Borrowed(&parsed.0), &parsed.1, &passes).unwrap();
     assert!(matches!(module, Cow::Borrowed(_)));
@@ -1075,6 +1095,70 @@ fn zero_init() {
     }
 }
 
+/// Every output must have a write that doesn't depend on the counts.
+#[test]
+fn workaround_unwritten_outputs() {
+    const ARGUMENTS: [&str; 3] = [
+        "",
+        "@builtin(num_workgroups) grid: vec3<u32>",
+        "@builtin(local_invocation_index) i: u32, @builtin(workgroup_id) id: vec3<u32>",
+    ];
+    for counts in ["0, 0", "3, 0", "0, 2", "3, 2", "counts.x, counts.y"] {
+        for arguments in ARGUMENTS {
+            for (primitive, primitive_write) in [("", ""), (", P", "setPrimitive(counts.w, P());")]
+            {
+                let source = format!(
+                    "{HEADER}
+                    @mesh(triangles) @vertices(3, V) @primitives(2{primitive}) @workgroup_size(2)
+                    fn main({arguments}) {{
+                        setMeshOutputs({counts});
+                        if counts.z == 1 {{ {primitive_write} }}
+                    }}
+                    "
+                );
+                for uniform in [[0; 4], [3, 2, 1, 1], [9, 9, 1, 2]] {
+                    check_behavior(&source, 0, uniform);
+                }
+
+                for options in ALL_OPTIONS {
+                    let module = try_prepare(&parse(&source), options, true).unwrap();
+                    let function = &module.entry_points[0].function;
+                    let mut body = function.body.iter();
+                    body.find(|s| matches!(s, Statement::SetMeshOutputs { .. }));
+                    let next = body.find(|s| !matches!(s, Statement::Emit(_)));
+                    let Some(&Statement::If {
+                        condition,
+                        ref accept,
+                        ..
+                    }) = next
+                    else {
+                        panic!("{next:?}");
+                    };
+                    assert!(matches!(
+                        function.expressions[condition],
+                        Expression::Binary {
+                            op: BinaryOperator::GreaterEqual,
+                            ..
+                        }
+                    ));
+                    let writes: Vec<_> = accept
+                        .iter()
+                        .filter_map(|statement| match *statement {
+                            Statement::SetMeshVertex { .. } => Some(Output::Vertex),
+                            Statement::SetMeshPrimitiveIndices { .. } => Some(Output::Indices),
+                            Statement::SetMeshPrimitive { .. } => Some(Output::Primitive),
+                            _ => None,
+                        })
+                        .collect();
+                    let expected = [Output::Vertex, Output::Indices, Output::Primitive];
+                    let expected = &expected[..if primitive.is_empty() { 2 } else { 3 }];
+                    assert_eq!(writes, expected);
+                }
+            }
+        }
+    }
+}
+
 /// The highest number of invocations and outputs that work together.
 #[test]
 fn sizes_near_overflow() {
@@ -1098,14 +1182,14 @@ fn sizes_near_overflow() {
         let source = source(size, max);
         for options in [ON, ZERO_INIT] {
             if fits {
-                try_prepare(&source, options).unwrap();
+                try_prepare(&source, options, false).unwrap();
             } else {
                 assert_eq!(mesh_output_error(&source, options), too_large);
             }
         }
         // Without zeroing, nothing adds the two.
-        try_prepare(&source, CHECKS).unwrap();
-        try_prepare(&source, OFF).unwrap();
+        try_prepare(&source, CHECKS, false).unwrap();
+        try_prepare(&source, OFF, false).unwrap();
     }
 }
 
@@ -1176,7 +1260,7 @@ fn unvalidated_modules() {
         }
     }
     for options in ALL_OPTIONS {
-        let result = try_prepare(&source("setMeshOutputs(1, 1); helper();"), options);
+        let result = try_prepare(&source("setMeshOutputs(1, 1); helper();"), options, false);
         assert!(
             matches!(result, Err(PassError::SetterOutsideMeshShader(name)) if name == "helper")
         );
@@ -1220,6 +1304,7 @@ fn unvalidated_task_shaders() {
                     compact,
                     inline: InlineStrategy::Never,
                     mesh_output,
+                    workaround_unwritten_mesh_outputs: false,
                 };
                 match run(Cow::Borrowed(&module), &info, &passes) {
                     Ok(_) => assert!(is_valid, "{body}"),
@@ -1257,6 +1342,7 @@ fn setters_in_other_stages() {
                 compact: false,
                 inline: InlineStrategy::Never,
                 mesh_output,
+                workaround_unwritten_mesh_outputs: false,
             };
             let result = run(Cow::Borrowed(&module), &info, &passes);
             assert!(
@@ -1342,6 +1428,7 @@ fn other_stages() {
         compact: false,
         inline: InlineStrategy::Never,
         mesh_output: Some(ON),
+        workaround_unwritten_mesh_outputs: false,
     };
     let (module, _) = run(Cow::Borrowed(&module), &info, &passes).unwrap();
     assert!(matches!(module, Cow::Borrowed(_)));
@@ -1380,6 +1467,7 @@ fn snapshots_stay_valid() {
                         compact,
                         inline,
                         mesh_output: Some(options),
+                        workaround_unwritten_mesh_outputs: false,
                     };
                     let context = format!("{name}, {passes:?}");
                     let (result, info) = run(Cow::Borrowed(&*module), &info, &passes)

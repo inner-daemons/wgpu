@@ -11,8 +11,8 @@ use crate::{
     arena::Arena,
     valid::{validate_mesh_body, ModuleInfo},
     Barrier, BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression, FunctionArgument,
-    Handle, Literal, LocalVariable, MathFunction, MeshOutputTopology, Module, Scalar, Span,
-    Statement, Type, TypeInner, UniqueArena, VectorSize,
+    Handle, Literal, LocalVariable, MathFunction, MeshOutputTopology, MeshStageInfo, Module,
+    Scalar, Span, Statement, Type, TypeInner, UniqueArena, VectorSize,
 };
 
 /// Options for how a backend prepares the outputs of mesh shaders.
@@ -65,6 +65,7 @@ pub(super) fn run(
     module: &mut Cow<'_, Module>,
     info: &ModuleInfo,
     options: MeshOutputOptions,
+    workaround_unwritten_outputs: bool,
 ) -> Result<bool, MeshOutputError> {
     let mut changed = false;
     for index in 0..module.entry_points.len() {
@@ -79,9 +80,14 @@ pub(super) fn run(
         if validate_mesh_body(&ep.function.body, &module.functions, &info.functions).is_err() {
             return Err(MeshOutputError::MissingSetMeshOutputs(ep.name.clone()));
         }
-        if options.checks || options.zero_init {
+        if options.checks || options.zero_init || workaround_unwritten_outputs {
             let module = module.to_mut();
-            prepare(&mut module.entry_points[index], &mut module.types, options)?;
+            prepare(
+                &mut module.entry_points[index],
+                &mut module.types,
+                options,
+                workaround_unwritten_outputs,
+            )?;
             changed = true;
         }
     }
@@ -99,6 +105,7 @@ fn prepare(
     ep: &mut EntryPoint,
     types: &mut UniqueArena<Type>,
     options: MeshOutputOptions,
+    workaround_unwritten_outputs: bool,
 ) -> Result<(), MeshOutputError> {
     let MeshOutputOptions { checks, zero_init } = options;
     let info = ep.mesh_info.clone().unwrap();
@@ -155,10 +162,39 @@ fn prepare(
         MeshOutputTopology::Triangles => (Some(VectorSize::Tri), index_vector(VectorSize::Tri)),
     };
 
+    if workaround_unwritten_outputs {
+        let indices_type = unnamed_type(types, indices_type.clone());
+        // This is never true, but drivers can't tell.
+        let [left, right] = [BuiltIn::WorkGroupId, BuiltIn::NumWorkGroups].map(|built_in| {
+            let base = built_in_argument(&mut out, &mut function.arguments, types, built_in);
+            out.expr(Expression::AccessIndex { base, index: 0 })
+        });
+        let condition = out.expr(Expression::Binary {
+            op: BinaryOperator::GreaterEqual,
+            left,
+            right,
+        });
+        let index = out.pre_emit(Expression::Literal(Literal::U32(0)));
+        let accept = out.nested(|out| {
+            zero_vertex(out, &info, index);
+            zero_primitive(out, &info, indices_type, index);
+        });
+        out.push(Statement::If {
+            condition,
+            accept,
+            reject: Block::new(),
+        });
+    }
+
     if zero_init {
         let indices_type = unnamed_type(types, indices_type);
         let mut zeroing = Zeroing {
-            invocation: local_invocation_index(&mut out, &mut function.arguments, types),
+            invocation: built_in_argument(
+                &mut out,
+                &mut function.arguments,
+                types,
+                BuiltIn::LocalInvocationIndex,
+            ),
             workgroup_size,
             counter: function.local_variables.append(
                 LocalVariable {
@@ -175,16 +211,10 @@ fn prepare(
             primitives,
         } = if checks { counts } else { clamped };
         zeroing.distribute(vertices, info.max_vertices, |out, index| {
-            let value = out.pre_emit(Expression::ZeroValue(info.vertex_output_type));
-            out.push(Statement::SetMeshVertex { index, value });
+            zero_vertex(out, &info, index);
         });
         zeroing.distribute(primitives, info.max_primitives, |out, index| {
-            let value = out.pre_emit(Expression::ZeroValue(indices_type));
-            out.push(Statement::SetMeshPrimitiveIndices { index, value });
-            if let Some(ty) = info.primitive_output_type {
-                let value = out.pre_emit(Expression::ZeroValue(ty));
-                out.push(Statement::SetMeshPrimitive { index, value });
-            }
+            zero_primitive(out, &info, indices_type, index);
         });
         out = zeroing.out;
         out.push(Statement::ControlBarrier(Barrier::WORK_GROUP));
@@ -303,15 +333,46 @@ fn drop_partly_empty(out: &mut Emitting, counts: Counts) -> Counts {
     }
 }
 
-/// Return the entry point's local invocation index. Add an argument for it if
-/// there is none, because two with the same built-in are invalid.
+fn zero_vertex(out: &mut Emitting, info: &MeshStageInfo, index: Handle<Expression>) {
+    let value = out.pre_emit(Expression::ZeroValue(info.vertex_output_type));
+    out.push(Statement::SetMeshVertex { index, value });
+}
+
+fn zero_primitive(
+    out: &mut Emitting,
+    info: &MeshStageInfo,
+    indices_type: Handle<Type>,
+    index: Handle<Expression>,
+) {
+    let value = out.pre_emit(Expression::ZeroValue(indices_type));
+    out.push(Statement::SetMeshPrimitiveIndices { index, value });
+    if let Some(ty) = info.primitive_output_type {
+        let value = out.pre_emit(Expression::ZeroValue(ty));
+        out.push(Statement::SetMeshPrimitive { index, value });
+    }
+}
+
+/// Return the entry point's input `built_in`, a `u32` or `vec3<u32>`. Add an
+/// argument for it if there is none, because two with the same built-in are
+/// invalid.
 // Based on the pass for workgroup memory in #11046, which should share this.
-fn local_invocation_index(
+fn built_in_argument(
     out: &mut Emitting,
     arguments: &mut Vec<FunctionArgument>,
     types: &mut UniqueArena<Type>,
+    built_in: BuiltIn,
 ) -> Handle<Expression> {
-    let binding = Some(Binding::BuiltIn(BuiltIn::LocalInvocationIndex));
+    let vec3 = TypeInner::Vector {
+        size: VectorSize::Tri,
+        scalar: Scalar::U32,
+    };
+    let (name, inner) = match built_in {
+        BuiltIn::LocalInvocationIndex => ("local_invocation_index", TypeInner::Scalar(Scalar::U32)),
+        BuiltIn::WorkGroupId => ("workgroup_id", vec3),
+        BuiltIn::NumWorkGroups => ("num_workgroups", vec3),
+        _ => unreachable!(),
+    };
+    let binding = Some(Binding::BuiltIn(built_in));
     let found = arguments.iter().enumerate().find_map(|(index, argument)| {
         if argument.binding == binding {
             return Some((index, None));
@@ -324,8 +385,8 @@ fn local_invocation_index(
     });
     let (argument, member) = found.unwrap_or_else(|| {
         arguments.push(FunctionArgument {
-            name: Some("local_invocation_index".into()),
-            ty: unnamed_type(types, TypeInner::Scalar(Scalar::U32)),
+            name: Some(name.into()),
+            ty: unnamed_type(types, inner),
             binding,
         });
         (arguments.len() - 1, None)

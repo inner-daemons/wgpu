@@ -82,6 +82,8 @@ pub(crate) struct Passes {
     pub inline: InlineStrategy,
     /// Prepare the outputs of mesh shaders. `None` for backends without them.
     pub mesh_output: Option<MeshOutputOptions>,
+    /// See `spv::Options::workaround_unwritten_mesh_outputs`.
+    pub workaround_unwritten_mesh_outputs: bool,
 }
 
 /// The passes for `options`, with every other pass off. Backends turn on the
@@ -93,6 +95,7 @@ impl From<PassOptions> for Passes {
             compact,
             inline: InlineStrategy::Never,
             mesh_output: None,
+            workaround_unwritten_mesh_outputs: false,
         }
     }
 }
@@ -110,6 +113,7 @@ pub(crate) fn run<'a>(
         compact,
         inline,
         mesh_output,
+        workaround_unwritten_mesh_outputs,
     } = *passes;
     // Possible if the module was validated without `ValidationFlags::BLOCKS`.
     for ep in &module.entry_points {
@@ -128,7 +132,12 @@ pub(crate) fn run<'a>(
     let (mut changed, inlined) = crate::inline::inline_in_place(&mut module, info, inline);
     dropped.functions = inlined;
     if let Some(options) = mesh_output {
-        changed |= mesh_output::run(&mut module, info, options)?;
+        changed |= mesh_output::run(
+            &mut module,
+            info,
+            options,
+            workaround_unwritten_mesh_outputs,
+        )?;
     }
     let (module, info) = finish(module, info, changed, compact, &dropped)?;
 

@@ -186,6 +186,7 @@ impl SpirvOutParameters {
             use_storage_input_output_16: self.use_storage_input_output_16,
             task_dispatch_limits: shared_info.task_limits,
             mesh_output: shared_info.mesh_output,
+            workaround_unwritten_mesh_outputs: false,
             trace_ray_argument_validation: true,
             emit_int_div_checks: self.emit_int_div_checks,
             passes: Default::default(),

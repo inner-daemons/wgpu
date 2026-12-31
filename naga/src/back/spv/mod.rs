@@ -1132,6 +1132,8 @@ pub struct Writer {
     task_dispatch_limits: Option<TaskDispatchLimits>,
     /// See docs in [`Options`]
     mesh_output: crate::back::MeshOutputOptions,
+    /// See docs in [`Options`]
+    workaround_unwritten_mesh_outputs: bool,
 }
 
 bitflags::bitflags! {
@@ -1258,6 +1260,14 @@ pub struct Options<'a> {
     /// Checks and zero-initialization of mesh shader outputs.
     pub mesh_output: crate::back::MeshOutputOptions,
 
+    /// Work around a bug in lavapipe, which writes out of bounds if a mesh shader declares
+    /// outputs that no code writes. Off by default, and only useful for lavapipe.
+    ///
+    /// lavapipe also removes writes that it can tell never run, for example because the counts
+    /// are always 0. This adds a write to every output, behind a condition that is never true but
+    /// that lavapipe can't evaluate when it compiles the shader.
+    pub workaround_unwritten_mesh_outputs: bool,
+
     /// If true (the default), integer division and modulo operations emit
     /// wrapper functions that replace a zero divisor with one, and for signed
     /// integers also guard against `INT_MIN / -1` overflow. This matches the
@@ -1296,6 +1306,7 @@ impl Default for Options<'_> {
             debug_info: None,
             task_dispatch_limits: None,
             mesh_output: Default::default(),
+            workaround_unwritten_mesh_outputs: false,
             emit_int_div_checks: true,
             passes: Default::default(),
         }

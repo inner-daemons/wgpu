@@ -641,6 +641,10 @@ bitflags::bitflags!(
         /// [`Fence`]: super::Fence
         /// [`FencePool`]: super::FencePool
         const DISABLE_TIMELINE_SEMAPHORES = 1 << 4;
+        /// lavapipe writes out of bounds for mesh shaders that declare outputs without writing
+        /// them. It ignores writes that it can tell never run, so constant counts of 0 are
+        /// enough. See [`naga::back::spv::Options::workaround_unwritten_mesh_outputs`].
+        const UNWRITTEN_MESH_OUTPUTS = 1 << 5;
     }
 );
 
