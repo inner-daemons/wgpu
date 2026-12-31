@@ -81,7 +81,7 @@ impl crate::framework::Example for Example {
         Default::default()
     }
     fn required_features() -> wgpu::Features {
-        wgpu::Features::EXPERIMENTAL_MESH_SHADER | wgpu::Features::PASSTHROUGH_SHADERS
+        wgpu::Features::EXPERIMENTAL_MESH_SHADER
     }
     fn required_limits() -> wgpu::Limits {
         wgpu::Limits::defaults().using_recommended_minimum_mesh_shader_values()
@@ -112,11 +112,7 @@ pub static TEST: crate::framework::ExampleTestParams = crate::framework::Example
     height: 768,
     optional_features: wgpu::Features::default(),
     base_test_parameters: wgpu_test::TestParameters::default()
-        .features(wgpu::Features::EXPERIMENTAL_MESH_SHADER | wgpu::Features::PASSTHROUGH_SHADERS)
-        .instance_flags(wgpu::InstanceFlags::advanced_debugging())
-        .limits(wgpu::Limits::defaults().using_recommended_minimum_mesh_shader_values())
-        // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
-        .skip(wgpu_test::FailureCase::always()),
+        .instance_flags(wgpu::InstanceFlags::advanced_debugging()),
     comparisons: &[wgpu_test::ComparisonType::Mean(0.005)],
     _phantom: std::marker::PhantomData::<Example>,
 };

@@ -1,78 +1,60 @@
 enable wgpu_mesh_shader;
 
-const positions = array(
-    vec4(0., 1., 0., 1.),
-    vec4(-1., -1., 0., 1.),
-    vec4(1., -1., 0., 1.)
-);
-const colors = array(
-    vec4(0., 1., 0., 1.),
-    vec4(0., 0., 1., 1.),
-    vec4(1., 0., 0., 1.)
-);
-
-struct TaskPayload {
-    colorMask: vec4<f32>,
-    visible: bool,
+struct Payload {
+    color_mask: vec4<f32>,
 }
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
 }
 struct PrimitiveOutput {
-    @builtin(triangle_indices) indices: vec3<u32>,
     @builtin(cull_primitive) cull: bool,
-    @per_primitive @location(1) colorMask: vec4<f32>,
+    @location(1) @interpolate(per_primitive) color_mask: vec4<f32>,
 }
 struct PrimitiveInput {
-    @per_primitive @location(1) colorMask: vec4<f32>,
+    @location(1) @interpolate(per_primitive) color_mask: vec4<f32>,
 }
 
-var<task_payload> taskPayload: TaskPayload;
-var<workgroup> workgroupData: f32;
+const positions = array(
+    vec4(0., 1., 0., 1.),
+    vec4(-1., -1., 0., 1.),
+    vec4(1., -1., 0., 1.),
+);
+const colors = array(
+    vec4(0., 1., 0., 1.),
+    vec4(0., 0., 1., 1.),
+    vec4(1., 0., 0., 1.),
+);
+
+var<task_payload> payload: Payload;
 
 @task
-@payload(taskPayload)
-@workgroup_size(64)
-fn ts_main(@builtin(local_invocation_id) thread_id: vec3<u32>) -> @builtin(mesh_task_size) vec3<u32> {
-    if thread_id.x == 0 {
-        workgroupData = 1.0;
-        taskPayload.colorMask = vec4(1.0, 1.0, 0.0, 1.0);
-        taskPayload.visible = true;
-        return vec3(1, 1, 1);
-    }
-    return vec3(0, 0, 0);
+@payload(payload)
+@workgroup_size(1)
+fn ts_main() {
+    payload.color_mask = vec4(1., 1., 0., 1.);
+    // One mesh shader workgroup, which receives the payload.
+    emitMeshTasks(1, 1, 1);
 }
 
-struct MeshOutput {
-    @builtin(vertices) vertices: array<VertexOutput, 3>,
-    @builtin(primitives) primitives: array<PrimitiveOutput, 1>,
-    @builtin(vertex_count) vertex_count: u32,
-    @builtin(primitive_count) primitive_count: u32,
-}
+@mesh(triangles)
+@payload(payload)
+@vertices(3, VertexOutput)
+@primitives(1, PrimitiveOutput)
+@workgroup_size(1)
+fn ms_main() {
+    // Has to come before the other `set` functions.
+    setMeshOutputs(3, 1);
 
-var<workgroup> mesh_output: MeshOutput;
-
-@mesh(mesh_output)
-@payload(taskPayload)
-@workgroup_size(64)
-fn ms_main(@builtin(local_invocation_id) thread_id: vec3<u32>) {
-    if thread_id.x == 0 {
-        mesh_output.vertex_count = 3;
-        mesh_output.primitive_count = 1;
-        workgroupData = 2.0;
-
-        mesh_output.primitives[0].indices = vec3<u32>(0, 1, 2);
-        mesh_output.primitives[0].cull = !taskPayload.visible;
-        mesh_output.primitives[0].colorMask = vec4<f32>(1.0, 0.0, 1.0, 1.0);
+    for (var i = 0u; i < 3u; i++) {
+        setVertex(i, VertexOutput(positions[i], colors[i] * payload.color_mask));
     }
-    if thread_id.x < 3 {
-        mesh_output.vertices[thread_id.x].position = positions[thread_id.x];
-        mesh_output.vertices[thread_id.x].color = colors[thread_id.x] * taskPayload.colorMask;
-    }
+
+    setPrimitiveIndices(0, vec3(0, 1, 2));
+    setPrimitive(0, PrimitiveOutput(false, vec4(1., 0., 1., 1.)));
 }
 
 @fragment
 fn fs_main(vertex: VertexOutput, primitive: PrimitiveInput) -> @location(0) vec4<f32> {
-    return vertex.color * primitive.colorMask;
+    return vertex.color * primitive.color_mask;
 }
