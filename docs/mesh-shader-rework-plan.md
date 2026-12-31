@@ -105,13 +105,14 @@ the shader (`ValidateUninitializedOutput`). **Confirmed** with DXC 1.9.0.5512, w
 
 - It fails for constant zero counts, with or without zeroing loops: "Not all elements of output SV_Position were written".
 - It also fails for counts from a buffer if there is no setter call and zero-initialization is off.
-- Only vertex outputs are checked. Primitive outputs need no store.
+- The validator checks only vertex outputs. But DXC drops the stores of primitives too, and D3D12 then rejects a pipeline whose
+  pixel shader reads one of those outputs, such as `SV_PrimitiveID`.
 
-**Fix**, which compiles in all these cases, also with a workgroup size of 1. The HLSL backend always writes one vertex store that never
-runs, right after `SetMeshOutputCounts`, whatever the flags are:
+**Fix**, which compiles in all these cases, also with a workgroup size of 1. The HLSL backend always writes a store of a vertex, and of
+a primitive if there are per-primitive outputs, that never runs, right after `SetMeshOutputCounts`, whatever the flags are:
 
 ```hlsl
-if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; }
+if (local_invocation_index == 0xffffffffu) { vertices_[0] = (MeshVertexOutput_ms_main)0; primitives_[0] = (MeshPrimitiveOutput_ms_main)0; }
 ```
 
 Don't use a `groupshared` variable for the comparison: it takes 4 bytes, which breaks a shader with full workgroup memory. S02 and S18
