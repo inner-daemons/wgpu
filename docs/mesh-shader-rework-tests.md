@@ -269,7 +269,7 @@ B01 waits for the example. These don't exist yet, and none has priority M: G08, 
 - The second part of V19, `MESH_MOST_LOCATIONS_TWO_VIEWS`, needs 30 locations and multiview, which only D3D12 and some Vulkan drivers have.
 - L02 is `MESH_LOCATIONS_RAISED`, `MESH_LOCATIONS_RAISED_FEW_VERTICES` and `MESH_LOCATIONS_RAISED_MOST`, `MESH_HIGHEST_LOCATION` for case 47, and part of
   `MESH_LOCATIONS_CLIP_DISTANCES` for case 42. With one vertex, as in case 32, nothing can be drawn, so that case only checks that the
-  pipeline works and reads no wrong values.
+  pipeline works and that nothing is drawn.
 - L12 is `MESH_ADAPTER_PAYLOAD`. It runs on lavapipe with `zero_initialize_workgroup_memory` off, since the code that zeroes the payload
   takes over 30 seconds to compile there. That is also why L13 and G23 skip lavapipe.
 
