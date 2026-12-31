@@ -1,6 +1,6 @@
 enable wgpu_mesh_shader;
 
-// Must match the constants in `mod.rs`.
+// `INSTANCES_PER_ROW` and `MESHLETS_PER_TASK` must match `mod.rs`.
 const INSTANCES_PER_ROW = 8u;
 const INSTANCE_SPACING = 3.5;
 const MESHLETS_PER_TASK = 32u;
@@ -11,6 +11,7 @@ struct Scene {
     // draws, unless it has been frozen.
     planes: array<vec4<f32>, 6>,
     eye: vec3<f32>,
+    // 0 is off and 1 is on. 2 draws only what 1 would cull, for the test.
     culling: u32,
     // The first meshlet and the meshlet count of each level of detail.
     lods: array<vec4<u32>, 3>,
@@ -83,8 +84,10 @@ fn ts_main(
     let meshlet_in_lod = group.x * MESHLETS_PER_TASK + index;
     if meshlet_in_lod < lod.y {
         let meshlet = meshlets[lod.x + meshlet_in_lod];
-        if scene.culling == 0u || is_visible(meshlet.sphere.xyz + offset, meshlet.sphere.w, meshlet.cone) {
-            // The visible meshlets have to be next to each other in the payload.
+        let center = meshlet.sphere.xyz + offset;
+        let culled = scene.culling != 0u && !is_visible(center, meshlet.sphere.w, meshlet.cone);
+        if culled == (scene.culling == 2u) {
+            // The meshlets to draw have to be next to each other in the payload.
             let slot = atomicAdd(&visible, 1u);
             payload.meshlets[slot] = lod.x + meshlet_in_lod;
         }

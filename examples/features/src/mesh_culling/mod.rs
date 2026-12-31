@@ -71,6 +71,8 @@ struct Example {
     angle: f32,
     distance: f32,
     culling: bool,
+    /// For the test: draw only what culling would leave out.
+    only_culled: bool,
     /// The camera that culling uses, if it doesn't follow the one that draws.
     frozen: Option<Camera>,
 }
@@ -210,6 +212,7 @@ impl crate::framework::Example for Example {
             angle: START_ANGLE,
             distance: 14.0,
             culling: true,
+            only_culled: false,
             frozen: None,
         }
     }
@@ -262,7 +265,11 @@ impl crate::framework::Example for Example {
             view_proj: camera.view_proj,
             planes: cull_camera.frustum_planes(),
             eye: cull_camera.eye,
-            culling: self.culling.into(),
+            culling: match (self.culling, self.only_culled) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            },
             lods: self.lods,
         };
         queue.write_buffer(&self.scene_buffer, 0, bytemuck::bytes_of(&scene));
@@ -328,7 +335,26 @@ pub static TEST: crate::framework::ExampleTestParams = crate::framework::Example
     _phantom: std::marker::PhantomData::<Example>,
 };
 
-/// Culling must not change the picture.
+/// Renders one frame and returns its pixels.
+#[cfg(test)]
+async fn render_image(
+    example: &mut Example,
+    ctx: &wgpu_test::TestingContext,
+    texture: &wgpu::Texture,
+    readback: &wgpu_test::image::ReadbackBuffers,
+) -> Vec<u8> {
+    use crate::framework::Example as _;
+
+    let view = texture.create_view(&Default::default());
+    example.render(&view, &ctx.device, &ctx.queue);
+    let mut encoder = ctx.device.create_command_encoder(&Default::default());
+    readback.copy_from(&ctx.device, &mut encoder, texture);
+    ctx.queue.submit([encoder.finish()]);
+    let image = readback.retrieve(ctx, wgpu::TextureAspect::All).await;
+    image.all().to_vec()
+}
+
+/// Culling must leave things out, but must not change the picture.
 #[cfg(test)]
 #[wgpu_test::apply(wgpu_test::gpu_test!)]
 pub static TEST_CULLING: wgpu_test::GpuTestConfiguration = wgpu_test::GpuTestConfiguration::new()
@@ -370,31 +396,36 @@ pub static TEST_CULLING: wgpu_test::GpuTestConfiguration = wgpu_test::GpuTestCon
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let view = texture.create_view(&Default::default());
         let readback = wgpu_test::image::ReadbackBuffers::new(&ctx.device, &texture);
 
         // From close up, so that part of the scene is outside the frustum.
         for (angle, distance) in [(START_ANGLE, 14.0), (2.0, 7.0)] {
-            let aspect = example.aspect;
-            let mut render = |culling, frozen| {
-                (example.angle, example.distance) = (angle, distance);
-                (example.culling, example.frozen) = (culling, frozen);
-                example.render(&view, &ctx.device, &ctx.queue);
-            };
-
+            // Culling for the camera that draws, and for one on the other side.
+            let other = Camera::orbit(angle + consts::PI, distance, example.aspect);
             let mut images = Vec::new();
-            // Without culling, with culling, and with culling for a camera on the other side.
-            let other = Camera::orbit(angle + consts::PI, distance, aspect);
-            for (culling, frozen) in [(false, None), (true, None), (true, Some(other))] {
-                render(culling, frozen);
-                let mut encoder = ctx.device.create_command_encoder(&Default::default());
-                readback.copy_from(&ctx.device, &mut encoder, &texture);
-                ctx.queue.submit([encoder.finish()]);
-                let image = readback.retrieve(&ctx, wgpu::TextureAspect::All).await;
-                images.push(image.all().to_vec());
+            for frozen in [None, Some(other)] {
+                for culling in [false, true] {
+                    (example.angle, example.distance) = (angle, distance);
+                    (example.culling, example.frozen) = (culling, frozen);
+                    images.push(render_image(&mut example, &ctx, &texture, &readback).await);
+                }
             }
             assert!(images[0] == images[1], "culling changed the picture");
-            // Shows that the task shader really leaves meshlets out.
-            assert!(images[0] != images[2], "nothing was culled");
+            // Both have the levels of detail of the other camera, so only culling
+            // can make them differ.
+            assert!(images[2] != images[3], "nothing was culled");
+        }
+
+        // Drawn alone, with nothing in front of them, the culled meshlets must not
+        // show a single pixel.
+        (example.culling, example.only_culled, example.frozen) = (true, true, None);
+        for i in 0..8 {
+            example.angle = i as f32 * 0.8;
+            example.distance = if i % 2 == 0 { 5.0 } else { 15.0 };
+            let image = render_image(&mut example, &ctx, &texture, &readback).await;
+            assert!(
+                image.chunks_exact(4).all(|pixel| pixel == &image[..4]),
+                "a visible meshlet was culled in view {i}"
+            );
         }
     });
