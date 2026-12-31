@@ -1,8 +1,7 @@
 # Mesh shader rework: test plan
 
-Status: plan for the prototype described in [mesh-shader-rework.md](mesh-shader-rework.md) ("the spec").
-Only R01 and the two extra validator runs from section 2.2 are implemented, with the old syntax. None of the WGSL below has been compiled, because the new syntax doesn't
-exist yet. Section numbers such as "spec 5.2" refer to the spec.
+Status: the tests of the steps that the [plan](mesh-shader-rework-plan.md) lists as done exist, and section 2.4 says where. The other tests, and the WGSL snippets below, are only planned.
+"The spec" is [mesh-shader-rework.md](mesh-shader-rework.md), so "spec 5.2" is a section of it.
 
 How to read this:
 
@@ -92,6 +91,8 @@ So the spec says that a primitive with a corner at exactly `(0, 0, 0, 0)` may dr
 draws nothing is expected and tested. Other positions with `w = 0`, such as `(1, 0, 0, 0)`, need no rule, because clipping handles them. O04, O06, O07,
 O16 and X01 use filled triangles without conservative rasterization. If a device draws a zero-area triangle anyway, that is a finding to report,
 and only a failure if the pixels show leftover data.
+lavapipe draws triangles with one such corner as if it were at the edge of the target, so `MESH_NOTHING_DRAWN` only checks their attributes there. It draws nothing if all
+corners are at `(0, 0, 0, 0)`, or if the indices were never set.
 
 ### Q10. Order of primitives
 
@@ -224,6 +225,7 @@ gives it 31 locations. It can therefore test the whole location rule. It was rea
 Other facts for GPU tests:
 
 - nextest stops a test after 90 seconds. `MESH_LARGEST_PAYLOAD` (G23) takes 30 on lavapipe, so it is skipped there.
+  Compiling a task shader that zeroes a payload of 15344 bytes takes most of that. So L11 and L30 to L32 only compile one such pipeline per test there.
 - lavapipe 26.2.6 has two bugs with mesh shaders, which also show up with SPIR-V from glslang. It only handles a `cull_primitive` that is a constant.
   It reads others as garbage on aarch64, and on x86_64 LLVM aborts the process with "Cannot emit physreg copy instruction". So `MESH_COMPUTED_CULL_PRIMITIVE`
   is skipped there, since an abort can't be an expected failure. And it draws lines wrongly if they need clipping. B04 only draws lines inside the viewport.
@@ -241,6 +243,27 @@ Other facts for GPU tests:
 - Metal's shader validation breaks multi-draw mesh commands from indirect command buffers. Keep
   `disable_mtl_shader_validation()` on those tests.
 - Keep Vulkan validation layers and D3D12 GPU-based validation on. Any message fails the test.
+
+### 2.4 Where the GPU tests are
+
+All are in `tests/tests/wgpu-gpu/mesh_shader/`. The comment above each test names its IDs.
+
+| File             | Tests                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| `basic.rs`       | B02 to B14, L04                                                                            |
+| `grids.rs`       | G01 to G04, G06, G07, G15, G16, O25                                                        |
+| `limits.rs`      | G05, L01, L03, L04, L11, L13, L20 to L23, L30 to L32, R13                                  |
+| `multiview.rs`   | V15, V17 to V19, V23, and unread per-primitive data on Metal. V16 is in `../multiview/`    |
+| `odd_uses.rs`    | O01 to O04, O06 to O08, O10, O12, O13, O16 to O18, O20, O21, O24, O27, O28, O32, O34, R06  |
+| `outputs.rs`     | O09, O11                                                                                   |
+| `payloads.rs`    | L10, O19, G14 for direct draws, G23, R02, R04                                              |
+| `random.rs`      | X01                                                                                        |
+| `regressions.rs` | R01, R11                                                                                   |
+| `safety.rs`      | O05, O14, O15, X05 to X07                                                                  |
+| `mod.rs`         | Older tests in the new syntax, also R12. Those with indirect draws are skipped until step 12 |
+
+B01 waits for the example. L02 and L12 have no test of their own: L03 and L13 use the adapter's limits, but L13 is skipped on lavapipe.
+These don't exist yet, and none has priority M: G08, O22, O23, O26, O29, O30, O33, X02, X03, X08, and the 64/64 case of V19.
 
 ## 3. Building blocks
 

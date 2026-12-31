@@ -2323,7 +2323,7 @@ Apart from steps 0 and 1, no naga or wgpu code was compiled or run for this plan
   caching is an assumption.
 - Section 1.16: everything about Metal there was tested on one M3, and none of it is documented.
 - Section 7.7: the speed and the cost of the checks and the zeroing were only measured on one M3, and two of the results aren't explained. That loop bounding is the expensive check is a conclusion from the MSL, not a measurement.
-- Spec 3.3: that a filled triangle with a corner at `(0, 0, 0, 0)` draws nothing. No API promises it. O04 and O07 check it.
+- Spec 3.3: that a filled triangle with a corner at `(0, 0, 0, 0)` draws nothing. No API promises it, and lavapipe draws something if only one corner is there. O04 and O07 check it elsewhere.
 - Section 6.5 and spec 5.2, multiview: nothing ran on a Vulkan device. D3D12's checks come from the specification. On Metal,
   with two or more views, a driver bug makes some fragment shaders read wrong per-primitive data and uninitialized memory (section 1.16). wgpu rejects the combinations that failed (section 9.1), but only one M3 was tested, and not every combination.
 - Section 9.4: the handed-over work. It comes from reading code. For count draws of mesh shaders on Metal, it was only checked whether anything is drawn (section 2.1).
