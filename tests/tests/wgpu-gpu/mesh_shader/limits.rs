@@ -1,7 +1,8 @@
 //! G05 and group L of `docs/mesh-shader-rework-tests.md`
 
 use wgpu_test::{
-    apply, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestingContext,
+    apply, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestParameters,
+    TestingContext,
 };
 
 use super::harness::{
@@ -323,8 +324,8 @@ impl Outputs {
             return;
         };
         for (i, record) in output.records.iter().enumerate() {
-            // With one vertex, no triangle has an area.
-            let is_hit = (i as u32) < ids && (self.counts[0] > 1 || self.is_points);
+            // With fewer than 3 vertices, no triangle has an area.
+            let is_hit = (i as u32) < ids && (self.counts[0] > 2 || self.is_points);
             assert_eq!(record[0] > 0, is_hit, "{self:?}, record {i}");
             assert_eq!(
                 record[1], UNWRITTEN,
@@ -482,6 +483,14 @@ pub static MESH_MOST_LOCATIONS: GpuTestConfiguration = GpuTestConfiguration::new
         }
     });
 
+fn params_with_locations(mesh_output: u32, inter_stage: u32) -> TestParameters {
+    mesh_params().limits(wgpu::Limits {
+        max_mesh_output_locations: mesh_output,
+        max_inter_stage_shader_variables: inter_stage,
+        ..wgpu::Limits::default().using_recommended_minimum_mesh_shader_values()
+    })
+}
+
 /// The cases of section 8.4 that need more than the default. Those that the adapter doesn't have
 /// enough locations for are left out.
 async fn check_raised(ctx: &TestingContext, cases: &[([u32; 2], [u32; 2])]) {
@@ -524,7 +533,7 @@ pub static MESH_LOCATIONS_RAISED: GpuTestConfiguration = GpuTestConfiguration::n
 /// L02, 30 locations
 #[apply(gpu_test!)]
 pub static MESH_LOCATIONS_RAISED_FEW_VERTICES: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(mesh_params())
+    .parameters(params_with_locations(30, 29))
     .run_async(|ctx| async move {
         let cases = [
             ([64, 124], [28, 2]),
@@ -537,7 +546,7 @@ pub static MESH_LOCATIONS_RAISED_FEW_VERTICES: GpuTestConfiguration = GpuTestCon
 /// L02, 31 locations. Apart from the others, because lavapipe compiles these slowly.
 #[apply(gpu_test!)]
 pub static MESH_LOCATIONS_RAISED_MOST: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(mesh_params())
+    .parameters(params_with_locations(31, 30))
     .run_async(|ctx| async move {
         let cases = [
             ([64, 64], [31, 0]),
@@ -548,19 +557,11 @@ pub static MESH_LOCATIONS_RAISED_MOST: GpuTestConfiguration = GpuTestConfigurati
         check_raised(&ctx, &cases).await;
     });
 
-/// L02, case 47: the highest location number, in the vertices and in the primitives. Does nothing
-/// if the adapter has fewer.
+/// L02, case 47: the highest location number, in the vertices and in the primitives.
 #[apply(gpu_test!)]
 pub static MESH_HIGHEST_LOCATION: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(mesh_params())
+    .parameters(params_with_locations(8, 31))
     .run_async(|ctx| async move {
-        if ctx.adapter.limits().max_inter_stage_shader_variables < 31 {
-            return;
-        }
-        let ctx = with_limits(&ctx, |limits, _| {
-            limits.max_inter_stage_shader_variables = 31
-        })
-        .await;
         for (vertex, primitive) in [
             ("@location(30) @interpolate(flat, first) a: u32,", ""),
             ("", "@location(30) @interpolate(per_primitive) a: u32,"),
@@ -647,7 +648,7 @@ pub static MESH_ADAPTER_PAYLOAD: GpuTestConfiguration = GpuTestConfiguration::ne
             source: &source,
             // The code that zeroes the payload takes lavapipe over 30 seconds to compile, and
             // every word is written here.
-            zero_initialize_workgroup_memory: false,
+            zero_initialize_workgroup_memory: ctx.adapter_info.driver != "llvmpipe",
             ..Default::default()
         };
         let geometry = Geometry::Mesh {

@@ -220,8 +220,10 @@ pub static MESH_MOST_LOCATIONS_TWO_VIEWS: GpuTestConfiguration = GpuTestConfigur
             .clone()
             .map(|l| format!("v.a{l} = value(i, {l}, view);\n"))
             .collect();
+        // Single components, because of the WARP crash that `MESH_MOST_LOCATIONS` found.
         let checks: String = locations
-            .map(|l| format!("wrong |= u32(any(v.a{l} != value(i, {l}, view)));\n"))
+            .flat_map(|l| ["x", "y", "z", "w"].map(|c| (l, c)))
+            .map(|(l, c)| format!("wrong |= u32(v.a{l}.{c} != value(i, {l}, view).{c});\n"))
             .collect();
         let source = format!(
             "

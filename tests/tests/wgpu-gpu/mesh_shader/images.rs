@@ -34,6 +34,13 @@ async fn draw_image(
     }
     let readback = ReadbackBuffers::new(device, &texture);
     let mut encoder = device.create_command_encoder(&Default::default());
+    if samples > 1 {
+        // D3D12 reports an uninitialized resolve target: https://github.com/gfx-rs/wgpu/issues/11225
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[color_attachment(&view)],
+            ..Default::default()
+        });
+    }
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(attachment)],
@@ -153,7 +160,6 @@ pub static MESH_MSAA: GpuTestConfiguration = GpuTestConfiguration::new()
                 pass.draw(0..96, 0..1);
             })
             .await;
-            println!("{fragment}: {:?}", mesh[0]);
             assert_close(&mesh, &vertex, 1, 0);
             // With the standard sample positions, half of the samples.
             for pixel in &mesh {
@@ -173,7 +179,8 @@ pub static MESH_SAME_IMAGE_AS_VERTICES: GpuTestConfiguration = GpuTestConfigurat
         wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE | wgpu::DownlevelFlags::VERTEX_STORAGE,
     ))
     .run_async(|ctx| async move {
-        const SIZE: u32 = 256;
+        // Every triangle covers at least 7 pixels.
+        const SIZE: u32 = 768;
         const SIDE: u32 = QUADS / MESHLET;
         let device = &ctx.device;
         // A turned grid with uneven spacing. Both pipelines read the same bits.
@@ -271,5 +278,5 @@ pub static MESH_SAME_IMAGE_AS_VERTICES: GpuTestConfiguration = GpuTestConfigurat
         let covered = vertex.iter().filter(|pixel| pixel[3] == 255).count();
         assert!(covered > vertex.len() / 2, "{covered}");
         // A few pixels may be on an edge that the pipelines round differently.
-        assert_close(&mesh, &vertex, 2, 16);
+        assert_close(&mesh, &vertex, 2, 4);
     });
