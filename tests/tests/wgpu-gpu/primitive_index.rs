@@ -77,25 +77,19 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 }
 struct PrimitiveOutput {
-    @builtin(triangle_indices) indices: vec3<u32>,MESH_PRIMITIVE_INDEX
+    @builtin(cull_primitive) cull: bool,MESH_PRIMITIVE_INDEX
 }
-struct MeshOutput {
-    @builtin(vertices) vertices: array<VertexOutput, 3>,
-    @builtin(vertex_count) vertex_count: u32,
-    @builtin(primitives) primitives: array<PrimitiveOutput, 3>,
-    @builtin(primitive_count) primitive_count: u32,
-}
-var<workgroup> mesh_output: MeshOutput;
 
-@mesh(mesh_output)
+@mesh(triangles)
+@vertices(3, VertexOutput)
+@primitives(3, PrimitiveOutput)
 @workgroup_size(1)
 fn mesh() {
-    mesh_output.vertex_count = 0;
-    mesh_output.primitive_count = 0;
+    setMeshOutputs(0, 0);
 }
 @fragment
 fn fragment(FRAGMENT_PRIMITIVE_INDEX) -> @location(0) vec4<f32> {
-    return vec4<f32>(f32(index), 1.0, 1.0, 1.0);
+    return vec4<f32>(FRAGMENT_VALUE, 1.0, 1.0, 1.0);
 }
 ";
     let used_code = CODE
@@ -113,6 +107,14 @@ fn fragment(FRAGMENT_PRIMITIVE_INDEX) -> @location(0) vec4<f32> {
                 "@builtin(primitive_index) index: u32"
             } else {
                 ""
+            },
+        )
+        .replace(
+            "FRAGMENT_VALUE",
+            if fragment_primitive_index {
+                "f32(index)"
+            } else {
+                "0.0"
             },
         );
     let module = ctx.device.create_shader_module(ShaderModuleDescriptor {
@@ -147,15 +149,9 @@ fn fragment(FRAGMENT_PRIMITIVE_INDEX) -> @location(0) vec4<f32> {
 }
 
 fn mesh_params() -> TestParameters {
-    // TODO: when naga support for MSL/HLSL mesh shaders lands enable Metal and DX12
     TestParameters::default()
         .features(Features::PRIMITIVE_INDEX | Features::EXPERIMENTAL_MESH_SHADER)
         .limits(Limits::defaults().using_recommended_minimum_mesh_shader_values())
-        // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
-        .skip(FailureCase::always())
-        .skip(FailureCase::backend(
-            wgpu::Backends::METAL | wgpu::Backends::DX12,
-        ))
 }
 
 #[apply(gpu_test!)]
@@ -165,10 +161,12 @@ static PRIMITIVE_INDEX_MESH_FRAGMENT: GpuTestConfiguration = GpuTestConfiguratio
 
 #[apply(gpu_test!)]
 static PRIMITIVE_INDEX_MESH_NOT_FRAGMENT: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(mesh_params().expect_fail(FailureCase::always()))
+    .parameters(mesh_params())
     .run_async(async |ctx| mesh_primitive_index(ctx, true, false).await);
 
 #[apply(gpu_test!)]
 static PRIMITIVE_INDEX_FRAGMENT_NOT_MESH: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(mesh_params().expect_fail(FailureCase::always()))
+    .parameters(mesh_params().expect_fail(
+        FailureCase::always().panic("primitive index can only be used in a fragment shader if"),
+    ))
     .run_async(async |ctx| mesh_primitive_index(ctx, false, true).await);

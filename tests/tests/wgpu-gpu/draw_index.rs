@@ -1,6 +1,6 @@
 use wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
-    Backends, ColorTargetState, ColorWrites, Features, FragmentState, InstanceFlags, Limits,
+    ColorTargetState, ColorWrites, Features, FragmentState, InstanceFlags, Limits,
     MeshPipelineDescriptor, MeshState, RenderPipelineDescriptor, ShaderModuleDescriptor, TaskState,
     TextureFormat, VertexState,
 };
@@ -92,39 +92,32 @@ enable wgpu_mesh_shader;
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 }
-struct PrimitiveOutput {
-    @builtin(triangle_indices) indices: vec3<u32>,
-}
-struct MeshOutput {
-    @builtin(vertices) vertices: array<VertexOutput, 3>,
-    @builtin(vertex_count) vertex_count: u32,
-    @builtin(primitives) primitives: array<PrimitiveOutput, 3>,
-    @builtin(primitive_count) primitive_count: u32,
-}
-var<workgroup> mesh_output: MeshOutput;
 struct TaskPayload { value: u32 }
 var<task_payload> payload: TaskPayload;
 
 @task
 @payload(payload)
 @workgroup_size(1)
-fn task(@builtin(draw_index) id: u32) -> @builtin(mesh_task_size) vec3<u32> {
-    return vec3<u32>(1, 1, 1);
+fn task(@builtin(draw_index) id: u32) {
+    payload.value = id;
+    emitMeshTasks(1, 1, 1);
 }
 
-@mesh(mesh_output)
+@mesh(triangles)
+@vertices(3, VertexOutput)
+@primitives(3)
 @payload(payload)
 @workgroup_size(1)
 fn mesh_ts(MESH_DRAW_INDEX1) {
-    mesh_output.vertex_count = 0;
-    mesh_output.primitive_count = 0;
+    setMeshOutputs(0, 0);
 }
 
-@mesh(mesh_output)
+@mesh(triangles)
+@vertices(3, VertexOutput)
+@primitives(3)
 @workgroup_size(1)
 fn mesh_no_ts(MESH_DRAW_INDEX2) {
-    mesh_output.vertex_count = 0;
-    mesh_output.primitive_count = 0;
+    setMeshOutputs(0, 0);
 }
 @fragment
 fn fragment() -> @location(0) vec4<f32> {
@@ -185,13 +178,9 @@ fn fragment() -> @location(0) vec4<f32> {
 }
 
 fn mesh_params() -> TestParameters {
-    // TODO: when support for mesh shaders in naga on metal lands enable that backend
     TestParameters::default()
         .features(Features::SHADER_DRAW_INDEX | Features::EXPERIMENTAL_MESH_SHADER)
         .instance_flags(InstanceFlags::VALIDATION_INDIRECT_CALL)
-        .skip(FailureCase::backend(Backends::METAL))
-        // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
-        .skip(FailureCase::always())
         .limits(Limits::defaults().using_recommended_minimum_mesh_shader_values())
 }
 

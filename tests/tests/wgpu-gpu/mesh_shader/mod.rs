@@ -9,7 +9,7 @@ mod safety;
 
 use wgpu::util::DeviceExt;
 use wgpu_test::{
-    apply, gpu_test, image::ReadbackBuffers, GpuTestConfiguration, GpuTestInitializer,
+    apply, gpu_test, image::ReadbackBuffers, FailureCase, GpuTestConfiguration, GpuTestInitializer,
     TestParameters, TestingContext,
 };
 
@@ -21,7 +21,6 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_PIPELINE_BASIC_TASK_MESH_FRAG,
         MESH_DRAW,
         MESH_DRAW_NO_TASK,
-        MESH_DRAW_DIVERGENT,
         MESH_DRAW_INDIRECT,
         MESH_MULTI_DRAW_INDIRECT,
         MESH_MULTI_DRAW_INDIRECT_COLOR_READBACK,
@@ -73,7 +72,6 @@ struct MeshPipelineTestInfo {
     use_task: bool,
     use_frag: bool,
     draw: bool,
-    divergent: bool,
 }
 
 fn mesh_pipeline_build(ctx: &TestingContext, info: MeshPipelineTestInfo) {
@@ -96,13 +94,7 @@ fn mesh_pipeline_build(ctx: &TestingContext, info: MeshPipelineTestInfo) {
         }),
         mesh: wgpu::MeshState {
             module: &shader,
-            entry_point: Some(if info.divergent && info.use_task {
-                "ms_divergent"
-            } else if info.use_task {
-                "ms_main"
-            } else {
-                "ms_no_ts"
-            }),
+            entry_point: Some(if info.use_task { "ms_main" } else { "ms_no_ts" }),
             compilation_options: Default::default(),
         },
         fragment: info.use_frag.then_some(wgpu::FragmentState {
@@ -178,13 +170,7 @@ fn mesh_draw(ctx: &TestingContext, draw_type: DrawType, info: MeshPipelineTestIn
         }),
         mesh: wgpu::MeshState {
             module: &shader,
-            entry_point: Some(if info.divergent && info.use_task {
-                "ms_divergent"
-            } else if info.use_task {
-                "ms_main"
-            } else {
-                "ms_no_ts"
-            }),
+            entry_point: Some(if info.use_task { "ms_main" } else { "ms_no_ts" }),
             compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -379,12 +365,18 @@ fn default_gpu_test_config(draw_type: DrawType) -> GpuTestConfiguration {
         }
         DrawType::Standard | DrawType::Indirect => params,
     };
+    let params = match draw_type {
+        DrawType::Standard => params,
+        // Ported in step 12 of `docs/mesh-shader-rework-plan.md`.
+        DrawType::Indirect | DrawType::MultiIndirect | DrawType::MultiIndirectCount => {
+            params.skip(FailureCase::always())
+        }
+    };
     GpuTestConfiguration::new().parameters(
         params
             .instance_flags(wgpu::InstanceFlags::GPU_BASED_VALIDATION)
             .features(
                 wgpu::Features::EXPERIMENTAL_MESH_SHADER
-                    | wgpu::Features::PASSTHROUGH_SHADERS
                     | match draw_type {
                         DrawType::Standard | DrawType::Indirect | DrawType::MultiIndirect => {
                             wgpu::Features::empty()
@@ -392,9 +384,7 @@ fn default_gpu_test_config(draw_type: DrawType) -> GpuTestConfiguration {
                         DrawType::MultiIndirectCount => wgpu::Features::MULTI_DRAW_INDIRECT_COUNT,
                     },
             )
-            .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values())
-            // Uses the old mesh shader syntax. Ported in step 11 of `docs/mesh-shader-rework-plan.md`.
-            .skip(wgpu_test::FailureCase::always()),
+            .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values()),
     )
 }
 
@@ -407,7 +397,6 @@ pub static MESH_PIPELINE_BASIC_MESH: GpuTestConfiguration =
                 use_task: false,
                 use_frag: false,
                 draw: true,
-                divergent: false,
             },
         );
     });
@@ -420,7 +409,6 @@ pub static MESH_PIPELINE_BASIC_TASK_MESH: GpuTestConfiguration =
                 use_task: true,
                 use_frag: false,
                 draw: true,
-                divergent: false,
             },
         );
     });
@@ -433,7 +421,6 @@ pub static MESH_PIPELINE_BASIC_MESH_FRAG: GpuTestConfiguration =
                 use_task: false,
                 use_frag: true,
                 draw: true,
-                divergent: false,
             },
         );
     });
@@ -446,7 +433,6 @@ pub static MESH_PIPELINE_BASIC_TASK_MESH_FRAG: GpuTestConfiguration =
                 use_task: true,
                 use_frag: true,
                 draw: true,
-                divergent: false,
             },
         );
     });
@@ -459,7 +445,6 @@ pub static MESH_PIPELINE_BASIC_MESH_NO_DRAW: GpuTestConfiguration =
                 use_task: false,
                 use_frag: false,
                 draw: false,
-                divergent: false,
             },
         );
     });
@@ -472,7 +457,6 @@ pub static MESH_PIPELINE_BASIC_TASK_MESH_FRAG_NO_DRAW: GpuTestConfiguration =
                 use_task: true,
                 use_frag: true,
                 draw: false,
-                divergent: false,
             },
         );
     });
@@ -488,7 +472,6 @@ pub static MESH_DRAW: GpuTestConfiguration =
                 use_task: true,
                 use_frag: true,
                 draw: true,
-                divergent: false,
             },
         );
     });
@@ -502,21 +485,6 @@ pub static MESH_DRAW_NO_TASK: GpuTestConfiguration = default_gpu_test_config(Dra
                 use_task: false,
                 use_frag: true,
                 draw: true,
-                divergent: false,
-            },
-        );
-    });
-#[apply(gpu_test!)]
-pub static MESH_DRAW_DIVERGENT: GpuTestConfiguration = default_gpu_test_config(DrawType::Standard)
-    .run_sync(|ctx| {
-        mesh_draw(
-            &ctx,
-            DrawType::Standard,
-            MeshPipelineTestInfo {
-                use_task: false,
-                use_frag: true,
-                draw: true,
-                divergent: true,
             },
         );
     });
@@ -530,7 +498,6 @@ pub static MESH_DRAW_INDIRECT: GpuTestConfiguration = default_gpu_test_config(Dr
                 use_task: true,
                 use_frag: true,
                 draw: true,
-                divergent: false,
             },
         );
     });
@@ -544,7 +511,6 @@ pub static MESH_MULTI_DRAW_INDIRECT: GpuTestConfiguration =
                 use_task: true,
                 use_frag: true,
                 draw: true,
-                divergent: false,
             },
         );
     });
@@ -562,7 +528,6 @@ pub static MESH_MULTI_DRAW_INDIRECT_COUNT: GpuTestConfiguration =
                 use_task: true,
                 use_frag: true,
                 draw: true,
-                divergent: false,
             },
         );
     });

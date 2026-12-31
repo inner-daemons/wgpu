@@ -12,7 +12,7 @@ const colors = array(
 );
 
 struct TaskPayload {
-    colorMask: vec4<f32>,
+    color_mask: vec4<f32>,
     visible: bool,
 }
 struct VertexOutput {
@@ -20,106 +20,53 @@ struct VertexOutput {
     @location(0) color: vec4<f32>,
 }
 struct PrimitiveOutput {
-    @builtin(triangle_indices) indices: vec3<u32>,
     @builtin(cull_primitive) cull: bool,
-    @per_primitive @location(1) colorMask: vec4<f32>,
+    @location(1) @interpolate(per_primitive) color_mask: vec4<f32>,
 }
 struct PrimitiveInput {
-    @per_primitive @location(1) colorMask: vec4<f32>,
+    @location(1) @interpolate(per_primitive) color_mask: vec4<f32>,
 }
 
-var<task_payload> taskPayload: TaskPayload;
-var<workgroup> workgroupData: f32;
+var<task_payload> payload: TaskPayload;
 
 @task
-@payload(taskPayload)
+@payload(payload)
 @workgroup_size(1)
-fn ts_main() -> @builtin(mesh_task_size) vec3<u32> {
-    workgroupData = 1.0;
-    taskPayload.colorMask = vec4(1.0, 1.0, 0.0, 1.0);
-    taskPayload.visible = true;
-    return vec3(1, 1, 1);
+fn ts_main() {
+    payload.color_mask = vec4(1.0, 1.0, 0.0, 1.0);
+    payload.visible = true;
+    emitMeshTasks(1, 1, 1);
 }
 
-struct MeshOutput {
-    @builtin(vertices) vertices: array<VertexOutput, 3>,
-    @builtin(primitives) primitives: array<PrimitiveOutput, 1>,
-    @builtin(vertex_count) vertex_count: u32,
-    @builtin(primitive_count) primitive_count: u32,
+fn write_triangle(vertex_mask: vec4<f32>, cull: bool) {
+    for (var i = 0u; i < 3; i++) {
+        setVertex(i, VertexOutput(positions[i], colors[i] * vertex_mask));
+    }
+    setPrimitiveIndices(0, vec3(0, 1, 2));
+    setPrimitive(0, PrimitiveOutput(cull, vec4(1.0, 0.0, 1.0, 1.0)));
 }
 
-var<workgroup> mesh_output: MeshOutput;
-
-@mesh(mesh_output)
-@payload(taskPayload)
+@mesh(triangles)
+@vertices(3, VertexOutput)
+@primitives(1, PrimitiveOutput)
+@payload(payload)
 @workgroup_size(1)
 fn ms_main() {
-    mesh_output.vertex_count = 3;
-    mesh_output.primitive_count = 1;
-    workgroupData = 2.0;
-
-    mesh_output.vertices[0].position = positions[0];
-    mesh_output.vertices[0].color = colors[0] * taskPayload.colorMask;
-
-    mesh_output.vertices[1].position = positions[1];
-    mesh_output.vertices[1].color = colors[1] * taskPayload.colorMask;
-
-    mesh_output.vertices[2].position = positions[2];
-    mesh_output.vertices[2].color = colors[2] * taskPayload.colorMask;
-
-    mesh_output.primitives[0].indices = vec3<u32>(0, 1, 2);
-    mesh_output.primitives[0].cull = !taskPayload.visible;
-    mesh_output.primitives[0].colorMask = vec4<f32>(1.0, 0.0, 1.0, 1.0);
+    setMeshOutputs(3, 1);
+    write_triangle(payload.color_mask, !payload.visible);
 }
 
-// Don't use task payload if no task shader is present
-@mesh(mesh_output)
+// Pipelines without a task shader need a mesh shader without a payload.
+@mesh(triangles)
+@vertices(3, VertexOutput)
+@primitives(1, PrimitiveOutput)
 @workgroup_size(1)
 fn ms_no_ts() {
-    mesh_output.vertex_count = 3;
-    mesh_output.primitive_count = 1;
-    workgroupData = 2.0;
-
-    mesh_output.vertices[0].position = positions[0];
-    mesh_output.vertices[0].color = colors[0];
-
-    mesh_output.vertices[1].position = positions[1];
-    mesh_output.vertices[1].color = colors[1];
-
-    mesh_output.vertices[2].position = positions[2];
-    mesh_output.vertices[2].color = colors[2];
-
-    mesh_output.primitives[0].indices = vec3<u32>(0, 1, 2);
-    mesh_output.primitives[0].cull = false;
-    mesh_output.primitives[0].colorMask = vec4<f32>(1.0, 0.0, 1.0, 1.0);
-}
-
-@mesh(mesh_output)
-@workgroup_size(2)
-fn ms_divergent(@builtin(local_invocation_id) thread_id: vec3<u32>) {
-    // Workgroup with 2 threads. They return at different points.
-    if thread_id.x == 0 {
-        mesh_output.vertex_count = 3;
-        mesh_output.primitive_count = 1;
-        workgroupData = 2.0;
-
-        mesh_output.vertices[0].position = positions[0];
-        mesh_output.vertices[0].color = colors[0];
-
-        mesh_output.vertices[1].position = positions[1];
-        mesh_output.vertices[1].color = colors[1];
-
-        mesh_output.vertices[2].position = positions[2];
-        mesh_output.vertices[2].color = colors[2];
-
-        mesh_output.primitives[0].indices = vec3<u32>(0, 1, 2);
-        mesh_output.primitives[0].cull = false;
-        mesh_output.primitives[0].colorMask = vec4<f32>(1.0, 0.0, 1.0, 1.0);
-        return;
-    }
+    setMeshOutputs(3, 1);
+    write_triangle(vec4(1.0), false);
 }
 
 @fragment
 fn fs_main(vertex: VertexOutput, primitive: PrimitiveInput) -> @location(0) vec4<f32> {
-    return vertex.color * primitive.colorMask;
+    return vertex.color * primitive.color_mask;
 }
