@@ -225,7 +225,7 @@ gives it 31 locations. It can therefore test the whole location rule. It was rea
 Other facts for GPU tests:
 
 - nextest stops a test after 90 seconds. `MESH_LARGEST_PAYLOAD` (G23) takes 30 on lavapipe, so it is skipped there.
-  Compiling a task shader that zeroes a payload of 15344 bytes takes most of that. So L11 and L30 to L32 only compile one such pipeline per test there.
+  Compiling a task shader that zeroes a payload of 15344 bytes takes most of that. So L11, L21 to L23 and L30 to L32 use at most 500 words of payload and workgroup memory there. Only real drivers and WARP run them at the full sizes.
 - lavapipe 26.2.6 has two bugs with mesh shaders, which also show up with SPIR-V from glslang. It only handles a `cull_primitive` that is a constant.
   It reads others as garbage on aarch64, and on x86_64 LLVM aborts the process with "Cannot emit physreg copy instruction". So `MESH_COMPUTED_CULL_PRIMITIVE`
   is skipped there, since an abort can't be an expected failure. And it draws lines wrongly if they need clipping. B04 only draws lines inside the viewport.
@@ -254,7 +254,7 @@ All are in `tests/tests/wgpu-gpu/mesh_shader/`. The comment above each test name
 | `grids.rs`       | G01 to G04, G06, G07, G15, G16, O25                                                        |
 | `limits.rs`      | G05, L01, L03, L04, L11, L13, L20 to L23, L30 to L32, R13                                  |
 | `multiview.rs`   | V15, V17 to V19, V23, and unread per-primitive data on Metal. V16 is in `../multiview/`    |
-| `odd_uses.rs`    | O01 to O04, O06 to O08, O10, O12, O13, O16 to O18, O20, O21, O24, O27, O28, O32, O34, R06  |
+| `odd_uses.rs`    | O01 to O04, O06 to O08, O10, O12, O13, O16 to O18, O20, O21, O23, O24, O27, O28, O32, O34, R06 |
 | `outputs.rs`     | O09, O11                                                                                   |
 | `payloads.rs`    | L10, O19, G14 for direct draws, G23, R02, R04                                              |
 | `random.rs`      | X01                                                                                        |
@@ -263,7 +263,7 @@ All are in `tests/tests/wgpu-gpu/mesh_shader/`. The comment above each test name
 | `mod.rs`         | Older tests in the new syntax, also R12. Those with indirect draws are skipped until step 12 |
 
 B01 waits for the example. L02 and L12 have no test of their own: L03 and L13 use the adapter's limits, but L13 is skipped on lavapipe.
-These don't exist yet, and none has priority M: G08, O22, O23, O26, O29, O30, O33, X02, X03, X08, and the 64/64 case of V19.
+These don't exist yet, and none has priority M: G08, O22, O26, O29, O30, O33, X02, X03, X08, and the 64/64 case of V19.
 
 ## 3. Building blocks
 
@@ -420,6 +420,8 @@ Before a zero-initialization test, draw several workgroups with a pipeline of th
 256/256 outputs, and set every attribute to `0xDEADBEEF` or a large float and every index to 255. Do this
 in the same pass. Leftover data is then likely to show up. This can only find a bug, not prove its absence,
 so each such test also has a generated-code test in group I.
+
+On an M3, tests without the zeroing of positions or of indices still pass, even with 1000 dirty workgroups. Only leftover attributes show up. lavapipe shows all of them.
 
 ### 3.6 Error keys
 
