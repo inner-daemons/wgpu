@@ -1236,6 +1236,10 @@ struct PipelineStageInfo {
     /// See `device::CompiledShader::sized_bindings` for more details.
     sizes_slot: Option<naga::back::msl::Slot>,
 
+    /// Whether the entry point reads `draw_index`, which is passed as the last
+    /// word of the sizes buffer.
+    uses_draw_index: bool,
+
     /// Bindings of all WGSL `storage` globals that contain runtime-sized arrays.
     ///
     /// See `device::CompiledShader::sized_bindings` for more details.
@@ -1259,6 +1263,7 @@ impl Default for PipelineStageInfo {
             library: Default::default(),
             immediates: Default::default(),
             sizes_slot: Default::default(),
+            uses_draw_index: false,
             sized_bindings: Default::default(),
             vertex_buffer_mappings: Default::default(),
             raw_wg_size: MTLSize {
@@ -1275,6 +1280,7 @@ impl PipelineStageInfo {
     fn clear(&mut self) {
         self.immediates = None;
         self.sizes_slot = None;
+        self.uses_draw_index = false;
         self.sized_bindings.clear();
         self.vertex_buffer_mappings = Default::default();
         self.library = None;
@@ -1289,6 +1295,7 @@ impl PipelineStageInfo {
     fn assign_from(&mut self, other: &Self) {
         self.immediates = other.immediates;
         self.sizes_slot = other.sizes_slot;
+        self.uses_draw_index = other.uses_draw_index;
         self.sized_bindings.clear();
         self.sized_bindings.extend_from_slice(&other.sized_bindings);
         self.vertex_buffer_mappings = Arc::clone(&other.vertex_buffer_mappings);
@@ -1435,6 +1442,11 @@ struct CommandState {
     vertex_buffer_size_map: FastHashMap<u32, wgt::BufferAddress>,
 
     immediates: Vec<u32>,
+
+    /// The draw index that is passed to stages that read `draw_index`.
+    ///
+    /// It is only nonzero inside the loops of indirect multi-draws, which reset it to 0.
+    draw_index: u32,
 
     /// Timer query that should be executed when the next pass starts.
     pending_timer_queries: Vec<(QuerySet, u32)>,

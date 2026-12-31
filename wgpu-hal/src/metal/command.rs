@@ -44,6 +44,7 @@ impl Default for super::CommandState {
             storage_buffer_length_map: Default::default(),
             vertex_buffer_size_map: Default::default(),
             immediates: Vec::new(),
+            draw_index: 0,
             pending_timer_queries: Vec::new(),
         }
     }
@@ -442,6 +443,7 @@ impl super::CommandState {
         self.stage_infos.ts.clear();
         self.stage_infos.ms.clear();
         self.immediates.clear();
+        self.draw_index = 0;
     }
 
     fn make_sizes_buffer_update<'a>(
@@ -470,10 +472,60 @@ impl super::CommandState {
                 .unwrap_or_default()
         }));
 
+        if stage_info.uses_draw_index {
+            result_sizes.push(self.draw_index);
+        }
+
         if !result_sizes.is_empty() {
             Some((slot as _, result_sizes))
         } else {
             None
+        }
+    }
+}
+
+impl super::CommandEncoder {
+    /// Passes `draw_index` to the stages of the current render pipeline that read it.
+    fn set_draw_index(&mut self, draw_index: u32) {
+        const STAGES: [naga::ShaderStage; 3] = [
+            naga::ShaderStage::Vertex,
+            naga::ShaderStage::Task,
+            naga::ShaderStage::Mesh,
+        ];
+        let stage_infos = &self.state.stage_infos;
+        if self.state.draw_index == draw_index
+            || !STAGES
+                .iter()
+                .any(|&stage| stage_infos[stage].uses_draw_index)
+        {
+            return;
+        }
+        self.state.draw_index = draw_index;
+        let encoder = self.state.render.as_ref().unwrap();
+        for stage in STAGES {
+            if !self.state.stage_infos[stage].uses_draw_index {
+                continue;
+            }
+            let Some((index, sizes)) = self
+                .state
+                .make_sizes_buffer_update(stage, &mut self.temp.binding_sizes)
+            else {
+                continue;
+            };
+            let bytes = NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap();
+            let length = sizes.len() * WORD_SIZE;
+            let index = index as usize;
+            unsafe {
+                match stage {
+                    naga::ShaderStage::Vertex => {
+                        encoder.setVertexBytes_length_atIndex(bytes, length, index)
+                    }
+                    naga::ShaderStage::Task => {
+                        encoder.setObjectBytes_length_atIndex(bytes, length, index)
+                    }
+                    _ => encoder.setMeshBytes_length_atIndex(bytes, length, index),
+                }
+            };
         }
     }
 }
@@ -1636,8 +1688,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if unsafe { self.defer_multi_draw_via_icb(IcbDrawKind::Draw, buffer, offset, draw_count) } {
             return;
         }
-        let encoder = self.state.render.as_ref().unwrap();
-        for _ in 0..draw_count {
+        for draw_index in 0..draw_count {
+            self.set_draw_index(draw_index);
+            let encoder = self.state.render.as_ref().unwrap();
             unsafe {
                 encoder.drawPrimitives_indirectBuffer_indirectBufferOffset(
                     self.state.raw_primitive_type,
@@ -1647,6 +1700,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             };
             offset += size_of::<wgt::DrawIndirectArgs>() as wgt::BufferAddress;
         }
+        self.set_draw_index(0);
     }
 
     unsafe fn draw_indexed_indirect(
@@ -1666,9 +1720,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if unsafe { self.defer_multi_draw_via_icb(kind, buffer, offset, draw_count) } {
             return;
         }
-        let encoder = self.state.render.as_ref().unwrap();
-        let index = self.state.index.as_ref().unwrap();
-        for _ in 0..draw_count {
+        for draw_index in 0..draw_count {
+            self.set_draw_index(draw_index);
+            let encoder = self.state.render.as_ref().unwrap();
+            let index = self.state.index.as_ref().unwrap();
             unsafe {
                 encoder.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
                     self.state.raw_primitive_type,
@@ -1681,6 +1736,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             };
             offset += size_of::<wgt::DrawIndexedIndirectArgs>() as wgt::BufferAddress;
         }
+        self.set_draw_index(0);
     }
 
     unsafe fn draw_mesh_tasks_indirect(
@@ -1706,8 +1762,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if unsafe { self.defer_multi_draw_via_icb(kind, buffer, offset, draw_count) } {
             return;
         }
-        let encoder = self.state.render.as_ref().unwrap();
-        for _ in 0..draw_count {
+        for draw_index in 0..draw_count {
+            self.set_draw_index(draw_index);
+            let encoder = self.state.render.as_ref().unwrap();
             unsafe {
                 encoder.drawMeshThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerObjectThreadgroup_threadsPerMeshThreadgroup(
                     &buffer.raw,
@@ -1718,6 +1775,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             };
             offset += size_of::<wgt::DispatchIndirectArgs>() as wgt::BufferAddress;
         }
+        self.set_draw_index(0);
     }
 
     unsafe fn draw_indirect_count(

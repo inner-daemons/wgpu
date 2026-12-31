@@ -54,6 +54,10 @@ struct CompiledShader {
     sized_bindings: Vec<(naga::ResourceBinding, u32)>,
 
     immutable_buffer_mask: usize,
+
+    /// Whether the entry point reads `draw_index`. Naga passes it after the
+    /// sizes of [`Self::sized_bindings`] and the vertex buffers.
+    uses_draw_index: bool,
 }
 
 fn create_stencil_desc(
@@ -395,6 +399,7 @@ impl super::Device {
                     wg_memory_sizes,
                     sized_bindings,
                     immutable_buffer_mask,
+                    uses_draw_index: info.entry_point_uses_draw_index[0],
                 })
             }
             ShaderModuleSource::Passthrough(ref shader) => {
@@ -413,6 +418,7 @@ impl super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    uses_draw_index: false,
                 })
             }
         }
@@ -1143,10 +1149,19 @@ impl crate::Device for super::Device {
         }
 
         // Finally, make sure we fit the limits
+        let draw_index = self.features.contains(wgt::Features::SHADER_DRAW_INDEX);
         for info in stage_data.iter_mut() {
-            if info.need_sizes_buffer || info.stage == naga::ShaderStage::Vertex {
+            let stage_may_read_draw_index = matches!(
+                info.stage,
+                naga::ShaderStage::Task | naga::ShaderStage::Mesh
+            ) && draw_index;
+            if info.need_sizes_buffer
+                || info.stage == naga::ShaderStage::Vertex
+                || stage_may_read_draw_index
+            {
                 // Set aside space for the sizes_buffer, which is required
-                // for variable-length buffers, or to support vertex pulling.
+                // for variable-length buffers, to support vertex pulling,
+                // or to pass the draw index.
                 info.sizes_buffer = Some(info.counters.buffers);
                 info.counters.buffers += 1;
             }
@@ -1668,6 +1683,7 @@ impl crate::Device for super::Device {
                         vs_info = Some(super::PipelineStageInfo {
                             immediates: desc.layout.immediates_infos.vs,
                             sizes_slot: desc.layout.per_stage_map.vs.sizes_buffer,
+                            uses_draw_index: vs.uses_draw_index,
                             sized_bindings: vs.sized_bindings,
                             vertex_buffer_mappings: vertex_buffer_mappings.into(),
                             library: Some(vs.library),
@@ -1762,6 +1778,7 @@ impl crate::Device for super::Device {
                         ts_info = Some(super::PipelineStageInfo {
                             immediates: desc.layout.immediates_infos.ts,
                             sizes_slot: desc.layout.per_stage_map.ts.sizes_buffer,
+                            uses_draw_index: ts.uses_draw_index,
                             sized_bindings: ts.sized_bindings,
                             vertex_buffer_mappings: Default::default(),
                             library: Some(ts.library),
@@ -1791,6 +1808,7 @@ impl crate::Device for super::Device {
                         ms_info = Some(super::PipelineStageInfo {
                             immediates: desc.layout.immediates_infos.ms,
                             sizes_slot: desc.layout.per_stage_map.ms.sizes_buffer,
+                            uses_draw_index: ms.uses_draw_index,
                             sized_bindings: ms.sized_bindings,
                             vertex_buffer_mappings: Default::default(),
                             library: Some(ms.library),
@@ -1834,6 +1852,7 @@ impl crate::Device for super::Device {
                     Some(super::PipelineStageInfo {
                         immediates: desc.layout.immediates_infos.fs,
                         sizes_slot: desc.layout.per_stage_map.fs.sizes_buffer,
+                        uses_draw_index: false,
                         sized_bindings: fs.sized_bindings,
                         vertex_buffer_mappings: Default::default(),
                         library: Some(fs.library),
@@ -1949,8 +1968,13 @@ impl crate::Device for super::Device {
             // Without that layer, and on the iOS and tvOS devices tested even
             // with it, both states render identically. Multiview pipelines get
             // no variant because ICB execution under vertex amplification is
-            // untested.
+            // untested. Pipelines that read `draw_index` get no variant because
+            // ICB commands inherit the buffer that holds it.
+            let uses_draw_index = [&vs_info, &ts_info, &ms_info]
+                .into_iter()
+                .any(|info| info.as_ref().is_some_and(|info| info.uses_draw_index));
             let request_icb_support = desc.multiview_mask.is_none()
+                && !uses_draw_index
                 && self.icb.as_ref().is_some_and(|icb| match descriptor {
                     MetalGenericRenderPipelineDescriptor::Standard(_) => true,
                     MetalGenericRenderPipelineDescriptor::Mesh(_) => icb.lowers_mesh_draws(),
@@ -2051,6 +2075,7 @@ impl crate::Device for super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    uses_draw_index: false,
                 }
             } else {
                 self.load_shader(
@@ -2073,6 +2098,7 @@ impl crate::Device for super::Device {
                 library: Some(cs.library),
                 immediates: desc.layout.immediates_infos.cs,
                 sizes_slot: desc.layout.per_stage_map.cs.sizes_buffer,
+                uses_draw_index: false,
                 sized_bindings: cs.sized_bindings,
                 vertex_buffer_mappings: Default::default(),
                 raw_wg_size: cs.wg_size,
