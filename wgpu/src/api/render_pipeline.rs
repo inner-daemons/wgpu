@@ -363,8 +363,8 @@ pub struct MeshPipelineDescriptor<'a> {
     ///
     /// Requires [`Features::MULTIVIEW`] and [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`].
     /// Masks that are not of the form `0b1…1` also require [`Features::SELECTIVE_MULTIVIEW`].
-    /// The highest bit set in the mask must be less than
-    /// [`Limits::max_mesh_multiview_view_count`]. See the
+    /// The highest bit set in the mask must be less than both [`Limits::max_multiview_view_count`] and
+    /// [`Limits::max_mesh_multiview_view_count`], which are 0 by default. See the
     /// [multiview documentation](crate::documentation::extensions::multiview).
     pub multiview_mask: Option<NonZeroU32>,
     /// The pipeline cache to use when creating this pipeline.

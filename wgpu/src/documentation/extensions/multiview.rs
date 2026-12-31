@@ -57,7 +57,8 @@ Both must give the same primitives. So in a mesh shader, `view_index` must not a
    constant.
 
 Everything else may depend on it, including the position and the other vertex and primitive outputs. The
-[mesh shading documentation](super::mesh_shading#view_index-and-multiview) has the details. Each view also
+[mesh shading documentation](super::mesh_shading#view_index-and-multiview) has the details. If the mesh shader
+has a `view_index` input, each view also
 counts towards the output limits of the mesh shader, and a workgroup may run more than once, so its storage
 writes may be repeated.
 

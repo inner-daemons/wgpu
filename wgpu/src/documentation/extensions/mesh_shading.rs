@@ -86,9 +86,11 @@ Examples:
 ### Features
 
 - [`Features::EXPERIMENTAL_MESH_SHADER`] enables mesh shaders.
-- [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`] also allows multiview, see [`view_index`](#view_index-and-multiview).
+- [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`] also allows multiview. It needs [`Features::MULTIVIEW`] too, see
+  [`view_index`](#view_index-and-multiview).
 - [`Features::EXPERIMENTAL_MESH_SHADER_POINTS`] allows `@mesh(points)`.
-- [`Features::PRIMITIVE_INDEX`] is needed for `primitive_index`, and [`Features::SHADER_DRAW_INDEX`] for `draw_index`.
+- `primitive_index` needs [`Features::PRIMITIVE_INDEX`] and `enable primitive_index;` in WGSL. `draw_index` needs
+  [`Features::SHADER_DRAW_INDEX`] and `enable draw_index;`.
 
 Mesh shaders are supported on Vulkan (`VK_EXT_mesh_shader`), D3D12 (mesh shader tier 1) and Metal (Apple9 GPUs and
 newer), if the device reaches the [recommended limits](Limits::using_recommended_minimum_mesh_shader_values).
@@ -120,6 +122,9 @@ supports, and an adapter may allow more:
 | [`Limits::max_mesh_workgroup_storage_size`], in bytes, including the payload | 28656 |
 | [`Limits::max_mesh_output_locations`] | 8 |
 | [`Limits::max_mesh_multiview_view_count`] | 0, no multiview |
+
+Multiview also needs [`Limits::max_multiview_view_count`], which limits the views of every pipeline and is 0 by
+default too.
 
 ### Memory
 
@@ -301,12 +306,16 @@ Task and mesh shaders have the inputs of compute shaders, including the subgroup
 follows a task shader, `workgroup_id`, `global_invocation_id` and `num_workgroups` refer to the grid that the
 task shader workgroup dispatched.
 
-`draw_index` is available in task shaders, and in mesh shaders of pipelines without one. `view_index` is only
+`draw_index` is available in task shaders, and in mesh shaders of pipelines without one, with
+`enable draw_index;`. `view_index` is only
 available in mesh shaders.
 
 ### `view_index` and multiview
 
-Multiview needs [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`], see also
+A mesh pipeline with a multiview mask needs [`Features::MULTIVIEW`] and
+[`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`]. The highest layer in the mask must be less than both
+[`Limits::max_multiview_view_count`] and [`Limits::max_mesh_multiview_view_count`], which are 0 by default. A mask
+with gaps, or one that doesn't start at layer 0, also needs [`Features::SELECTIVE_MULTIVIEW`]. See also
 [multiview](super::multiview). `view_index` is the array layer that the invocation renders to, and 0 without
 multiview. A mesh shader may run once for each view or once for all of them, and both must give the same
 primitives. So `view_index` must not affect, directly or indirectly:
@@ -332,7 +341,8 @@ flow that depends on the view. Moving the `if` into the loop, around the setter,
 Per-primitive values are inputs with `@interpolate(per_primitive)`, which must match a member of `P` in location
 and type. They can't have a sampling qualifier, and integers don't need `flat`.
 
-`@builtin(primitive_index)` can be read in a mesh pipeline only if `P` contains it. A mesh shader may write it
+`@builtin(primitive_index)` can be read in a mesh pipeline only if `P` contains it, and both shaders need
+`enable primitive_index;`. A mesh shader may write it
 without the fragment shader reading it.
 
 ## Runtime checks
@@ -345,7 +355,7 @@ without the fragment shader reading it.
 - `mesh_shader_output_checks`: keeps the counts, output indices and vertex indices in range.
 - `mesh_shader_output_zero_init`: zeroes the outputs.
   [`PipelineCompilationOptions::zero_initialize_workgroup_memory`](crate::PipelineCompilationOptions::zero_initialize_workgroup_memory)
-  does not cover the outputs.
+  does not cover the outputs. Setting it to `false` also turns off the zeroing of the task payload.
 - `uniformity_analysis`: includes that the arguments of `emitMeshTasks` and `setMeshOutputs` are uniform, and the
   rules for `view_index`.
 
