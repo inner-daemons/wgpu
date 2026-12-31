@@ -10,7 +10,7 @@ The mesh is split into _meshlets_, small groups of at most 64 vertices and 124 t
 
 and dispatches a mesh shader workgroup for each meshlet that is left.
 
-Culling doesn't change the picture. To see what it does, freeze the camera that culling uses, while the other one keeps moving.
+Culling doesn't change the picture. To see what it does, freeze the camera that culling uses, while the other one keeps moving. This also freezes the levels of detail, which follow the culling camera.
 
 ## To Run
 
