@@ -4,7 +4,10 @@ use wgpu_test::{
     TestParameters, TestingContext,
 };
 
+mod binding_arrays;
+
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
+    binding_arrays::all_tests(tests);
     tests.extend([
         MESH_PIPELINE_BASIC_MESH,
         MESH_PIPELINE_BASIC_TASK_MESH,
