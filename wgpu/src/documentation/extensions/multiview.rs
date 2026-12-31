@@ -58,9 +58,9 @@ Both must give the same primitives. So in a mesh shader, `view_index` must not a
 
 Everything else may depend on it, including the position and the other vertex and primitive outputs. The
 [mesh shading documentation](super::mesh_shading#view_index-and-multiview) has the details. If the mesh shader
-has a `view_index` input, each view also
-counts towards the output limits of the mesh shader, and a workgroup may run more than once, so its storage
-writes may be repeated.
+has a `view_index` input, each view also counts towards the output limits of the mesh shader.
+
+With multiview, task and mesh workgroups may run more than once, so their storage writes may be repeated.
 
 An example of using multiview can be seen
 [here](https://github.com/gfx-rs/wgpu/tree/trunk/examples/features/src/multiview).
