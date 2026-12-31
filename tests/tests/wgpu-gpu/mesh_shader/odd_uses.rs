@@ -789,7 +789,8 @@ pub static MESH_FACES: GpuTestConfiguration = GpuTestConfiguration::new()
         }
     });
 
-/// O27. All kinds of draws follow each other and share bind group 1, which is only set once.
+/// O27. All kinds of draws follow each other. Both bind groups are only set once, before the first
+/// draw, and every stage reads both. Draws differ in an override.
 #[apply(gpu_test!)]
 pub static MESH_MIXED_PIPELINES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
@@ -797,7 +798,7 @@ pub static MESH_MIXED_PIPELINES: GpuTestConfiguration = GpuTestConfiguration::ne
         let stages = wgpu::ShaderStages::TASK
             | wgpu::ShaderStages::MESH
             | wgpu::ShaderStages::VERTEX_FRAGMENT;
-        let shared = [10u32, 20, 30, 40, 50, 0, 0, 0];
+        let shared = [50u32, 0, 0, 0];
         let (layout, bind_group) = uniforms(&ctx.device, stages, bytemuck::bytes_of(&shared));
         let program = Program {
             source: "
@@ -805,43 +806,43 @@ pub static MESH_MIXED_PIPELINES: GpuTestConfiguration = GpuTestConfiguration::ne
                     @builtin(position) position: vec4<f32>,
                     @location(0) @interpolate(flat, either) kind: u32,
                 }
-                struct Shared { kinds: vec4<u32>, color: u32 }
-                @group(1) @binding(0) var<uniform> shared_values: Shared;
+                override pixel_index: u32;
+                @group(1) @binding(0) var<uniform> shared_value: vec4<u32>;
                 struct Payload { kind: u32 }
                 var<task_payload> payload: Payload;
                 @vertex
                 fn vs_main(@builtin(vertex_index) i: u32) -> V {
-                    return V(pixel_corner(params.x, i), shared_values.kinds[0]);
+                    return V(pixel_corner(pixel_index, i), params[0] + shared_value.x);
                 }
                 @vertex
                 fn vs_indexed(@builtin(vertex_index) i: u32) -> V {
-                    return V(pixel_corner(params.x, i), shared_values.kinds[1]);
+                    return V(pixel_corner(pixel_index, i), params[1] + shared_value.x);
                 }
                 fn output(kind: u32) {
                     for (var i = 0u; i < 3; i++) {
-                        setVertex(i, V(pixel_corner(params.x, i), kind));
+                        setVertex(i, V(pixel_corner(pixel_index, i), kind));
                     }
                     setPrimitiveIndices(0, vec3(0, 1, 2));
                 }
                 @mesh(triangles) @vertices(3, V) @primitives(1) @workgroup_size(1)
                 fn ms_main() {
                     setMeshOutputs(3, 1);
-                    output(shared_values.kinds[2]);
+                    output(params[2] + shared_value.x);
                 }
                 @task @payload(payload) @workgroup_size(1)
                 fn ts_main() {
-                    payload.kind = params.x + shared_values.kinds[3];
+                    payload.kind = params[3] + shared_value.x;
                     emitMeshTasks(1, 1, 1);
                 }
                 @mesh(triangles) @vertices(3, V) @primitives(1) @payload(payload)
                 @workgroup_size(1)
                 fn ms_task() {
                     setMeshOutputs(3, 1);
-                    output(payload.kind - params.x + shared_values.color);
+                    output(payload.kind + params[0] + shared_value.x);
                 }
                 @fragment
                 fn fs_main(v: V) -> @location(0) vec4<u32> {
-                    return vec4(v.kind, params.x, shared_values.color, 1);
+                    return vec4(v.kind, pixel_index, params[1], shared_value.x);
                 }",
             resources: Some((&layout, &bind_group)),
             ..Default::default()
@@ -864,17 +865,19 @@ pub static MESH_MIXED_PIPELINES: GpuTestConfiguration = GpuTestConfiguration::ne
         ];
         // Each kind follows each other one.
         let order = [0, 2, 1, 3, 0, 3, 1, 2, 0, 1, 0, 2, 3, 2, 1, 3];
+        let constants: Vec<_> = (0..16).map(|i| [("pixel_index", f64::from(i))]).collect();
         let draws: Vec<_> = order
             .iter()
-            .zip(0..)
-            .map(|(&kind, i)| Draw {
-                params: [i, 0, 0, 0],
+            .zip(&constants)
+            .map(|(&kind, constants)| Draw {
+                params: [10, 20, 30, 40],
+                constants,
                 ..Draw::new(kinds[kind], "fs_main")
             })
             .collect();
         let output = render(&ctx, &program, &draws).await;
         output.assert_pixels(|x, y| match y {
-            0 => [[10, 20, 30, 90][order[x as usize]], x, 50, 1],
+            0 => [[60, 70, 80, 150][order[x as usize]], x, 20, 50],
             _ => [0; 4],
         });
     });

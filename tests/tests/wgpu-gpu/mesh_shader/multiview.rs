@@ -385,7 +385,9 @@ pub static MESH_SETTERS_PER_VIEW: GpuTestConfiguration = GpuTestConfiguration::n
                     setMeshOutputs(192, 64);
                     for (var c = 0u; c < 3; c++) {
                         if view == 0 || i % 3 != 0 || c != 2 {
-                            setVertex(3 * i + c, V(pixel_corner(i, c), i + 100 * view));
+                            var position = pixel_corner(i, c);
+                            if c == 2 { position.z = 0.75; }
+                            setVertex(3 * i + c, V(position, i + 100 * view));
                         }
                     }
                     setPrimitiveIndices(i, 3 * i + vec3(0, 1, 2));
@@ -395,7 +397,7 @@ pub static MESH_SETTERS_PER_VIEW: GpuTestConfiguration = GpuTestConfiguration::n
                 fn ms_dirty(@builtin(local_invocation_index) i: u32) {
                     setMeshOutputs(192, 64);
                     for (var c = 0u; c < 3; c++) {
-                        var position = fullscreen(c);
+                        var position = pixel_corner(i, c);
                         position.z = 0.75;
                         setVertex(3 * i + c, V(position, 900));
                     }
@@ -404,10 +406,11 @@ pub static MESH_SETTERS_PER_VIEW: GpuTestConfiguration = GpuTestConfiguration::n
                 }
                 @fragment
                 fn fs_dirty() -> @location(0) vec4<u32> { return vec4(0); }
-                // Only positions of the dirty draw have a depth above 0.5.
+                // Wherever the third corner comes from, it makes the depth at the center 0.5625,
+                // unless it is `(0, 0, 0, 0)`.
                 @fragment
                 fn fs_main(v: V) -> @location(0) vec4<u32> {
-                    return vec4(v.color, u32(v.position.z > 0.6), 0, 1);
+                    return vec4(v.color, u32(v.position.z > 0.51), 0, 1);
                 }",
             views: 2,
             ..Default::default()
@@ -423,19 +426,20 @@ pub static MESH_SETTERS_PER_VIEW: GpuTestConfiguration = GpuTestConfiguration::n
         ];
         let output = render(&ctx, &program, &draws).await;
         output.assert_layer(0, |x, y| match y * 16 + x {
-            i @ 0..64 if i % 2 == 0 => [i, 0, 0, 1],
+            i @ 0..64 if i % 2 == 0 => [i, 1, 0, 1],
             _ => [0; 4],
         });
         output.assert_layer(1, |x, y| {
             let i = y * 16 + x;
             let pixel = output.pixels[(256 + i) as usize];
-            // Triangles that lack a vertex may draw something, anywhere, but no leftovers.
+            // Triangles that lack a vertex may draw something, anywhere, but not with a position
+            // that was set for the other view or in the earlier draw.
             let is_clean = (100..164).contains(&pixel[0])
                 && (pixel[0] - 100) % 3 == 0
                 && pixel[1..] == [0, 0, 1];
             match i {
                 _ if is_clean => pixel,
-                0..64 if i % 3 != 0 => [i + 100, 0, 0, 1],
+                0..64 if i % 3 != 0 => [i + 100, 1, 0, 1],
                 _ => [0; 4],
             }
         });

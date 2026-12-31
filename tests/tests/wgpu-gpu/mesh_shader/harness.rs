@@ -399,26 +399,32 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
         if let Some((_, resources)) = program.resources {
             pass.set_bind_group(1, resources, &[]);
         }
+        let mut bound_params = None;
         for draw in draws {
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytemuck::bytes_of(&draw.params),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: records.as_entire_binding(),
-                    },
-                ],
-            });
+            // Otherwise, the bind group has to survive the change of the pipeline.
+            if bound_params != Some(draw.params) {
+                bound_params = Some(draw.params);
+                let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::bytes_of(&draw.params),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: params.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: records.as_entire_binding(),
+                        },
+                    ],
+                });
+                pass.set_bind_group(0, &bind_group, &[]);
+            }
             let compilation_options = wgpu::PipelineCompilationOptions {
                 constants: draw.constants,
                 zero_initialize_workgroup_memory: program.zero_initialize_workgroup_memory,
@@ -436,7 +442,6 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                 cull_mode: program.cull_mode,
                 ..Default::default()
             };
-            pass.set_bind_group(0, &bind_group, &[]);
             match draw.geometry {
                 Geometry::Mesh { task, mesh, grid } => {
                     let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
