@@ -2,12 +2,13 @@
 
 use std::num::NonZeroU32;
 
-use wgpu::util::DeviceExt;
 use wgpu_test::{
     apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
 };
 
-use super::harness::{create_shader, mesh_params, render, Draw, Geometry, Program, UNWRITTEN};
+use super::harness::{
+    create_shader, mesh_params, render, uniforms, Draw, Geometry, Program, UNWRITTEN,
+};
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
@@ -224,8 +225,11 @@ pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfigura
                 fn vertex(i: u32, view: u32) {
                     setVertex(i, V(pixel_corner(i / 3, i % 3), value(i / 3, view)));
                 }
-                // The last primitive of each pixel stays visible.
-                fn corners(i: u32) -> vec3<u32> { return i % 85 * 3 + vec3(0, 1, 2); }
+                // Only 85 primitives fit next to each other, so the others have no area.
+                fn corners(i: u32) -> vec3<u32> {
+                    if i / 85 != params.x { return vec3(255); }
+                    return i % 85 * 3 + vec3(0, 1, 2);
+                }
 
                 @mesh(triangles) @vertices(256, V) @primitives(256, P) @workgroup_size(128)
                 fn ms_main(
@@ -271,22 +275,27 @@ pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfigura
                 false => ("ms_main", "fs_main", 256),
                 true => ("ms_index", "fs_index", 160),
             };
-            let draw = Draw::new(Geometry::mesh(mesh), fragment);
-            let output = render(&ctx, &program, &[draw]).await;
-            for view in 0..2 {
-                println!("{fragment}, view {view}");
-                output.assert_layer(view, |x, y| {
-                    let pixel = 16 * y + x;
-                    if pixel >= 85 {
-                        return [0; 4];
-                    }
-                    let primitive = pixel + (primitives - 1 - pixel) / 85 * 85;
-                    let data = value(primitive, view + 2);
-                    match with_index {
-                        false => data,
-                        true => [1000 + primitive, value(pixel, view)[1], data[1], data[3]],
-                    }
-                });
+            for first in (0..primitives).step_by(85) {
+                let draw = Draw {
+                    params: [first / 85, 0, 0, 0],
+                    ..Draw::new(Geometry::mesh(mesh), fragment)
+                };
+                let output = render(&ctx, &program, &[draw]).await;
+                for view in 0..2 {
+                    println!("{fragment}, primitives from {first}, view {view}");
+                    output.assert_layer(view, |x, y| {
+                        let pixel = 16 * y + x;
+                        let primitive = first + pixel;
+                        if pixel >= 85 || primitive >= primitives {
+                            return [0; 4];
+                        }
+                        let data = value(primitive, view + 2);
+                        match with_index {
+                            false => data,
+                            true => [1000 + primitive, value(pixel, view)[1], data[1], data[3]],
+                        }
+                    });
+                }
             }
         }
     });
@@ -296,7 +305,6 @@ pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfigura
 pub static MESH_VIEW_MATRICES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(multiview_params(2))
     .run_async(|ctx| async move {
-        let device = &ctx.device;
         // The first swaps x and y. The second halves the size and moves to the lower right,
         // with centers on those of pixels.
         #[rustfmt::skip]
@@ -304,32 +312,11 @@ pub static MESH_VIEW_MATRICES: GpuTestConfiguration = GpuTestConfiguration::new(
             [[0f32, 1., 0., 0.], [1., 0., 0., 0.], [0., 0., 1., 0.], [0., 0., 0., 1.]],
             [[0.5, 0., 0., 0.], [0., 0.5, 0., 0.], [0., 0., 1., 0.], [0.53125, -0.53125, 0., 1.]],
         ];
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::bytes_of(&matrices),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::MESH,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
+        let (layout, bind_group) = uniforms(
+            &ctx.device,
+            wgpu::ShaderStages::MESH,
+            bytemuck::bytes_of(&matrices),
+        );
         let program = |views| Program {
             source: "
                 struct V {
@@ -404,24 +391,54 @@ pub static MESH_SETTERS_PER_VIEW: GpuTestConfiguration = GpuTestConfiguration::n
                     setPrimitiveIndices(i, 3 * i + vec3(0, 1, 2));
                     setPrimitive(i, P(view == 0 && i % 2 == 1));
                 }
+                @mesh(triangles) @vertices(192, V) @primitives(64, P) @workgroup_size(64)
+                fn ms_dirty(@builtin(local_invocation_index) i: u32) {
+                    setMeshOutputs(192, 64);
+                    for (var c = 0u; c < 3; c++) {
+                        var position = fullscreen(c);
+                        position.z = 0.75;
+                        setVertex(3 * i + c, V(position, 900));
+                    }
+                    setPrimitiveIndices(i, 3 * i + vec3(0, 1, 2));
+                    setPrimitive(i, P(false));
+                }
                 @fragment
-                fn fs_main(v: V) -> @location(0) vec4<u32> { return vec4(v.color, 0, 0, 1); }",
+                fn fs_dirty() -> @location(0) vec4<u32> { return vec4(0); }
+                // Only positions of the dirty draw have a depth above 0.5.
+                @fragment
+                fn fs_main(v: V) -> @location(0) vec4<u32> {
+                    return vec4(v.color, u32(v.position.z > 0.6), 0, 1);
+                }",
             views: 2,
             ..Default::default()
         };
-        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
-        let output = render(&ctx, &program, &[draw]).await;
-        for view in 0..2 {
-            output.assert_layer(view, |x, y| {
-                let i = y * 16 + x;
-                let is_missing = if view == 0 { i % 2 == 1 } else { i % 3 == 0 };
-                if i >= 64 || is_missing {
-                    [0; 4]
-                } else {
-                    [i + 100 * view, 0, 0, 1]
-                }
-            });
-        }
+        let dirty = Geometry::Mesh {
+            task: None,
+            mesh: "ms_dirty",
+            grid: [1000, 1, 1],
+        };
+        let draws = [
+            Draw::new(dirty, "fs_dirty"),
+            Draw::new(Geometry::mesh("ms_main"), "fs_main"),
+        ];
+        let output = render(&ctx, &program, &draws).await;
+        output.assert_layer(0, |x, y| match y * 16 + x {
+            i @ 0..64 if i % 2 == 0 => [i, 0, 0, 1],
+            _ => [0; 4],
+        });
+        output.assert_layer(1, |x, y| {
+            let i = y * 16 + x;
+            let pixel = output.pixels[(256 + i) as usize];
+            // Triangles that lack a vertex may draw something, anywhere, but no leftovers.
+            let is_clean = (100..164).contains(&pixel[0])
+                && (pixel[0] - 100) % 3 == 0
+                && pixel[1..] == [0, 0, 1];
+            match i {
+                _ if is_clean => pixel,
+                0..64 if i % 3 != 0 => [i + 100, 0, 0, 1],
+                _ => [0; 4],
+            }
+        });
     });
 
 /// V18. Each workgroup runs at least once and at most once per view.
@@ -489,7 +506,7 @@ pub static MESH_MULTIVIEW_RUNS: GpuTestConfiguration = GpuTestConfiguration::new
 pub static MESH_MULTIVIEW_UNREAD_PRIMITIVE_DATA: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(multiview_params(2).features(wgpu::Features::PRIMITIVE_INDEX))
     .run_async(|ctx| async move {
-        let program = Program {
+        let program = |format| Program {
             enables: "enable primitive_index;",
             source: "
                 struct V {
@@ -520,12 +537,19 @@ pub static MESH_MULTIVIEW_UNREAD_PRIMITIVE_DATA: GpuTestConfiguration = GpuTestC
                 ) -> @location(0) vec4<u32> {
                     atomicAdd(&records[v.data.x][0], 1);
                     return v.data;
+                }
+                @fragment
+                fn fs_depth(
+                    v: V, p: Input, @builtin(primitive_index) index: u32,
+                ) -> @builtin(frag_depth) f32 {
+                    return f32(v.data.x + v.data.w) / 4096.0;
                 }",
+            format,
             views: 2,
             ..Default::default()
         };
         let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
-        let output = render(&ctx, &program, &[draw]).await;
+        let output = render(&ctx, &program(wgpu::TextureFormat::Rgba32Uint), &[draw]).await;
         for view in 0..2 {
             output.assert_layer(view, |x, y| match y * 16 + x {
                 i @ 0..64 => [i, i + 100, i + 200, i + 1000 * view],
@@ -536,4 +560,17 @@ pub static MESH_MULTIVIEW_UNREAD_PRIMITIVE_DATA: GpuTestConfiguration = GpuTestC
             assert_eq!(output.records[i][0], 2, "triangle {i}");
         }
         output.assert_no_records_from(64);
+
+        // Depth outputs have the bug, too.
+        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_depth");
+        let output = render(&ctx, &program(wgpu::TextureFormat::Depth32Float), &[draw]).await;
+        for view in 0..2 {
+            output.assert_layer(view, |x, y| {
+                let depth = match y * 16 + x {
+                    i @ 0..64 => (2 * i + 1000 * view) as f32 / 4096.0,
+                    _ => 1.0,
+                };
+                [depth.to_bits(), 0, 0, 0]
+            });
+        }
     });

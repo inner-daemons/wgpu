@@ -72,8 +72,8 @@ pub struct Program<'a> {
     pub topology: wgpu::PrimitiveTopology,
     pub cull_mode: Option<wgpu::Face>,
     pub zero_initialize_workgroup_memory: bool,
-    /// A depth format makes this a depth-only pass, without a fragment shader. [`Output::pixels`]
-    /// then has the depth in the first component.
+    /// A depth format makes this a depth-only pass. [`Output::pixels`] then has the depth in the
+    /// first component.
     pub format: wgpu::TextureFormat,
     /// The number of layers of the color target. More than one makes it a multiview pass.
     pub views: u32,
@@ -129,10 +129,13 @@ impl<'a> Geometry<'a> {
 #[derive(Clone, Copy)]
 pub struct Draw<'a> {
     pub geometry: Geometry<'a>,
+    /// Empty for no fragment shader
     pub fragment: &'a str,
     pub params: [u32; 4],
     /// Values of overrides
     pub constants: &'a [(&'a str, f64)],
+    /// How often to draw a [`Geometry::Mesh`]
+    pub times: u32,
 }
 
 impl<'a> Draw<'a> {
@@ -142,6 +145,7 @@ impl<'a> Draw<'a> {
             fragment,
             params: [0; 4],
             constants: &[],
+            times: 1,
         }
     }
 }
@@ -226,6 +230,41 @@ pub async fn with_limits(
         device_limits: limits,
         queue,
     }
+}
+
+/// A bind group for [`Program::resources`] with a uniform buffer
+pub fn uniforms(
+    device: &wgpu::Device,
+    visibility: wgpu::ShaderStages,
+    contents: &[u8],
+) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents,
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    (layout, bind_group)
 }
 
 pub fn create_shader(device: &wgpu::Device, program: &Program<'_>) -> wgpu::ShaderModule {
@@ -384,11 +423,12 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                 constants: draw.constants,
                 zero_initialize_workgroup_memory: program.zero_initialize_workgroup_memory,
             };
-            let targets = [Some(program.format.into())];
-            let fragment = (!is_depth).then(|| wgpu::FragmentState {
+            let color_targets = [Some(program.format.into())];
+            let targets = if is_depth { &[] } else { &color_targets[..] };
+            let fragment = (!draw.fragment.is_empty()).then(|| wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some(draw.fragment),
-                targets: &targets,
+                targets,
                 compilation_options: compilation_options.clone(),
             });
             let primitive = wgpu::PrimitiveState {
@@ -420,7 +460,9 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                         cache: None,
                     });
                     pass.set_pipeline(&pipeline);
-                    pass.draw_mesh_tasks(grid[0], grid[1], grid[2]);
+                    for _ in 0..draw.times {
+                        pass.draw_mesh_tasks(grid[0], grid[1], grid[2]);
+                    }
                 }
                 Geometry::Vertices { entry_point, count }
                 | Geometry::Indexed { entry_point, count } => {

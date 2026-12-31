@@ -3,7 +3,9 @@
 
 use wgpu_test::{apply, gpu_test, GpuTestConfiguration, GpuTestInitializer};
 
-use super::harness::{mesh_params, render, Draw, Geometry, Output, Program, SIZE, UNWRITTEN};
+use super::harness::{
+    mesh_params, render, uniforms, Draw, Geometry, Output, Program, SIZE, UNWRITTEN,
+};
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
@@ -176,8 +178,8 @@ pub static MESH_COUNTS_ABOVE_MAXIMUM: GpuTestConfiguration = GpuTestConfiguratio
 
 /// O04, O07, O16, O18 and X07. The first draw leaves other values behind, which would be visible.
 ///
-/// No API promises that a triangle with a corner at `(0, 0, 0, 0)` draws nothing. See the notes
-/// on `setMeshOutputs` in section 3.3 of `docs/mesh-shader-rework.md`.
+/// No API promises that a triangle without an area draws nothing, so pixels only have to be free of
+/// leftovers. See Q9 of `docs/mesh-shader-rework-tests.md`.
 #[apply(gpu_test!)]
 pub static MESH_NOTHING_DRAWN: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
@@ -203,7 +205,9 @@ pub static MESH_NOTHING_DRAWN: GpuTestConfiguration = GpuTestConfiguration::new(
             fn ms_dirty(@builtin(local_invocation_index) lid: u32) {
                 setMeshOutputs(256, 256);
                 for (var i = lid; i < 256; i += 128) {
-                    setVertex(i, V(ring(i, 256), vec4(i + 500)));
+                    var position = ring(i, 256);
+                    position.z = 0.75;
+                    setVertex(i, V(position, vec4(i + 500)));
                     indices(i);
                     setPrimitive(i, P(false, vec4(i + 500)));
                 }
@@ -260,14 +264,14 @@ pub static MESH_NOTHING_DRAWN: GpuTestConfiguration = GpuTestConfiguration::new(
             }
             @fragment
             fn fs_main(v: V, p: PrimitiveInput) -> @location(0) vec4<u32> {
-                return vec4(1, v.a.x, p.b.x, 1);
+                // Only positions of the dirty draw have a depth above 0.5.
+                return vec4(1, v.a.x, p.b.x, u32(v.position.z > 0.6));
             }";
         let geometry = |mesh, count| Geometry::Mesh {
             task: None,
             mesh,
             grid: [count, 1, 1],
         };
-        let is_llvmpipe = ctx.adapter_info.driver == "llvmpipe";
         for zero_initialize_workgroup_memory in [true, false] {
             let program = Program {
                 source,
@@ -282,27 +286,39 @@ pub static MESH_NOTHING_DRAWN: GpuTestConfiguration = GpuTestConfiguration::new(
             let output = render(&ctx, &program, &[visible]).await;
             assert!(output.pixels.iter().any(|&pixel| pixel != [0; 4]));
 
-            for mesh in [
-                "ms_nothing",
-                "ms_no_vertices",
-                "ms_missing_vertex",
-                "ms_no_indices",
-                "ms_degenerate",
-                "ms_culled",
-            ] {
-                println!("{mesh}, {zero_initialize_workgroup_memory}");
+            /// Whether the attributes of the first vertex and the primitive are the right ones
+            type IsRight = fn(u32, u32) -> bool;
+            let cases: [(_, IsRight); 6] = [
+                ("ms_nothing", |vertex, primitive| {
+                    [vertex, primitive] == [0, 0]
+                }),
+                ("ms_no_vertices", |vertex, _| vertex == 0),
+                ("ms_missing_vertex", |vertex, primitive| {
+                    vertex == primitive % 85
+                }),
+                ("ms_no_indices", |vertex, _| vertex == 0),
+                ("ms_degenerate", |vertex, primitive| vertex == primitive),
+                ("ms_culled", |_, _| false),
+            ];
+            for (mesh, is_right) in cases {
                 let draw = Draw::new(geometry(mesh, 64), "fs_main");
                 let output = render(&ctx, &program, &[dirty, draw]).await;
-                // lavapipe draws these triangles, with the third corner at the edge of the target.
-                let is_drawn = mesh == "ms_missing_vertex" && is_llvmpipe;
-                output.assert_pixels(|x, y| match output.pixels[(y * SIZE + x) as usize] {
-                    [1, vertex, primitive, 1]
-                        if is_drawn && primitive < 256 && vertex == primitive % 85 =>
-                    {
-                        [1, vertex, primitive, 1]
+                let mut drawn = 0;
+                for (i, &pixel) in output.pixels.iter().enumerate() {
+                    if pixel == [0; 4] {
+                        continue;
                     }
-                    _ => [0; 4],
-                });
+                    let [_, vertex, primitive, has_leftover_position] = pixel;
+                    assert!(
+                        primitive < 256
+                            && is_right(vertex, primitive)
+                            && has_leftover_position == 0,
+                        "{mesh}, {zero_initialize_workgroup_memory}, pixel {i}: {pixel:?}"
+                    );
+                    drawn += 1;
+                }
+                // lavapipe draws triangles with one missing vertex.
+                println!("{mesh}, {zero_initialize_workgroup_memory}: {drawn} pixels drawn");
             }
         }
     });
@@ -312,55 +328,60 @@ pub static MESH_NOTHING_DRAWN: GpuTestConfiguration = GpuTestConfiguration::new(
 pub static MESH_UNWRITTEN_INDICES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params().features(wgpu::Features::EXPERIMENTAL_MESH_SHADER_POINTS))
     .run_async(|ctx| async move {
-        for zero_initialize_workgroup_memory in [true, false] {
-            let program = Program {
-                source: "
-                    struct V {
-                        @builtin(position) position: vec4<f32>,
-                        @location(0) @interpolate(flat) id: u32,
+        const SOURCE: &str = "
+                struct V {
+                    @builtin(position) position: vec4<f32>,
+                    @location(0) @interpolate(flat) id: u32,
+                }
+                fn vertices(lid: u32) {
+                    for (var i = lid; i < MAX; i += 128) {
+                        setVertex(i, V(pixel(i, vec2(0.0)), i));
                     }
-                    fn vertices(lid: u32) {
-                        for (var i = lid; i < 256; i += 128) {
-                            setVertex(i, V(pixel(i, vec2(0.0)), i));
-                        }
+                }
+                @mesh(points) @vertices(MAX, V) @primitives(MAX) @workgroup_size(128)
+                fn ms_dirty(@builtin(local_invocation_index) lid: u32) {
+                    setMeshOutputs(MAX, MAX);
+                    vertices(lid);
+                    for (var i = lid; i < MAX; i += 128) {
+                        setPrimitiveIndices(i, MAX - 1 - i / 2);
                     }
-                    @mesh(points) @vertices(256, V) @primitives(256) @workgroup_size(128)
-                    fn ms_dirty(@builtin(local_invocation_index) lid: u32) {
-                        setMeshOutputs(256, 256);
-                        vertices(lid);
-                        for (var i = lid; i < 256; i += 128) {
-                            setPrimitiveIndices(i, 255 - i / 2);
-                        }
-                    }
-                    @mesh(points) @vertices(256, V) @primitives(256) @workgroup_size(128)
-                    fn ms_main(@builtin(local_invocation_index) lid: u32) {
-                        setMeshOutputs(256, 256);
-                        vertices(lid);
-                    }
-                    @fragment
-                    fn fs_dirty() -> @location(0) vec4<u32> { return vec4(0); }
-                    @fragment
-                    fn fs_main(v: V) -> @location(0) vec4<u32> {
-                        atomicAdd(&records[v.id][0], 1);
-                        return vec4(1);
-                    }",
-                topology: wgpu::PrimitiveTopology::PointList,
-                zero_initialize_workgroup_memory,
-                ..Default::default()
-            };
-            let geometry = |mesh, count| Geometry::Mesh {
-                task: None,
-                mesh,
-                grid: [count, 1, 1],
-            };
-            let draws = [
-                Draw::new(geometry("ms_dirty", 1000), "fs_dirty"),
-                Draw::new(geometry("ms_main", 64), "fs_main"),
-            ];
-            let output = render(&ctx, &program, &draws).await;
-            assert_eq!(output.records[0][0], 64 * 256);
-            output.assert_no_records_from(1);
-            output.assert_pixels(|x, y| [u32::from(x == 0 && y == 0); 4]);
+                }
+                @mesh(points) @vertices(MAX, V) @primitives(MAX) @workgroup_size(128)
+                fn ms_main(@builtin(local_invocation_index) lid: u32) {
+                    setMeshOutputs(MAX, MAX);
+                    vertices(lid);
+                }
+                @fragment
+                fn fs_dirty() -> @location(0) vec4<u32> { return vec4(0); }
+                @fragment
+                fn fs_main(v: V) -> @location(0) vec4<u32> {
+                    atomicAdd(&records[v.id][0], 1);
+                    return vec4(1);
+                }";
+        // With at most 128 elements, each invocation zeroes one instead of looping.
+        for max in [256, 128] {
+            let source = format!("const MAX = {max}u;\n{SOURCE}");
+            for zero_initialize_workgroup_memory in [true, false] {
+                let program = Program {
+                    source: &source,
+                    topology: wgpu::PrimitiveTopology::PointList,
+                    zero_initialize_workgroup_memory,
+                    ..Default::default()
+                };
+                let geometry = |mesh, count| Geometry::Mesh {
+                    task: None,
+                    mesh,
+                    grid: [count, 1, 1],
+                };
+                let draws = [
+                    Draw::new(geometry("ms_dirty", 1000), "fs_dirty"),
+                    Draw::new(geometry("ms_main", 64), "fs_main"),
+                ];
+                let output = render(&ctx, &program, &draws).await;
+                assert_eq!(output.records[0][0], 64 * max);
+                output.assert_no_records_from(1);
+                output.assert_pixels(|x, y| [u32::from(x == 0 && y == 0); 4]);
+            }
         }
     });
 
@@ -768,26 +789,33 @@ pub static MESH_FACES: GpuTestConfiguration = GpuTestConfiguration::new()
         }
     });
 
-/// O27. All kinds of draws follow each other and share a bind group layout.
+/// O27. All kinds of draws follow each other and share bind group 1, which is only set once.
 #[apply(gpu_test!)]
 pub static MESH_MIXED_PIPELINES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
     .run_async(|ctx| async move {
+        let stages = wgpu::ShaderStages::TASK
+            | wgpu::ShaderStages::MESH
+            | wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let shared = [10u32, 20, 30, 40, 50, 0, 0, 0];
+        let (layout, bind_group) = uniforms(&ctx.device, stages, bytemuck::bytes_of(&shared));
         let program = Program {
             source: "
                 struct V {
                     @builtin(position) position: vec4<f32>,
                     @location(0) @interpolate(flat, either) kind: u32,
                 }
+                struct Shared { kinds: vec4<u32>, color: u32 }
+                @group(1) @binding(0) var<uniform> shared_values: Shared;
                 struct Payload { kind: u32 }
                 var<task_payload> payload: Payload;
                 @vertex
                 fn vs_main(@builtin(vertex_index) i: u32) -> V {
-                    return V(pixel_corner(params.x, i), 1);
+                    return V(pixel_corner(params.x, i), shared_values.kinds[0]);
                 }
                 @vertex
                 fn vs_indexed(@builtin(vertex_index) i: u32) -> V {
-                    return V(pixel_corner(params.x, i), 2);
+                    return V(pixel_corner(params.x, i), shared_values.kinds[1]);
                 }
                 fn output(kind: u32) {
                     for (var i = 0u; i < 3; i++) {
@@ -798,23 +826,24 @@ pub static MESH_MIXED_PIPELINES: GpuTestConfiguration = GpuTestConfiguration::ne
                 @mesh(triangles) @vertices(3, V) @primitives(1) @workgroup_size(1)
                 fn ms_main() {
                     setMeshOutputs(3, 1);
-                    output(3);
+                    output(shared_values.kinds[2]);
                 }
                 @task @payload(payload) @workgroup_size(1)
                 fn ts_main() {
-                    payload.kind = params.x + 4;
+                    payload.kind = params.x + shared_values.kinds[3];
                     emitMeshTasks(1, 1, 1);
                 }
                 @mesh(triangles) @vertices(3, V) @primitives(1) @payload(payload)
                 @workgroup_size(1)
                 fn ms_task() {
                     setMeshOutputs(3, 1);
-                    output(payload.kind - params.x);
+                    output(payload.kind - params.x + shared_values.color);
                 }
                 @fragment
                 fn fs_main(v: V) -> @location(0) vec4<u32> {
-                    return vec4(v.kind, params.x, 0, 1);
+                    return vec4(v.kind, params.x, shared_values.color, 1);
                 }",
+            resources: Some((&layout, &bind_group)),
             ..Default::default()
         };
         let kinds = [
@@ -845,7 +874,7 @@ pub static MESH_MIXED_PIPELINES: GpuTestConfiguration = GpuTestConfiguration::ne
             .collect();
         let output = render(&ctx, &program, &draws).await;
         output.assert_pixels(|x, y| match y {
-            0 => [order[x as usize] as u32 + 1, x, 0, 1],
+            0 => [[10, 20, 30, 90][order[x as usize]], x, 50, 1],
             _ => [0; 4],
         });
     });

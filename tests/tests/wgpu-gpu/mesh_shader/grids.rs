@@ -11,6 +11,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_LONG_GRIDS,
         MESH_EMITTED_GRIDS_OVER_LIMIT,
         MESH_RAISED_WORKGROUP_COUNT,
+        MESH_LOWERED_WORKGROUP_COUNT,
         MESH_GRID_PER_TASK,
     ]);
 }
@@ -289,8 +290,13 @@ pub static MESH_RAISED_WORKGROUP_COUNT: GpuTestConfiguration = GpuTestConfigurat
                 assert_eq!(record[0], runs, "{grid:?}, record {i}");
             }
         }
+    });
 
-        // The limit is that of the device, also if it's lower than the default.
+/// G04, with a limit of the device that is below the default
+#[apply(gpu_test!)]
+pub static MESH_LOWERED_WORKGROUP_COUNT: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
         let ctx = with_limits(&ctx, |limits, _| limits.max_mesh_workgroup_total_count = 24).await;
         let grids = [[2, 3, 4], [5, 5, 1], [1, 1, 25], [24, 1, 1]];
         let (output, starts) = draw_grids(&ctx, EMITTED, &grids).await;

@@ -153,8 +153,7 @@ pub static MESH_OUT_OF_RANGE_INDICES: GpuTestConfiguration = GpuTestConfiguratio
 pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
     .run_async(|ctx| async move {
-        let program = |checks, zero_initialize_workgroup_memory| Program {
-            source: "
+        const SOURCE: &str = "
                 struct V {
                     @builtin(position) position: vec4<f32>,
                     @location(0) @interpolate(flat, first) id: u32,
@@ -169,22 +168,22 @@ pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguratio
                     @location(2) @interpolate(per_primitive) b: vec4<f32>,
                 }
                 fn triangle(i: u32) -> vec3<u32> {
-                    return vec3(i, ring_corner(i, 1, 256), ring_corner(i, 2, 256));
+                    return vec3(i, ring_corner(i, 1, MAX), ring_corner(i, 2, MAX));
                 }
-                @mesh(triangles) @vertices(256, V) @primitives(256, P) @workgroup_size(128)
+                @mesh(triangles) @vertices(MAX, V) @primitives(MAX, P) @workgroup_size(128)
                 fn ms_dirty(@builtin(local_invocation_index) lid: u32) {
-                    setMeshOutputs(256, 256);
-                    for (var i = lid; i < 256; i += 128) {
-                        setVertex(i, V(ring(i, 256), 0xDEADBEEF));
-                        setPrimitiveIndices(i, vec3(255));
+                    setMeshOutputs(MAX, MAX);
+                    for (var i = lid; i < MAX; i += 128) {
+                        setVertex(i, V(ring(i, MAX), 0xDEADBEEF));
+                        setPrimitiveIndices(i, vec3(MAX - 1));
                         setPrimitive(i, P(true, vec4(0xDEADBEEF), vec4(1e30)));
                     }
                 }
-                @mesh(triangles) @vertices(256, V) @primitives(256, P) @workgroup_size(128)
+                @mesh(triangles) @vertices(MAX, V) @primitives(MAX, P) @workgroup_size(128)
                 fn ms_main(@builtin(local_invocation_index) lid: u32) {
-                    setMeshOutputs(256, 256);
-                    for (var i = lid; i < 256; i += 128) {
-                        setVertex(i, V(ring(i, 256), i));
+                    setMeshOutputs(MAX, MAX);
+                    for (var i = lid; i < MAX; i += 128) {
+                        setVertex(i, V(ring(i, MAX), i));
                         setPrimitiveIndices(i, triangle(i));
                         if (i & 1) == 0 {
                             setPrimitive(i, P(false, vec4(i + 1), vec4(1.0)));
@@ -207,35 +206,41 @@ pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguratio
                     }
                     atomicAdd(&records[v.id][0], 1);
                     return vec4(1);
-                }",
-            checks,
-            zero_initialize_workgroup_memory,
-            ..Default::default()
-        };
-        // On an M3, leftovers only showed up with this many workgroups.
-        for (dirty_workgroups, workgroups) in [(16, 1), (1000, 64)] {
-            let geometry = |mesh, count| Geometry::Mesh {
-                task: None,
-                mesh,
-                grid: [count, 1, 1],
+                }";
+        // With at most 128 elements, each invocation zeroes one instead of looping.
+        for max in [256, 128] {
+            let source = format!("const MAX = {max}u;\n{SOURCE}");
+            let program = |checks, zero_initialize_workgroup_memory| Program {
+                source: &source,
+                checks,
+                zero_initialize_workgroup_memory,
+                ..Default::default()
             };
-            let draws = [
-                Draw::new(geometry("ms_dirty", dirty_workgroups), "fs_dirty"),
-                Draw::new(geometry("ms_main", workgroups), "fs_main"),
-            ];
-            for (checks, zero_initialize_workgroup_memory) in [
-                (ShaderRuntimeChecks::checked(), true),
-                (ShaderRuntimeChecks::checked(), false),
-                (NO_OUTPUT_CHECKS, true),
-            ] {
-                let program = program(checks, zero_initialize_workgroup_memory);
-                let output = render(&ctx, &program, &draws).await;
-                for i in 0..256 {
-                    let (a, b) = match i % 2 {
-                        0 => (i as u32 + 1, 1f32.to_bits()),
-                        _ => (0, 0),
-                    };
-                    output.assert_record(i, &[a, a, a, a, b, b, b, b, UNWRITTEN]);
+            // On an M3, leftovers only showed up with this many workgroups.
+            for (dirty_workgroups, workgroups) in [(16, 1), (1000, 64)] {
+                let geometry = |mesh, count| Geometry::Mesh {
+                    task: None,
+                    mesh,
+                    grid: [count, 1, 1],
+                };
+                let draws = [
+                    Draw::new(geometry("ms_dirty", dirty_workgroups), "fs_dirty"),
+                    Draw::new(geometry("ms_main", workgroups), "fs_main"),
+                ];
+                for (checks, zero_initialize_workgroup_memory) in [
+                    (ShaderRuntimeChecks::checked(), true),
+                    (ShaderRuntimeChecks::checked(), false),
+                    (NO_OUTPUT_CHECKS, true),
+                ] {
+                    let program = program(checks, zero_initialize_workgroup_memory);
+                    let output = render(&ctx, &program, &draws).await;
+                    for i in 0..max {
+                        let (a, b) = match i % 2 {
+                            0 => (i as u32 + 1, 1f32.to_bits()),
+                            _ => (0, 0),
+                        };
+                        output.assert_record(i, &[a, a, a, a, b, b, b, b, UNWRITTEN]);
+                    }
                 }
             }
         }

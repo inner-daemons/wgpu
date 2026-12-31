@@ -109,6 +109,7 @@ struct Outputs {
     counts: [u32; 2],
     /// The number of locations with a `vec4` for each vertex and primitive
     attributes: [u32; 2],
+    /// Each clips one side, which leaves a regular polygon around the center of the target.
     clip_distances: u32,
     cull_primitive: bool,
     primitive_index: bool,
@@ -207,8 +208,13 @@ impl Outputs {
         let clip_distances = match self.clip_distances {
             0 => String::new(),
             count => {
-                vertex_stores +=
-                    &format!("for (var c = 0u; c < {count}; c++) {{ value.clip[c] = 1.0; }}\n");
+                vertex_stores += &format!(
+                    "for (var c = 0u; c < {count}; c++) {{
+                        let angle = 6.2831853 * f32(c) / {count};
+                        value.clip[c] =
+                            dot(value.position.xy, vec2(cos(angle), sin(angle))) + 0.5;
+                    }}\n"
+                );
                 format!("@builtin(clip_distances) clip: array<f32, {count}>,")
             }
         };
@@ -297,6 +303,16 @@ impl Outputs {
     }
 
     fn check(&self, output: &Output) {
+        if self.clip_distances > 0 {
+            output.assert_pixels(|x, y| {
+                let [x, y] = [x as f32 / 8.0 - 0.9375, 0.9375 - y as f32 / 8.0];
+                let is_visible = (0..self.clip_distances).all(|c| {
+                    let angle = core::f32::consts::TAU * c as f32 / self.clip_distances as f32;
+                    x * angle.cos() + y * angle.sin() + 0.5 > 0.0
+                });
+                [u32::from(is_visible); 4]
+            });
+        }
         let Some(ids) = self.ids() else {
             assert!(output.records[0][0] > 0, "{self:?} draws nothing");
             return;
@@ -612,7 +628,8 @@ struct Memory {
     has_num_workgroups: bool,
 }
 
-/// 128 invocations write all of the memory, and then each checks what another one wrote.
+/// 128 invocations write all of the memory, and then each checks what another one wrote. The second
+/// draw also checks that it doesn't see what the first one wrote.
 async fn check_memory(ctx: &TestingContext, mut memory: Memory, outputs: Outputs) {
     // Compiling the code that zeroes the full sizes takes lavapipe over a minute.
     if ctx.adapter_info.driver == "llvmpipe" {
@@ -725,7 +742,11 @@ async fn check_memory(ctx: &TestingContext, mut memory: Memory, outputs: Outputs
             None => [emitted, 1, 1],
         },
     };
-    let output = render(ctx, &program, &[Draw::new(geometry, "fs_main")]).await;
+    let draw = Draw {
+        times: 2,
+        ..Draw::new(geometry, "fs_main")
+    };
+    let output = render(ctx, &program, &[draw]).await;
     outputs.check(&output);
     let runs = match payload {
         Some(_) => [task_count, task_count * emitted],
@@ -736,7 +757,7 @@ async fn check_memory(ctx: &TestingContext, mut memory: Memory, outputs: Outputs
         assert_eq!(results[1], UNWRITTEN, "stage {stage}: wrong words");
         assert_eq!(
             results[2].wrapping_sub(UNWRITTEN),
-            runs * 128,
+            draw.times * runs * 128,
             "stage {stage}: invocations"
         );
         assert_eq!(results[0], UNWRITTEN, "stage {stage}: leftovers");
