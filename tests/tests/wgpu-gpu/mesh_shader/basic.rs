@@ -61,7 +61,7 @@ pub async fn check_ring(
     output.assert_no_records_from(primitives as usize);
 }
 
-/// B02
+/// B02 and L04
 #[apply(gpu_test!)]
 pub static MESH_RING: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
@@ -70,6 +70,21 @@ pub static MESH_RING: GpuTestConfiguration = GpuTestConfiguration::new()
             for rotation in 0..3 {
                 check_ring(&ctx, Default::default(), false, counts, rotation).await;
             }
+        }
+        // L04: counts around multiples of 32
+        for counts in [
+            [31, 33],
+            [32, 32],
+            [33, 31],
+            [63, 65],
+            [65, 63],
+            [127, 129],
+            [128, 128],
+            [129, 127],
+            [255, 256],
+            [256, 255],
+        ] {
+            check_ring(&ctx, Default::default(), false, counts, 1).await;
         }
     });
 

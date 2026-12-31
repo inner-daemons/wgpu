@@ -148,12 +148,12 @@ pub static MESH_OUT_OF_RANGE_INDICES: GpuTestConfiguration = GpuTestConfiguratio
         }
     });
 
-/// X06 and O05. The first draw leaves other values behind. All indices are valid.
+/// O05, X06 and X07. The first draw leaves other values behind. All indices are valid.
 #[apply(gpu_test!)]
 pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
     .run_async(|ctx| async move {
-        let program = |checks| Program {
+        let program = |checks, zero_initialize_workgroup_memory| Program {
             source: "
                 struct V {
                     @builtin(position) position: vec4<f32>,
@@ -209,6 +209,7 @@ pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguratio
                     return vec4(1);
                 }",
             checks,
+            zero_initialize_workgroup_memory,
             ..Default::default()
         };
         // On an M3, leftovers only showed up with this many workgroups.
@@ -222,8 +223,13 @@ pub static MESH_UNWRITTEN_ATTRIBUTES: GpuTestConfiguration = GpuTestConfiguratio
                 Draw::new(geometry("ms_dirty", dirty_workgroups), "fs_dirty"),
                 Draw::new(geometry("ms_main", workgroups), "fs_main"),
             ];
-            for checks in [ShaderRuntimeChecks::checked(), NO_OUTPUT_CHECKS] {
-                let output = render(&ctx, &program(checks), &draws).await;
+            for (checks, zero_initialize_workgroup_memory) in [
+                (ShaderRuntimeChecks::checked(), true),
+                (ShaderRuntimeChecks::checked(), false),
+                (NO_OUTPUT_CHECKS, true),
+            ] {
+                let program = program(checks, zero_initialize_workgroup_memory);
+                let output = render(&ctx, &program, &draws).await;
                 for i in 0..256 {
                     let (a, b) = match i % 2 {
                         0 => (i as u32 + 1, 1f32.to_bits()),

@@ -1,9 +1,12 @@
 mod basic;
+mod grids;
 mod harness;
 mod limits;
 mod multiview;
+mod odd_uses;
 mod outputs;
 mod payloads;
+mod random;
 mod regressions;
 mod safety;
 
@@ -32,10 +35,13 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     basic::all_tests(tests);
     safety::all_tests(tests);
     payloads::all_tests(tests);
+    random::all_tests(tests);
     regressions::all_tests(tests);
     outputs::all_tests(tests);
     limits::all_tests(tests);
     multiview::all_tests(tests);
+    grids::all_tests(tests);
+    odd_uses::all_tests(tests);
 }
 
 fn create_depth(

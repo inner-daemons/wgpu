@@ -1,15 +1,24 @@
-//! G05, L03 and L13 of `docs/mesh-shader-rework-tests.md`
+//! G05 and group L of `docs/mesh-shader-rework-tests.md`
 
 use wgpu_test::{
     apply, gpu_test, FailureCase, GpuTestConfiguration, GpuTestInitializer, TestingContext,
 };
 
-use super::harness::{mesh_params, render, with_limits, Draw, Geometry, Program, UNWRITTEN};
+use super::harness::{
+    mesh_params, render, with_limits, Draw, Geometry, Output, Program, UNWRITTEN,
+};
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
         MESH_MOST_WORKGROUPS,
+        MESH_LOCATIONS,
+        MESH_LOCATIONS_CLIP_DISTANCES,
+        MESH_LOCATIONS_POINTS,
         MESH_MOST_LOCATIONS,
+        MESH_WORKGROUP_SHAPES,
+        MESH_FULL_MEMORY,
+        MESH_EVERYTHING_FULL,
+        MESH_EVERYTHING_FULL_WITH_MOST_LOCATIONS,
         MESH_LARGEST_PAYLOAD_IN_FLIGHT,
     ]);
 }
@@ -92,88 +101,241 @@ pub static MESH_MOST_WORKGROUPS: GpuTestConfiguration = GpuTestConfiguration::ne
             .assert_no_records_from(0);
     });
 
-/// Draw a mesh shader with `counts` vertices and primitives, and this many locations with
-/// a `vec4` for each. The first vertex location is the position.
-async fn check_locations(ctx: &TestingContext, counts: [u32; 2], locations: [u32; 2]) {
-    let [vertices, primitives] = counts;
-    let attributes = [locations[0] - 1, locations[1]];
-    let mut members = [String::new(), String::new()];
-    let mut values = [String::new(), String::new()];
-    let mut comparisons = String::new();
-    for location in 0..attributes[0] + attributes[1] {
-        let is_primitive = usize::from(location >= attributes[0]);
-        let ty = ["u32", "f32", "i32"][location as usize % 3];
-        let interpolation = ["flat, first", "per_primitive"][is_primitive];
-        members[is_primitive] += &format!(
-            "@location({location}) @interpolate({interpolation}) a{location}: vec4<{ty}>,\n"
-        );
-        values[is_primitive] += &format!(", vec4<{ty}>(value(i, {location}))");
-        let (input, element) =
-            [("v", format!("id % {vertices}")), ("p", "id".into())][is_primitive].clone();
-        // WARP 1.0.20 crashes if this compares whole vectors, probably because of how DXC optimizes
-        // `value`. See section 1.9 of `docs/mesh-shader-rework-plan.md`.
-        for (i, component) in ["x", "y", "z", "w"].iter().enumerate() {
-            comparisons += &format!(
-                "wrong |= u32({input}.a{location}.{component} != {ty}(component({element}, {location}, {i}))) << {location};\n"
+/// What a mesh shader outputs. All vertices and primitives are written.
+#[derive(Clone, Copy, Debug)]
+struct Outputs {
+    is_points: bool,
+    /// The number of vertices and primitives
+    counts: [u32; 2],
+    /// The number of locations with a `vec4` for each vertex and primitive
+    attributes: [u32; 2],
+    clip_distances: u32,
+    cull_primitive: bool,
+    primitive_index: bool,
+}
+
+impl Outputs {
+    /// The first of `locations` in the vertices is the position.
+    const fn new(counts: [u32; 2], locations: [u32; 2]) -> Self {
+        Self {
+            is_points: false,
+            counts,
+            attributes: [locations[0] - 1, locations[1]],
+            clip_distances: 0,
+            cull_primitive: false,
+            primitive_index: false,
+        }
+    }
+
+    /// How many primitives the fragment shader can tell apart
+    fn ids(&self) -> Option<u32> {
+        let [vertices, primitives] = self.counts;
+        if self.attributes[1] > 0 || self.primitive_index {
+            Some(primitives)
+        } else {
+            (self.attributes[0] > 0).then_some(vertices.min(primitives))
+        }
+    }
+
+    /// The attributes of the mesh shader
+    fn attributes(&self) -> String {
+        let [vertices, primitives] = self.counts;
+        let topology = if self.is_points {
+            "points"
+        } else {
+            "triangles"
+        };
+        let has_type = self.attributes[1] > 0 || self.cull_primitive || self.primitive_index;
+        let ty = if has_type { ", P" } else { "" };
+        format!("@mesh({topology}) @vertices({vertices}, V) @primitives({primitives}{ty})")
+    }
+
+    /// The structures, a function `write_outputs` for each of 128 invocations, and the fragment
+    /// shader. It stores a bit mask of wrong locations in the second word of a record.
+    fn source(&self) -> String {
+        let [vertices, primitives] = self.counts;
+        let mut members = [String::new(), String::new()];
+        let mut stores = [String::new(), String::new()];
+        let mut comparisons = String::new();
+        for location in 0..self.attributes[0] + self.attributes[1] {
+            let is_primitive = usize::from(location >= self.attributes[0]);
+            let ty = ["u32", "f32", "i32"][location as usize % 3];
+            let interpolation = ["flat, first", "per_primitive"][is_primitive];
+            members[is_primitive] += &format!(
+                "@location({location}) @interpolate({interpolation}) a{location}: vec4<{ty}>,\n"
+            );
+            stores[is_primitive] +=
+                &format!("value.a{location} = vec4<{ty}>(values(i, {location}));\n");
+            let (input, element) =
+                [("v", format!("id % {vertices}")), ("p", "id".into())][is_primitive].clone();
+            // WARP 1.0.20 crashes if this compares whole vectors, probably because of how DXC
+            // optimizes `values`. See section 1.9 of `docs/mesh-shader-rework-plan.md`.
+            for (i, component) in ["x", "y", "z", "w"].iter().enumerate() {
+                comparisons += &format!(
+                    "wrong |= u32({input}.a{location}.{component} != {ty}(component({element}, {location}, {i}))) << {location};\n"
+                );
+            }
+        }
+        let [vertex_members, primitive_members] = members;
+        let [mut vertex_stores, mut primitive_stores] = stores;
+
+        let mut inputs = vec![];
+        if self.attributes[0] > 0 {
+            inputs.push("v: VertexInput");
+        }
+        if self.attributes[1] > 0 {
+            inputs.push("p: Input");
+        }
+        if self.primitive_index {
+            inputs.push("@builtin(primitive_index) index: u32");
+        }
+        let inputs = inputs.join(", ");
+        let id = if self.attributes[1] > 0 {
+            format!("u32(p.a{}.x) / 256", self.attributes[0])
+        } else if self.primitive_index {
+            "index / 3".to_string()
+        } else if self.attributes[0] > 0 {
+            "u32(v.a0.x) / 256".to_string()
+        } else {
+            "0u".to_string()
+        };
+        if self.primitive_index {
+            comparisons += "wrong |= u32(index != 3 * id) << 31;\n";
+            primitive_stores += "value.index = 3 * i;\n";
+        }
+
+        let clip_distances = match self.clip_distances {
+            0 => String::new(),
+            count => {
+                vertex_stores +=
+                    &format!("for (var c = 0u; c < {count}; c++) {{ value.clip[c] = 1.0; }}\n");
+                format!("@builtin(clip_distances) clip: array<f32, {count}>,")
+            }
+        };
+        let mut built_ins = String::new();
+        if self.cull_primitive {
+            built_ins += "@builtin(cull_primitive) cull: bool,\n";
+            primitive_stores += "value.cull = false;\n";
+        }
+        if self.primitive_index {
+            built_ins += "@builtin(primitive_index) index: u32,\n";
+        }
+        let primitive_struct = match primitive_members.len() + built_ins.len() {
+            0 => String::new(),
+            _ => format!("struct P {{ {built_ins} {primitive_members} }}"),
+        };
+        let input_struct = match primitive_members.len() {
+            0 => String::new(),
+            _ => format!("struct Input {{ {primitive_members} }}"),
+        };
+        let set_primitive = match primitive_struct.len() {
+            0 => String::new(),
+            _ => format!("var value: P; {primitive_stores} setPrimitive(i, value);"),
+        };
+        let (position, indices) = if self.is_points {
+            ("pixel(i, vec2(0.0))".to_string(), format!("i % {vertices}"))
+        } else {
+            (
+                format!("ring(i, {vertices})"),
+                format!(
+                    "vec3(ring_corner(i, 0, {vertices}), ring_corner(i, 1, {vertices}),
+                        ring_corner(i, 2, {vertices}))"
+                ),
+            )
+        };
+        format!(
+            "
+            struct V {{
+                @builtin(position) position: vec4<f32>,
+                {clip_distances}
+                {vertex_members}
+            }}
+            struct VertexInput {{
+                @builtin(position) position: vec4<f32>,
+                {vertex_members}
+            }}
+            {primitive_struct}
+            {input_struct}
+            fn component(i: u32, location: u32, c: u32) -> u32 {{
+                return i * 256 + location * 4 + c;
+            }}
+            fn values(i: u32, location: u32) -> vec4<u32> {{
+                return vec4(component(i, location, 0), component(i, location, 1),
+                    component(i, location, 2), component(i, location, 3));
+            }}
+            fn write_outputs(lid: u32) {{
+                for (var i = lid; i < {vertices}; i += 128) {{
+                    var value: V;
+                    value.position = {position};
+                    {vertex_stores}
+                    setVertex(i, value);
+                }}
+                for (var i = lid; i < {primitives}; i += 128) {{
+                    setPrimitiveIndices(i, {indices});
+                    {set_primitive}
+                }}
+            }}
+            @fragment
+            fn fs_main({inputs}) -> @location(0) vec4<u32> {{
+                let id = {id};
+                var wrong = 0u;
+                {comparisons}
+                if wrong != 0 {{ atomicStore(&records[id][1], wrong); }}
+                atomicAdd(&records[id][0], 1);
+                return vec4(1);
+            }}"
+        )
+    }
+
+    fn enables(&self) -> &'static str {
+        match (self.clip_distances > 0, self.primitive_index) {
+            (false, false) => "",
+            (true, false) => "enable clip_distances;",
+            (false, true) => "enable primitive_index;",
+            (true, true) => "enable clip_distances; enable primitive_index;",
+        }
+    }
+
+    fn check(&self, output: &Output) {
+        let Some(ids) = self.ids() else {
+            assert!(output.records[0][0] > 0, "{self:?} draws nothing");
+            return;
+        };
+        for (i, record) in output.records.iter().enumerate() {
+            let is_hit = (i as u32) < ids;
+            assert_eq!(record[0] > 0, is_hit, "{self:?}, record {i}");
+            assert_eq!(
+                record[1], UNWRITTEN,
+                "{self:?}, record {i}: wrong locations"
             );
         }
     }
-    let [vertex_members, primitive_members] = members;
-    let [vertex_values, primitive_values] = values;
-    let (primitive_struct, primitive_type, set_primitive, input, id) = if attributes[1] == 0 {
-        (
-            "".into(),
-            "",
-            "".into(),
-            "",
-            "u32(v.a0.x) / 256".to_string(),
-        )
-    } else {
-        // Without the comma that separates it from the position of a vertex
-        let primitive_values = &primitive_values[2..];
-        (
-            format!("struct P {{ {primitive_members} }}"),
-            ", P",
-            format!("setPrimitive(i, P({primitive_values}));"),
-            ", p: P",
-            format!("u32(p.a{}.x) / 256", attributes[0]),
-        )
-    };
+
+    fn topology(&self) -> wgpu::PrimitiveTopology {
+        match self.is_points {
+            true => wgpu::PrimitiveTopology::PointList,
+            false => wgpu::PrimitiveTopology::TriangleList,
+        }
+    }
+}
+
+async fn check_outputs(ctx: &TestingContext, outputs: Outputs) {
     let source = format!(
-        "
-        struct V {{ @builtin(position) position: vec4<f32>, {vertex_members} }}
-        {primitive_struct}
-        fn component(i: u32, location: u32, c: u32) -> u32 {{ return i * 256 + location * 4 + c; }}
-        fn value(i: u32, location: u32) -> vec4<u32> {{
-            return vec4(component(i, location, 0), component(i, location, 1),
-                component(i, location, 2), component(i, location, 3));
-        }}
-        @mesh(triangles) @vertices({vertices}, V) @primitives({primitives}{primitive_type})
-        @workgroup_size(128)
+        "{}
+        {} @workgroup_size(128)
         fn ms_main(@builtin(local_invocation_index) lid: u32) {{
-            setMeshOutputs({vertices}, {primitives});
-            for (var i = lid; i < {vertices}; i += 128) {{
-                setVertex(i, V(ring(i, {vertices}){vertex_values}));
-            }}
-            for (var i = lid; i < {primitives}; i += 128) {{
-                setPrimitiveIndices(i, vec3(
-                    ring_corner(i, 0, {vertices}), ring_corner(i, 1, {vertices}),
-                    ring_corner(i, 2, {vertices})));
-                {set_primitive}
-            }}
-        }}
-        @fragment
-        fn fs_main(v: V{input}) -> @location(0) vec4<u32> {{
-            let id = ({id});
-            var wrong = 0u;
-            {comparisons}
-            if wrong != 0 {{ atomicStore(&records[id][1], wrong); }}
-            atomicAdd(&records[id][0], 1);
-            return vec4(1);
+            setMeshOutputs({}, {});
+            write_outputs(lid);
         }}",
+        outputs.source(),
+        outputs.attributes(),
+        outputs.counts[0],
+        outputs.counts[1],
     );
     let program = Program {
+        enables: outputs.enables(),
         source: &source,
+        topology: outputs.topology(),
         ..Default::default()
     };
     // Other workgroups run at the same time.
@@ -182,18 +344,69 @@ async fn check_locations(ctx: &TestingContext, counts: [u32; 2], locations: [u32
         mesh: "ms_main",
         grid: [16, 1, 1],
     };
-    println!("{vertices}/{primitives} with {locations:?} locations");
+    println!("{outputs:?}");
     let output = render(ctx, &program, &[Draw::new(geometry, "fs_main")]).await;
-    // Without attributes, only the first vertex tells primitives apart.
-    let ids = match attributes[1] {
-        0 => vertices.min(primitives),
-        _ => primitives,
-    };
-    for i in 0..ids {
-        output.assert_record(i as usize, &[UNWRITTEN]);
-    }
-    output.assert_no_records_from(ids as usize);
+    outputs.check(&output);
 }
+
+/// L01, with the default limits. The largest ones that they allow, and one location less.
+#[apply(gpu_test!)]
+pub static MESH_LOCATIONS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params().features(wgpu::Features::PRIMITIVE_INDEX))
+    .run_async(|ctx| async move {
+        const FULL: [u32; 2] = [256, 256];
+        let with_built_ins = |outputs| Outputs {
+            cull_primitive: true,
+            primitive_index: true,
+            ..outputs
+        };
+        for outputs in [
+            Outputs::new(FULL, [8, 0]),
+            Outputs::new(FULL, [1, 7]),
+            Outputs::new(FULL, [4, 4]),
+            Outputs::new(FULL, [7, 0]),
+            Outputs::new([3, 1], [8, 0]),
+            Outputs::new(FULL, [1, 0]),
+            with_built_ins(Outputs::new(FULL, [1, 0])),
+            with_built_ins(Outputs::new(FULL, [6, 0])),
+            with_built_ins(Outputs::new(FULL, [3, 3])),
+        ] {
+            check_outputs(&ctx, outputs).await;
+        }
+    });
+
+/// L01 with clip distances
+#[apply(gpu_test!)]
+pub static MESH_LOCATIONS_CLIP_DISTANCES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params().features(wgpu::Features::CLIP_DISTANCES))
+    .run_async(|ctx| async move {
+        for (clip_distances, locations) in [(7, [1, 0]), (4, [3, 1])] {
+            let outputs = Outputs {
+                clip_distances,
+                ..Outputs::new([256, 256], locations)
+            };
+            check_outputs(&ctx, outputs).await;
+        }
+    });
+
+/// L01 and L04 with points, whose hidden size takes one location
+#[apply(gpu_test!)]
+pub static MESH_LOCATIONS_POINTS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params().features(wgpu::Features::EXPERIMENTAL_MESH_SHADER_POINTS))
+    .run_async(|ctx| async move {
+        for (counts, locations) in [
+            ([256, 256], [7, 0]),
+            ([256, 256], [2, 5]),
+            ([1, 1], [7, 0]),
+            ([1, 256], [1, 6]),
+        ] {
+            let outputs = Outputs {
+                is_points: true,
+                ..Outputs::new(counts, locations)
+            };
+            check_outputs(&ctx, outputs).await;
+        }
+    });
 
 /// L03, for the largest numbers of locations that the rule about the output's size allows
 #[apply(gpu_test!)]
@@ -227,9 +440,9 @@ pub static MESH_MOST_LOCATIONS: GpuTestConfiguration = GpuTestConfiguration::new
             // Pipelines take long to compile on lavapipe, whose limit is 31.
             let tested = if limit > 8 { 3 } else { 8 };
             for split in splits.iter().step_by(splits.len().div_ceil(tested)) {
-                check_locations(&ctx, counts, *split).await;
+                check_outputs(&ctx, Outputs::new(counts, *split)).await;
             }
-            check_locations(&ctx, counts, *splits.last().unwrap()).await;
+            check_outputs(&ctx, Outputs::new(counts, *splits.last().unwrap())).await;
         }
     });
 
@@ -319,3 +532,312 @@ pub static MESH_LARGEST_PAYLOAD_IN_FLIGHT: GpuTestConfiguration = GpuTestConfigu
             }
         }
     });
+
+/// L20 and R13. Each invocation appears once.
+#[apply(gpu_test!)]
+pub static MESH_WORKGROUP_SHAPES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        for [x, y, z] in [
+            [128, 1, 1],
+            [1, 128, 1],
+            [1, 1, 128],
+            [2, 4, 16],
+            [8, 4, 4],
+            [5, 5, 5],
+            [1, 1, 127],
+            [1, 1, 1],
+        ] {
+            println!("{x}x{y}x{z}");
+            let source = format!(
+                "
+                struct V {{ @builtin(position) position: vec4<f32> }}
+                var<task_payload> payload: u32;
+                fn log(first: u32, lid: u32, local: vec3<u32>) {{
+                    if any(local >= vec3({x}u, {y}u, {z}u))
+                        || lid != local.x + {x} * (local.y + {y} * local.z) {{
+                        atomicStore(&records[255][1], lid);
+                    }}
+                    log_run(first + lid);
+                }}
+                @task @payload(payload) @workgroup_size({x}, {y}, {z})
+                fn ts_main(
+                    @builtin(local_invocation_index) lid: u32,
+                    @builtin(local_invocation_id) local: vec3<u32>,
+                ) {{
+                    log(0, lid, local);
+                    emitMeshTasks(1, 1, 1);
+                }}
+                @mesh(triangles) @vertices(3, V) @primitives(1) @payload(payload)
+                @workgroup_size({x}, {y}, {z})
+                fn ms_main(
+                    @builtin(local_invocation_index) lid: u32,
+                    @builtin(local_invocation_id) local: vec3<u32>,
+                ) {{
+                    setMeshOutputs(0, 0);
+                    log(1000, lid, local);
+                }}
+                @fragment
+                fn fs_main() -> @location(0) vec4<u32> {{ return vec4(1); }}"
+            );
+            let program = Program {
+                source: &source,
+                ..Default::default()
+            };
+            let geometry = Geometry::Mesh {
+                task: Some("ts_main"),
+                mesh: "ms_main",
+                grid: [1; 3],
+            };
+            let output = render(&ctx, &program, &[Draw::new(geometry, "fs_main")]).await;
+            let count = x * y * z;
+            output.assert_runs((0..count).chain(1000..1000 + count));
+        }
+    });
+
+/// How many words of memory the stages use, and how many workgroups there are.
+#[derive(Clone, Copy, Debug)]
+struct Memory {
+    /// Without a payload, there is no task shader.
+    payload: Option<u32>,
+    task: u32,
+    mesh: u32,
+    /// How many task workgroups there are, and how many mesh workgroups each of them emits
+    grid: [u32; 2],
+    has_num_workgroups: bool,
+}
+
+/// 128 invocations write all of the memory, and then each checks what another one wrote.
+async fn check_memory(ctx: &TestingContext, memory: Memory, outputs: Outputs) {
+    println!("{memory:?}, {outputs:?}");
+    let Memory {
+        payload,
+        task,
+        mesh,
+        grid,
+        has_num_workgroups,
+    } = memory;
+    let [task_count, emitted] = grid;
+    let payload_words = payload.unwrap_or(1);
+    let source = format!(
+        "{}
+        var<task_payload> payload: array<u32, {payload_words}>;
+        var<workgroup> task_words: array<u32, {task}>;
+        var<workgroup> mesh_words: array<u32, {mesh}>;
+
+        fn word(i: u32, seed: u32) -> u32 {{ return (i + seed) * 2654435761u; }}
+        // Stores the results where the fragment shader doesn't.
+        fn report(stage: u32, leftovers: u32, wrong: u32) {{
+            if leftovers != 0 {{ atomicStore(&records[0][2 + 3 * stage], leftovers); }}
+            if wrong != 0 {{ atomicStore(&records[0][3 + 3 * stage], wrong); }}
+            atomicAdd(&records[0][4 + 3 * stage], 1);
+        }}
+        // Word 0 of the payload is the seed.
+        fn check_payload(lid: u32, seed: u32) -> u32 {{
+            var wrong = 0u;
+            for (var i = lid; i < {payload_words}; i += 128) {{
+                wrong += u32(i > 0 && payload[i] != word(i, seed));
+            }}
+            return wrong;
+        }}
+
+        @task @payload(payload) @workgroup_size(128)
+        fn ts_main(
+            @builtin(local_invocation_index) lid: u32,
+            @builtin(workgroup_id) id: vec3<u32>,
+        ) {{
+            let seed = 1000 * id.x + 1;
+            var leftovers = 0u;
+            for (var i = lid; i < {task}; i += 128) {{ leftovers |= task_words[i]; }}
+            for (var i = lid; i < {payload_words}; i += 128) {{ leftovers |= payload[i]; }}
+            workgroupBarrier();
+            for (var i = lid; i < {task}; i += 128) {{ task_words[i] = word(i, ~seed); }}
+            for (var i = lid; i < {payload_words}; i += 128) {{ payload[i] = word(i, seed); }}
+            if lid == 0 {{ payload[0] = seed; }}
+            workgroupBarrier();
+            let other = (lid + 77) % 128;
+            var wrong = check_payload(other, seed);
+            for (var i = other; i < {task}; i += 128) {{
+                wrong += u32(task_words[i] != word(i, ~seed));
+            }}
+            report(0, leftovers, wrong);
+            emitMeshTasks({emitted}, 1, 1);
+        }}
+
+        {} {} @workgroup_size(128)
+        fn ms_main(
+            @builtin(local_invocation_index) lid: u32,
+            @builtin(workgroup_id) id: vec3<u32>,
+            {}
+        ) {{
+            setMeshOutputs({}, {});
+            let seed = 1000 * id.x + 1;
+            var leftovers = 0u;
+            for (var i = lid; i < {mesh}; i += 128) {{ leftovers |= mesh_words[i]; }}
+            workgroupBarrier();
+            for (var i = lid; i < {mesh}; i += 128) {{ mesh_words[i] = word(i, seed); }}
+            workgroupBarrier();
+            let other = (lid + 77) % 128;
+            var wrong = 0u;
+            for (var i = other; i < {mesh}; i += 128) {{
+                wrong += u32(mesh_words[i] != word(i, seed));
+            }}
+            {}
+            {}
+            report(1, leftovers, wrong);
+            write_outputs(lid);
+        }}",
+        outputs.source(),
+        outputs.attributes(),
+        payload.map_or("", |_| "@payload(payload)"),
+        match has_num_workgroups {
+            true => "@builtin(num_workgroups) grid: vec3<u32>,",
+            false => "",
+        },
+        outputs.counts[0],
+        outputs.counts[1],
+        payload.map_or("", |_| "wrong += check_payload(other, payload[0]);"),
+        match has_num_workgroups {
+            true => format!("wrong += u32(any(grid != vec3({emitted}u, 1, 1)));"),
+            false => String::new(),
+        },
+    );
+    let program = Program {
+        source: &source,
+        ..Default::default()
+    };
+    let geometry = Geometry::Mesh {
+        task: payload.map(|_| "ts_main"),
+        mesh: "ms_main",
+        grid: match payload {
+            Some(_) => [task_count, 1, 1],
+            None => [emitted, 1, 1],
+        },
+    };
+    let output = render(ctx, &program, &[Draw::new(geometry, "fs_main")]).await;
+    outputs.check(&output);
+    let runs = match payload {
+        Some(_) => [task_count, task_count * emitted],
+        None => [0, emitted],
+    };
+    // lavapipe doesn't zero workgroup memory, see `MESH_WORKGROUP_MEMORY_STARTS_ZEROED`.
+    let is_zeroed = ctx.adapter_info.driver != "llvmpipe";
+    for (stage, runs) in runs.into_iter().enumerate() {
+        let results = &output.records[0][2 + 3 * stage..][..3];
+        assert_eq!(results[1], UNWRITTEN, "stage {stage}: wrong words");
+        assert_eq!(
+            results[2].wrapping_sub(UNWRITTEN),
+            runs * 128,
+            "stage {stage}: invocations"
+        );
+        if is_zeroed {
+            assert_eq!(results[0], UNWRITTEN, "stage {stage}: leftovers");
+        }
+    }
+}
+
+/// The largest default payload, and the memory that fits next to it
+const LARGEST_PAYLOAD: Memory = Memory {
+    payload: Some(3836),
+    task: 4352,
+    mesh: 3328,
+    grid: [2, 2],
+    has_num_workgroups: false,
+};
+const NO_PAYLOAD: Memory = Memory {
+    payload: None,
+    task: 1,
+    mesh: 7164,
+    grid: [1, 4],
+    has_num_workgroups: false,
+};
+
+/// lavapipe needs about 10 seconds to compile a pipeline that zeroes the largest payload, and CI
+/// more, so it only runs one of them per test.
+fn is_slow_to_compile(ctx: &TestingContext, memory: Memory) -> bool {
+    ctx.adapter_info.driver == "llvmpipe"
+        && memory.payload == LARGEST_PAYLOAD.payload
+        && !memory.has_num_workgroups
+}
+
+/// L11 and L21 to L23. Each of these is exactly at both limits for workgroup memory.
+#[apply(gpu_test!)]
+pub static MESH_FULL_MEMORY: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let limits = &ctx.device_limits;
+        assert_eq!(limits.max_task_payload_size, 4 * 3836);
+        for memory in [
+            LARGEST_PAYLOAD,
+            Memory {
+                payload: Some(1),
+                task: 8184,
+                mesh: 7160,
+                ..LARGEST_PAYLOAD
+            },
+            Memory {
+                payload: Some(5),
+                task: 8180,
+                mesh: 7156,
+                ..LARGEST_PAYLOAD
+            },
+            NO_PAYLOAD,
+        ] {
+            let payload = memory.payload.map_or(0, |words| words.next_multiple_of(4));
+            assert_eq!(
+                4 * (payload + memory.mesh),
+                limits.max_mesh_workgroup_storage_size
+            );
+            if memory.payload.is_some() {
+                assert_eq!(
+                    4 * (payload + memory.task),
+                    limits.max_task_workgroup_storage_size
+                );
+            }
+            if is_slow_to_compile(&ctx, memory) {
+                continue;
+            }
+            check_memory(&ctx, memory, Outputs::new([3, 1], [2, 0])).await;
+        }
+    });
+
+const EVERYTHING: Memory = Memory {
+    has_num_workgroups: true,
+    ..LARGEST_PAYLOAD
+};
+
+/// L30 and L31: memory, payload and outputs at their limits at the same time. On D3D12, payload
+/// and outputs then take 48124 of 48128 bytes. Metal doesn't count the payload, so its largest
+/// case is the one without.
+#[apply(gpu_test!)]
+pub static MESH_EVERYTHING_FULL: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        // Drivers may run out of internal memory.
+        let many = Memory {
+            grid: [10, 100],
+            ..EVERYTHING
+        };
+        for memory in [LARGEST_PAYLOAD, many, NO_PAYLOAD] {
+            if !is_slow_to_compile(&ctx, memory) {
+                check_memory(&ctx, memory, Outputs::new([256, 256], [4, 4])).await;
+            }
+        }
+    });
+
+/// L32. Does nothing if the adapter doesn't support as many locations.
+#[apply(gpu_test!)]
+pub static MESH_EVERYTHING_FULL_WITH_MOST_LOCATIONS: GpuTestConfiguration =
+    GpuTestConfiguration::new()
+        .parameters(mesh_params())
+        .run_async(|ctx| async move {
+            if ctx.adapter.limits().max_mesh_output_locations < 30 {
+                return;
+            }
+            let ctx = with_limits(&ctx, |limits, _| {
+                limits.max_mesh_output_locations = 30;
+                limits.max_inter_stage_shader_variables = 29;
+            })
+            .await;
+            check_memory(&ctx, EVERYTHING, Outputs::new([64, 124], [28, 2])).await;
+        });

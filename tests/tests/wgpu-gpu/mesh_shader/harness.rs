@@ -46,6 +46,13 @@ fn ring(i: u32, count: u32) -> vec4<f32> {
 fn ring_corner(primitive: u32, corner: u32, count: u32) -> u32 {
     return (primitive + corner * count / 3) % count;
 }
+
+// For [`Output::assert_runs`]
+fn log_run(index: u32) {
+    let record = index / 480;
+    atomicAdd(&records[record][0], 1);
+    atomicXor(&records[record][1 + index % 480 / 32], 1u << (index % 32));
+}
 ";
 
 pub fn mesh_params() -> TestParameters {
@@ -63,6 +70,10 @@ pub struct Program<'a> {
     pub source: &'a str,
     pub checks: wgpu::ShaderRuntimeChecks,
     pub topology: wgpu::PrimitiveTopology,
+    pub cull_mode: Option<wgpu::Face>,
+    pub zero_initialize_workgroup_memory: bool,
+    /// A depth format makes this a depth-only pass, without a fragment shader. [`Output::pixels`]
+    /// then has the depth in the first component.
     pub format: wgpu::TextureFormat,
     /// The number of layers of the color target. More than one makes it a multiview pass.
     pub views: u32,
@@ -77,6 +88,8 @@ impl Default for Program<'_> {
             source: "",
             checks: wgpu::ShaderRuntimeChecks::checked(),
             topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            zero_initialize_workgroup_memory: true,
             format: wgpu::TextureFormat::Rgba32Uint,
             views: 1,
             resources: None,
@@ -92,6 +105,11 @@ pub enum Geometry<'a> {
         grid: [u32; 3],
     },
     Vertices {
+        entry_point: &'a str,
+        count: u32,
+    },
+    /// The indices are 0 to `count`, in reverse.
+    Indexed {
         entry_point: &'a str,
         count: u32,
     },
@@ -154,6 +172,21 @@ impl Output {
     pub fn assert_no_records_from(&self, start: usize) {
         for index in start..RECORDS {
             self.assert_no_record(index);
+        }
+    }
+
+    /// Check that `log_run` was called exactly once for each of `indices`, and not for any others.
+    #[track_caller]
+    pub fn assert_runs(&self, indices: impl IntoIterator<Item = u32>) {
+        let mut expected = vec![[UNWRITTEN; 16]; RECORDS];
+        expected.iter_mut().for_each(|record| record[0] = 0);
+        for index in indices {
+            let record = &mut expected[index as usize / 480];
+            record[0] += 1;
+            record[1 + index as usize % 480 / 32] ^= 1 << (index % 32);
+        }
+        for (i, (record, expected)) in self.records.iter().zip(&expected).enumerate() {
+            assert_eq!(record, expected, "runs from {}", i * 480);
         }
     }
 
@@ -275,7 +308,7 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
             ),
             buffer_entry(
                 1,
-                wgpu::ShaderStages::FRAGMENT,
+                wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | wgpu::ShaderStages::FRAGMENT,
                 wgpu::BufferBindingType::Storage { read_only: false },
             ),
         ],
@@ -289,18 +322,38 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
         immediate_size: 0,
     });
 
+    let is_depth = program.format.has_depth_aspect();
+    let color_attachment = wgpu::RenderPassColorAttachment {
+        view: &view,
+        resolve_target: None,
+        depth_slice: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            store: wgpu::StoreOp::Store,
+        },
+    };
+    let depth_attachment = wgpu::RenderPassDepthStencilAttachment {
+        view: &view,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(1.0),
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
+    };
+    let depth_stencil = is_depth.then(|| wgpu::DepthStencilState {
+        format: program.format,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Less),
+        stencil: Default::default(),
+        bias: Default::default(),
+    });
+
     let mut encoder = device.create_command_encoder(&Default::default());
     {
+        let color_attachments = [Some(color_attachment)];
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: if is_depth { &[] } else { &color_attachments },
+            depth_stencil_attachment: is_depth.then_some(depth_attachment),
             multiview_mask,
             ..Default::default()
         });
@@ -329,16 +382,18 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
             });
             let compilation_options = wgpu::PipelineCompilationOptions {
                 constants: draw.constants,
-                ..Default::default()
+                zero_initialize_workgroup_memory: program.zero_initialize_workgroup_memory,
             };
-            let fragment = Some(wgpu::FragmentState {
+            let targets = [Some(program.format.into())];
+            let fragment = (!is_depth).then(|| wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some(draw.fragment),
-                targets: &[Some(program.format.into())],
+                targets: &targets,
                 compilation_options: compilation_options.clone(),
             });
             let primitive = wgpu::PrimitiveState {
                 topology: program.topology,
+                cull_mode: program.cull_mode,
                 ..Default::default()
             };
             pass.set_bind_group(0, &bind_group, &[]);
@@ -359,7 +414,7 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                         },
                         fragment,
                         primitive,
-                        depth_stencil: None,
+                        depth_stencil: depth_stencil.clone(),
                         multisample: Default::default(),
                         multiview_mask,
                         cache: None,
@@ -367,7 +422,8 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                     pass.set_pipeline(&pipeline);
                     pass.draw_mesh_tasks(grid[0], grid[1], grid[2]);
                 }
-                Geometry::Vertices { entry_point, count } => {
+                Geometry::Vertices { entry_point, count }
+                | Geometry::Indexed { entry_point, count } => {
                     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                         label: None,
                         layout: Some(&layout),
@@ -379,13 +435,24 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
                         },
                         fragment,
                         primitive,
-                        depth_stencil: None,
+                        depth_stencil: depth_stencil.clone(),
                         multisample: Default::default(),
                         multiview_mask,
                         cache: None,
                     });
                     pass.set_pipeline(&pipeline);
-                    pass.draw(0..count, 0..1);
+                    if let Geometry::Indexed { .. } = draw.geometry {
+                        let indices: Vec<u32> = (0..count).rev().collect();
+                        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: None,
+                            contents: bytemuck::cast_slice(&indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                        pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..count, 0, 0..1);
+                    } else {
+                        pass.draw(0..count, 0..1);
+                    }
                 }
             }
         }
@@ -409,8 +476,12 @@ pub async fn render(ctx: &TestingContext, program: &Program<'_>, draws: &[Draw<'
     let pixels = texture_readback
         .retrieve(ctx, wgpu::TextureAspect::All)
         .await;
-    Output {
-        records,
-        pixels: bytemuck::pod_collect_to_vec(pixels.all()),
-    }
+    let pixels = match is_depth {
+        true => bytemuck::pod_collect_to_vec::<_, u32>(pixels.all())
+            .into_iter()
+            .map(|depth| [depth, 0, 0, 0])
+            .collect(),
+        false => bytemuck::pod_collect_to_vec(pixels.all()),
+    };
+    Output { records, pixels }
 }

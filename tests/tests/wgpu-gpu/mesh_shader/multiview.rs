@@ -1,7 +1,8 @@
-//! V19 and V23 of `docs/mesh-shader-rework-tests.md`
+//! V15, V17 to V19 and V23 of `docs/mesh-shader-rework-tests.md`
 
 use std::num::NonZeroU32;
 
+use wgpu::util::DeviceExt;
 use wgpu_test::{
     apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
 };
@@ -16,6 +17,10 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_TWO_VIEWS,
         MESH_THREE_VIEWS,
         MESH_EIGHT_VIEWS,
+        MESH_VIEW_MATRICES,
+        MESH_SETTERS_PER_VIEW,
+        MESH_MULTIVIEW_RUNS,
+        MESH_MULTIVIEW_UNREAD_PRIMITIVE_DATA,
     ]);
 }
 
@@ -284,4 +289,251 @@ pub static MESH_LARGEST_MULTIVIEW_COLOR: GpuTestConfiguration = GpuTestConfigura
                 });
             }
         }
+    });
+
+/// V15. `view_index` selects a matrix from a uniform buffer and a color from a constant.
+#[apply(gpu_test!)]
+pub static MESH_VIEW_MATRICES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(multiview_params(2))
+    .run_async(|ctx| async move {
+        let device = &ctx.device;
+        // The first swaps x and y. The second halves the size and moves to the lower right,
+        // with centers on those of pixels.
+        #[rustfmt::skip]
+        let matrices = [
+            [[0f32, 1., 0., 0.], [1., 0., 0., 0.], [0., 0., 1., 0.], [0., 0., 0., 1.]],
+            [[0.5, 0., 0., 0.], [0., 0.5, 0., 0.], [0., 0., 1., 0.], [0.53125, -0.53125, 0., 1.]],
+        ];
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::bytes_of(&matrices),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::MESH,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        let program = |views| Program {
+            source: "
+                struct V {
+                    @builtin(position) position: vec4<f32>,
+                    @location(0) @interpolate(flat, first) color: vec3<u32>,
+                }
+                @group(1) @binding(0) var<uniform> matrices: array<mat4x4<f32>, 2>;
+                const COLORS = array(vec3(1u, 2u, 3u), vec3(40u, 50u, 60u));
+
+                @mesh(triangles) @vertices(192, V) @primitives(64) @workgroup_size(64)
+                fn ms_main(
+                    @builtin(local_invocation_index) i: u32,
+                    @builtin(view_index) view_index: u32,
+                ) {
+                    setMeshOutputs(192, 64);
+                    let view = view_index + params.x;
+                    for (var c = 0u; c < 3; c++) {
+                        // Every other pixel in x and y, so that nothing overlaps at half the size.
+                        let position = pixel_corner(i % 8 * 2 + i / 8 * 32, c);
+                        let color = COLORS[view] * (i + 1);
+                        setVertex(3 * i + c, V(matrices[view] * position, color));
+                    }
+                    setPrimitiveIndices(i, 3 * i + vec3(0, 1, 2));
+                }
+                @fragment
+                fn fs_main(v: V) -> @location(0) vec4<u32> { return vec4(v.color, 1); }",
+            views,
+            resources: Some((&layout, &bind_group)),
+            ..Default::default()
+        };
+        let draw = |view| Draw {
+            params: [view, 0, 0, 0],
+            ..Draw::new(Geometry::mesh("ms_main"), "fs_main")
+        };
+        let both = render(&ctx, &program(2), &[draw(0)]).await;
+        let mut images = Vec::new();
+        for view in 0..2 {
+            let single = render(&ctx, &program(1), &[draw(view)]).await;
+            both.assert_layer(view, |x, y| single.pixels[(y * 16 + x) as usize]);
+            let red = single.pixels.iter().map(|pixel| pixel[0]);
+            assert_eq!(red.clone().filter(|&red| red > 0).count(), 64);
+            images.push(red.collect::<Vec<_>>());
+        }
+        assert_ne!(images[0], images[1]);
+        // Triangle 1 of the first view
+        assert_eq!(both.pixels[13 * 16 + 15], [2, 4, 6, 1]);
+    });
+
+/// V17. Only one view culls odd triangles, and the other one lacks a vertex of every third.
+#[apply(gpu_test!)]
+pub static MESH_SETTERS_PER_VIEW: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(multiview_params(2))
+    .run_async(|ctx| async move {
+        let program = Program {
+            source: "
+                struct V {
+                    @builtin(position) position: vec4<f32>,
+                    @location(0) @interpolate(flat, first) color: u32,
+                }
+                struct P { @builtin(cull_primitive) cull: bool }
+                @mesh(triangles) @vertices(192, V) @primitives(64, P) @workgroup_size(64)
+                fn ms_main(
+                    @builtin(local_invocation_index) i: u32,
+                    @builtin(view_index) view: u32,
+                ) {
+                    setMeshOutputs(192, 64);
+                    for (var c = 0u; c < 3; c++) {
+                        if view == 0 || i % 3 != 0 || c != 2 {
+                            setVertex(3 * i + c, V(pixel_corner(i, c), i + 100 * view));
+                        }
+                    }
+                    setPrimitiveIndices(i, 3 * i + vec3(0, 1, 2));
+                    setPrimitive(i, P(view == 0 && i % 2 == 1));
+                }
+                @fragment
+                fn fs_main(v: V) -> @location(0) vec4<u32> { return vec4(v.color, 0, 0, 1); }",
+            views: 2,
+            ..Default::default()
+        };
+        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+        let output = render(&ctx, &program, &[draw]).await;
+        for view in 0..2 {
+            output.assert_layer(view, |x, y| {
+                let i = y * 16 + x;
+                let is_missing = if view == 0 { i % 2 == 1 } else { i % 3 == 0 };
+                if i >= 64 || is_missing {
+                    [0; 4]
+                } else {
+                    [i + 100 * view, 0, 0, 1]
+                }
+            });
+        }
+    });
+
+/// V18. Each workgroup runs at least once and at most once per view.
+#[apply(gpu_test!)]
+pub static MESH_MULTIVIEW_RUNS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(multiview_params(2))
+    .run_async(|ctx| async move {
+        let program = Program {
+            source: "
+                struct V {
+                    @builtin(position) position: vec4<f32>,
+                    @location(0) @interpolate(flat, first) color: vec2<u32>,
+                }
+                struct Payload { id: u32, colors: array<u32, 2> }
+                var<task_payload> payload: Payload;
+
+                @task @payload(payload) @workgroup_size(1)
+                fn ts_main(@builtin(workgroup_id) id: vec3<u32>) {
+                    atomicAdd(&records[id.x][0], 1);
+                    payload = Payload(id.x, array(1000 + id.x, 2000 + id.x));
+                    emitMeshTasks(2, 1, 1);
+                }
+                @mesh(triangles) @vertices(3, V) @primitives(1) @payload(payload)
+                @workgroup_size(1)
+                fn ms_main(
+                    @builtin(workgroup_id) id: vec3<u32>,
+                    @builtin(view_index) view: u32,
+                ) {
+                    setMeshOutputs(3, 1);
+                    let index = 2 * payload.id + id.x;
+                    atomicAdd(&records[index + 128][0], 1);
+                    let color = select(payload.colors[0], payload.colors[1], view == 1);
+                    for (var i = 0u; i < 3; i++) {
+                        setVertex(i, V(pixel_corner(index, i), vec2(color, view)));
+                    }
+                    setPrimitiveIndices(0, vec3(0, 1, 2));
+                }
+                @fragment
+                fn fs_main(v: V) -> @location(0) vec4<u32> { return vec4(v.color, 0, 1); }",
+            views: 2,
+            ..Default::default()
+        };
+        let geometry = Geometry::Mesh {
+            task: Some("ts_main"),
+            mesh: "ms_main",
+            grid: [64, 1, 1],
+        };
+        let output = render(&ctx, &program, &[Draw::new(geometry, "fs_main")]).await;
+        for view in 0..2 {
+            output.assert_layer(view, |x, y| match y * 16 + x {
+                i @ 0..128 => [1000 * (view + 1) + i / 2, view, 0, 1],
+                _ => [0; 4],
+            });
+        }
+        for (name, records) in [("task", 0..64), ("mesh", 128..256)] {
+            let runs: Vec<_> = output.records[records].iter().map(|r| r[0]).collect();
+            println!("runs of {name} workgroups: {runs:?}");
+            assert!(runs.iter().all(|runs| (1..=2).contains(runs)), "{name}");
+        }
+    });
+
+/// Apple's driver only has the bug if the fragment shader reads per-primitive data. See
+/// section 1.16 of `docs/mesh-shader-rework-plan.md`.
+#[apply(gpu_test!)]
+pub static MESH_MULTIVIEW_UNREAD_PRIMITIVE_DATA: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(multiview_params(2).features(wgpu::Features::PRIMITIVE_INDEX))
+    .run_async(|ctx| async move {
+        let program = Program {
+            enables: "enable primitive_index;",
+            source: "
+                struct V {
+                    @builtin(position) position: vec4<f32>,
+                    @location(0) @interpolate(flat, first) data: vec4<u32>,
+                }
+                struct P {
+                    @builtin(primitive_index) index: u32,
+                    @location(1) @interpolate(per_primitive) data: u32,
+                }
+                @mesh(triangles) @vertices(192, V) @primitives(64, P) @workgroup_size(64)
+                fn ms_main(
+                    @builtin(local_invocation_index) i: u32,
+                    @builtin(view_index) view: u32,
+                ) {
+                    setMeshOutputs(192, 64);
+                    for (var c = 0u; c < 3; c++) {
+                        let data = vec4(i, i + 100, i + 200, i + 1000 * view);
+                        setVertex(3 * i + c, V(pixel_corner(i, c), data));
+                    }
+                    setPrimitiveIndices(i, 3 * i + vec3(0, 1, 2));
+                    setPrimitive(i, P(5000 + i, 6000 + i));
+                }
+                struct Input { @location(1) @interpolate(per_primitive) data: u32 }
+                @fragment
+                fn fs_main(
+                    v: V, p: Input, @builtin(primitive_index) index: u32,
+                ) -> @location(0) vec4<u32> {
+                    atomicAdd(&records[v.data.x][0], 1);
+                    return v.data;
+                }",
+            views: 2,
+            ..Default::default()
+        };
+        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+        let output = render(&ctx, &program, &[draw]).await;
+        for view in 0..2 {
+            output.assert_layer(view, |x, y| match y * 16 + x {
+                i @ 0..64 => [i, i + 100, i + 200, i + 1000 * view],
+                _ => [0; 4],
+            });
+        }
+        for i in 0..64 {
+            assert_eq!(output.records[i][0], 2, "triangle {i}");
+        }
+        output.assert_no_records_from(64);
     });
