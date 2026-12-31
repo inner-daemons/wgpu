@@ -27,8 +27,8 @@ With the current pipeline set to a mesh pipeline, a draw command like
 - If the pipeline has a task shader stage:
   - Dispatch a grid of task shader workgroups, where `x`, `y`, and `z` give
     the number of workgroups along each axis of the grid. Each task shader
-    workgroup produces a mesh shader workgroup grid size `(mx, my, mz)` and a
-    task payload value `mp`.
+    workgroup writes a task payload value `mp`, and ends by dispatching a mesh
+    shader workgroup grid of size `(mx, my, mz)`.
 
   - For each task shader workgroup, dispatch a grid of mesh shader workgroups,
     where `mx`, `my`, and `mz` give the number of workgroups along each axis
@@ -51,7 +51,7 @@ With the current pipeline set to a mesh pipeline, a draw command like
   and are not accessible by other workgroups.
 
 - Primitives produced by a mesh shader workgroup can have a culling flag. If a
-  primitive's culling flag is false, it is skipped during rasterization.
+  primitive's culling flag is true, it is skipped during rasterization.
 
 - The primitives produced by all mesh shader workgroups are then rasterized in
   the usual way, with each fragment shader invocation handling one pixel.
@@ -68,217 +68,351 @@ With the current pipeline set to a mesh pipeline, a draw command like
 
 ### New `wgpu` functions
 
-[`Device::create_mesh_pipeline`] - Creates a mesh shader pipeline. This is very similar to creating a standard render pipeline, except that it takes a mesh shader state and optional task shader state instead of a vertex state. If the task state is omitted, during rendering the number of workgroups is passed directly from the draw call to the mesh shader state, with an empty payload.
+[`Device::create_mesh_pipeline`] creates a mesh shader pipeline. It is like creating a render pipeline, except that it
+takes a mesh stage and an optional task stage instead of a vertex stage. The pipeline is a [`RenderPipeline`](crate::RenderPipeline).
 
-[`RenderPass::draw_mesh_tasks`] - Dispatches the mesh shader pipeline. This ignores render pipeline specific information, such as vertex buffer bindings and index buffer bindings. The dispatch size must adhere to the limits described below.
+[`RenderPass::draw_mesh_tasks`] draws with a mesh shader pipeline. Vertex and index buffers are not used.
 
-[`RenderPass::draw_mesh_tasks_indirect`], [`RenderPass::multi_draw_mesh_tasks_indirect`] and [`RenderPass::multi_draw_mesh_tasks_indirect_count`] - Dispatches the mesh shader pipeline with dispatch size taken from a buffer. This ignores render pipeline specific information, such as vertex buffer bindings and index buffer bindings. The dispatch size must adhere to the limits described below. Analogous to `draw_indirect`, `multi_draw_indirect` and `multi_draw_indirect_count`. Requires the corresponding indirect feature to be enabled.
+[`RenderPass::draw_mesh_tasks_indirect`], [`RenderPass::multi_draw_mesh_tasks_indirect`] and
+[`RenderPass::multi_draw_mesh_tasks_indirect_count`] take the grid size from a buffer. They are analogous to
+`draw_indirect`, `multi_draw_indirect` and `multi_draw_indirect_count`, and need the same features.
 
-An example of using mesh shaders to render a single triangle can be seen
-[here](https://github.com/gfx-rs/wgpu/tree/trunk/examples/features/src/mesh_shader).
+Examples:
+
+- [`mesh_shader`](https://github.com/gfx-rs/wgpu/tree/trunk/examples/features/src/mesh_shader) draws a single triangle.
+- [`mesh_culling`](https://github.com/gfx-rs/wgpu/tree/trunk/examples/features/src/mesh_culling) splits a mesh into
+  meshlets and culls them in a task shader.
 
 ### Features
 
-- Using mesh shaders requires enabling [`Features::EXPERIMENTAL_MESH_SHADER`].
-- Using mesh shaders with multiview requires enabling [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`].
-- Using mesh shaders with point primitives requires enabling [`Features::EXPERIMENTAL_MESH_SHADER_POINTS`].
-- Queries are unsupported
-- Primitive index support will be added once support lands in for them in general.
+- [`Features::EXPERIMENTAL_MESH_SHADER`] enables mesh shaders.
+- [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`] also allows multiview, see [`view_index`](#view_index-and-multiview).
+- [`Features::EXPERIMENTAL_MESH_SHADER_POINTS`] allows `@mesh(points)`.
+- [`Features::PRIMITIVE_INDEX`] is needed for `primitive_index`, and [`Features::SHADER_DRAW_INDEX`] for `draw_index`.
 
-### Limits
+Mesh shaders are supported on Vulkan (`VK_EXT_mesh_shader`), D3D12 (mesh shader tier 1) and Metal (Apple9 GPUs and
+newer), if the device reaches the [recommended limits](Limits::using_recommended_minimum_mesh_shader_values).
+Mesh shader queries are not supported.
 
-These are the same on every adapter:
+## Limits
 
-- [`MAX_TASK_WORKGROUPS_PER_DIMENSION`] and [`MAX_TASK_WORKGROUP_TOTAL_COUNT`] - the maximum for each dimension of a `draw_mesh_tasks` command or similar, and for their product, if the pipeline has a task shader.
-- [`MAX_MESH_WORKGROUPS_PER_DIMENSION`] - the maximum for each dimension of the mesh shader grid that a task shader workgroup dispatches, or of a `draw_mesh_tasks` command or similar if the pipeline has no task shader.
-- [`MAX_TASK_INVOCATIONS_PER_WORKGROUP`], [`MAX_TASK_INVOCATIONS_PER_DIMENSION`], [`MAX_MESH_INVOCATIONS_PER_WORKGROUP`] and [`MAX_MESH_INVOCATIONS_PER_DIMENSION`] - the maximum workgroup sizes.
-- [`MAX_MESH_OUTPUT_VERTICES`] and [`MAX_MESH_OUTPUT_PRIMITIVES`] - the maximum number of vertices and primitives that a single mesh shader workgroup may output.
+These are the same on every adapter with mesh shaders:
 
-These have to be requested. [`Limits::using_recommended_minimum_mesh_shader_values`] sets values that every adapter with mesh shaders supports.
+| Limit | Value |
+| ----- | ----- |
+| Grid of a draw with a task shader, per dimension ([`MAX_TASK_WORKGROUPS_PER_DIMENSION`]) | 65535 |
+| Grid of a draw with a task shader, total ([`MAX_TASK_WORKGROUP_TOTAL_COUNT`]) | 2^22 |
+| Mesh shader grid, per dimension ([`MAX_MESH_WORKGROUPS_PER_DIMENSION`]) | 65535 |
+| Task workgroup size, per dimension and total ([`MAX_TASK_INVOCATIONS_PER_DIMENSION`], [`MAX_TASK_INVOCATIONS_PER_WORKGROUP`]) | 128 |
+| Mesh workgroup size, per dimension and total ([`MAX_MESH_INVOCATIONS_PER_DIMENSION`], [`MAX_MESH_INVOCATIONS_PER_WORKGROUP`]) | 128 |
+| Output vertices ([`MAX_MESH_OUTPUT_VERTICES`]) | 256 |
+| Output primitives ([`MAX_MESH_OUTPUT_PRIMITIVES`]) | 256 |
 
-- [`Limits::max_mesh_workgroup_total_count`] - the maximum product of the dimensions of a mesh shader grid.
-- [`Limits::max_task_payload_size`] - the size of a `var<task_payload>` variable, in bytes.
-- [`Limits::max_task_workgroup_storage_size`] and [`Limits::max_mesh_workgroup_storage_size`] - the workgroup memory of a task or mesh shader, including the task payload.
-- [`Limits::max_mesh_output_locations`] - the number of locations in the output of a mesh shader.
-- [`Limits::max_mesh_multiview_view_count`] - the maximum number of views used when multiview rendering with a mesh shader pipeline.
+The others are in [`Limits`]. They are 0 in [`Limits::default()`], so they have to be requested.
+[`Limits::using_recommended_minimum_mesh_shader_values`] sets the values that every adapter with mesh shaders
+supports, and an adapter may allow more:
+
+| Limit | Recommended minimum |
+| ----- | ------------------- |
+| [`Limits::max_mesh_workgroup_total_count`], the total size of a mesh shader grid | 1048575 |
+| [`Limits::max_task_payload_size`], in bytes | 15344 |
+| [`Limits::max_task_workgroup_storage_size`], in bytes, including the payload | 32752 |
+| [`Limits::max_mesh_workgroup_storage_size`], in bytes, including the payload | 28656 |
+| [`Limits::max_mesh_output_locations`] | 8 |
+| [`Limits::max_mesh_multiview_view_count`] | 0, no multiview |
+
+### Memory
+
+The size of the payload, compared with `max_task_payload_size`, is its WGSL `SizeOf`. Towards the workgroup memory
+of both task and mesh shaders, it counts as that size rounded up to a multiple of 16, in addition to the
+`var<workgroup>` variables that the entry point uses.
+
+### Outputs
+
+Count the _locations_ of the vertex type, `LV`, and of the primitive type, `LP`:
+
+- each user-defined member counts as 1, or 2 for a `vec3` or `vec4` of 64-bit components,
+- each built-in, including the position, counts as 1, except `clip_distances`, which counts 1 for each element,
+- with `@mesh(points)`, each vertex counts 1 more, for a point size that `wgpu` adds.
+
+With `NV` and `NP` the maximum vertex and primitive counts that the entry point declares, and `roundUp32`
+rounding up to a multiple of 32, both of these must hold:
+
+- `LV + LP <= max_mesh_output_locations`
+- `roundUp32(NV) * LV + roundUp32(NP) * LP <= 2048`
+
+So 8 locations always work. A limit of more than 8 can only be used with smaller counts: 64 vertices with 28
+locations and 124 primitives with 2 need `max_mesh_output_locations` of at least 30.
+
+In addition, the user-defined members of both types together are limited by
+[`Limits::max_inter_stage_shader_variables`], like the outputs of a vertex shader, and their location numbers
+must be below 31.
+
+In a pipeline with a multiview mask, let `VC` be 1, or if the mesh shader has a `view_index` input, the highest
+layer in the mask plus 1. Then:
+
+- `VC * (LV + LP) <= max_mesh_output_locations`
+- `VC * (roundUp32(NV) * LV + roundUp32(NP) * (LP + 1)) <= 2048`
+- the payload, rounded as above, plus `VC` times the workgroup variables is at most `max_mesh_workgroup_storage_size`.
+
+### Draws
+
+A direct draw with a grid above the limits is a validation error. So is a mesh draw while a pipeline statistics
+query is active that counts vertex shader invocations or clipper invocations or primitives.
+
+Indirect mesh draws are not validated yet (see [#9124](https://github.com/gfx-rs/wgpu/issues/9124)). The grid
+size in the buffer must be within the limits, or the behavior is undefined.
+
+## Device preferences
+
+[`AdapterInfo::mesh_shader_preferences`](crate::AdapterInfo::mesh_shader_preferences) says what a device is
+fastest with: workgroup sizes, which invocation should write which output, and whether to compact the outputs or
+use `cull_primitive`. These are hints only, since every shader that meets the limits works. It is only known on
+Vulkan, and `None` elsewhere.
 
 ## Naga implementation
 
 ### Supported frontends
 
-- 🛠️ WGSL
+- ✔️ WGSL
 - ❌ SPIR-V
 - 🚫 GLSL
 
 ### Supported backends
 
-- 🛠️ SPIR-V
-- 🛠️ HLSL
-- ❌ MSL
+- ✔️ SPIR-V
+- ✔️ HLSL
+- ✔️ MSL
+- ✔️ WGSL
 - 🚫 GLSL
-- 🚫 WGSL
 
 ✔️ = Complete
-🛠️ = In progress
 ❌ = Planned
 🚫 = Unplanned/impossible
 
 ## `WGSL` extension specification
 
-The majority of changes relating to mesh shaders will be in WGSL and `naga`.
+`enable wgpu_mesh_shader;` enables the attributes, functions, the `task_payload` address space and
+`cull_primitive`.
 
-Using any of these features in a `wgsl` program will require adding the `enable wgpu_mesh_shader;` directive to the top of a program.
+Task and mesh shaders may use everything that compute shaders may use, including workgroup memory, storage
+writes, atomics, barriers and subgroup operations. The exception is quad operations, such as `quadSwapX`, which
+are an error in both.
 
-Two new shader stages will be added to `WGSL`. Fragment shaders are also modified slightly. Both task shaders and mesh shaders are allowed to use any compute-available functionality, including subgroup operations.
+### Task payload
 
-### Task shader
+A module-scope `var<task_payload>` holds the data that a task shader workgroup passes to the mesh shader
+workgroups that it dispatches. An entry point names it with `@payload(variable)`, and can't use any other
+`task_payload` variable.
 
-A function with the `@task` attribute is a **task shader entry point**. A mesh shader pipeline may optionally specify a task shader entry point, and if it does, mesh draw commands using that pipeline dispatch a **task shader grid** of workgroups running the task shader entry point. Like compute shader dispatches, the three-component size passed to `draw_mesh_tasks`, or drawn from the indirect buffer for its indirect variants, specifies the size of the task shader grid as the number of workgroups along each of the grid's three axes.
+- Its type must be constructible and not empty.
+- Task shaders can read and write it. Each workgroup has its own, which starts zeroed. For the
+  [uniformity analysis] it behaves like workgroup memory.
+- Mesh shaders can only read it. For the uniformity analysis it behaves like a uniform buffer.
+- Both stages of a pipeline must declare the same type, ignoring the names of structures and members. The same
+  size is not enough, because drivers may place members differently.
 
-A task shader entry point must have a `@workgroup_size` attribute, meeting the same requirements as one appearing on a compute shader entry point.
+[uniformity analysis]: https://www.w3.org/TR/WGSL/#uniformity
 
-A task shader entry point must also have a `@payload(G)` property, where `G` is the name of a global variable in the `task_payload` address space. Each task shader workgroup has its own instance of this variable, visible to all invocations in the workgroup. Whatever value the workgroup collectively stores in that global variable becomes the **task payload**, and is provided to all invocations in the mesh shader grid dispatched for the workgroup. A task payload variable must be at least 4 bytes in size.
+### Task shaders
 
-A task shader entry point must return a `vec3<u32>` value decorated with `@builtin(mesh_task_size)`. The return value of each workgroup's first invocation (that is, the one whose `local_invocation_index` is `0`) is taken as the size of a **mesh shader grid** to dispatch, measured in workgroups. (If the task shader entry point returns `vec3(0, 0, 0)`, then no mesh shaders are dispatched.) Mesh shader grids are described in the next section.
+A `@task` entry point needs `@workgroup_size` and `@payload`, and has no return type. It ends with
 
-The output of a task shader is set to zero if it violates either of the limits [`Limits::max_mesh_workgroup_total_count`] or [`MAX_MESH_WORKGROUPS_PER_DIMENSION`].
+```wgsl
+emitMeshTasks(x, y, z);
+```
 
-Each task shader workgroup dispatches an independent mesh shader grid: in mesh shader invocations, `@builtin` values like `workgroup_id` and `global_invocation_id` describe the position of the workgroup and invocation within that grid;
-and `@builtin(num_workgroups)` matches the task shader workgroup's return value. If this output violates any limits, it may be zeroed or cause undefined behavior, depending on the compilation options. Mesh shaders dispatched for other task shader workgroups are not included in the count. If it is necessary for a mesh shader to know which task shader workgroup dispatched it, the task shader can include its own workgroup id in the task payload.
+which dispatches a grid of `x * y * z` mesh shader workgroups.
 
-Task shaders can use compute and subgroup builtin inputs, in addition to `view_index` and `draw_id`.
+- The entry point calls it exactly once, as its last statement, at the top level. The entry point has no
+  `return` statement, and no other function may call it.
+- The arguments must be uniform. A count that invocations computed together can be read with
+  `workgroupUniformLoad`.
+- Payload writes made before the call by any invocation are visible to the mesh shaders.
+- An empty grid is valid. A grid above the limits of the device is made empty.
 
-### Mesh shader
+### Mesh shaders
 
-A function with the `@mesh` attribute is a **mesh shader entry point**. Mesh shaders must not return anything.
+A `@mesh(topology)` entry point needs all of:
 
-Like compute shaders, mesh shaders are invoked in a grid of workgroups, called a **mesh shader grid**. If the mesh shader pipeline has a task shader, then each task shader workgroup determines the size of a mesh shader grid to be dispatched, as described above. Otherwise, the three-component size passed to `draw_mesh_tasks`, or drawn from the indirect buffer for its indirect variants, specifies the size of the mesh shader grid directly, as the number of workgroups along each of the grid's three axes.
+- `triangles`, `lines` or `points` as the topology. The pipeline's [`PrimitiveState::topology`](crate::PrimitiveState::topology)
+  must be the matching list topology.
+- `@workgroup_size`.
+- `@vertices(max_vertices, V)`, where the vertex type `V` is a structure like the one a vertex shader returns,
+  including `@builtin(position)`.
+- `@primitives(max_primitives, P)`, or `@primitives(max_primitives)` without a primitive type.
+- `@payload`, exactly if the pipeline has a task shader.
 
-If the mesh shader pipeline has a task shader entry point, then the pipeline's mesh shader entry point must also have a `@payload(G)` attribute, and the sizes of the variables must match. Mesh shader invocations can read from, but not write to, this variable, which is initialized to whatever value was written to it by the task shader workgroup that dispatched this mesh shader grid.
+It has no return type. `max_vertices` and `max_primitives` are override-expressions greater than 0.
 
-If the mesh shader pipeline does not have a task shader entry point, then the mesh shader entry point must not have any `@payload` attribute.
+Every member of `P` is one of:
 
-A mesh shader entry point must have the following attributes:
+| Attribute | Type | Meaning |
+| --------- | ---- | ------- |
+| `@location(n) @interpolate(per_primitive)` | any type allowed for user-defined IO | Passed to the fragment shader |
+| `@builtin(cull_primitive)` | `bool` | If true, the primitive is not rasterized |
+| `@builtin(primitive_index)` | `u32` | The fragment shader's `primitive_index` |
 
-- `@workgroup_size`: this has the same meaning as when it appears on a compute shader entry point.
+`V` and `P` share one set of locations, which must not overlap.
 
-- `@mesh(VAR)`: Here, `VAR` represents a workgroup variable storing the output information.
+The outputs are written with functions:
 
-All mesh shader outputs are per-workgroup, and taken from the workgroup variable specified above. The type must have exactly 4 fields:
+- `setMeshOutputs(vertex_count: u32, primitive_count: u32)` sets how many vertices and primitives the workgroup
+  outputs.
+- `setVertex(i: u32, value: V)` writes a vertex.
+- `setPrimitive(i: u32, value: P)` writes a primitive.
+- `setPrimitiveIndices(i: u32, indices)` sets which vertices primitive `i` uses. The indices are a `vec3<u32>`,
+  `vec2<u32>` or `u32` for triangles, lines or points.
 
-- A field decorated with `@builtin(vertex_count)`, with type `u32`: this field represents the number of vertices that will be drawn
-- A field decorated with `@builtin(primitive_count)`, with type `u32`: this field represents the number of primitives that will be drawn
-- A field decorated with `@builtin(vertices)`, typed as an array of `V`, where `V` is the vertex output type as specified below
-- A field decorated with `@builtin(primitives)`, typed as an array of `P`, where `P` is the primitive output type as specified below
+Rules for `setMeshOutputs`:
 
-For a vertex count `NV`, the first `NV` elements of the vertex array above are outputted. Therefore, `NV` must be less than or equal to the size of the vertex array. The same is true for primitives with `NP`.
+- The entry point calls it exactly once, at the top level, and no other function may call it.
+- No `return` statement comes before it, not even a uniform one. To output nothing, call `setMeshOutputs(0, 0)`
+  and then return.
+- No setter runs before it, also not through a function call.
+- Both arguments must be uniform. Each is clamped to the declared maximum. With zero vertices, there are no
+  primitives.
+- All outputs up to the counts start zeroed. A primitive whose indices are never set uses vertex 0 for each
+  corner, and an unwritten vertex is at `(0, 0, 0, 0)`. What such primitives draw isn't specified, but they
+  never show uninitialized data.
+- It is not a `workgroupBarrier`.
 
-The vertex output type `V` must meet the same requirements as a struct type returned by a `@vertex` entry point: all members must have either `@builtin` or `@location` attributes, there must be a `@builtin(position)`, and so on.
+Rules for the setters:
 
-The primitive output type `P` must be a struct type, every member of which either has a `@location` or `@builtin` attribute. All members decorated with `@location` must also be decorated with `@per_primitive`, as must the corresponding fragment input. The `@per_primitive` decoration may only be applied to members decorated with `@location`. The following `@builtin` attributes are allowed:
+- Any function may call them after `setMeshOutputs`, also in non-uniform control flow. A function that does can
+  only be called from entry points with the same vertex type, primitive type or topology, as far as it uses them.
+- A write with an index that is not less than the count is dropped or goes to another element. A vertex index
+  that is not less than the vertex count is replaced by a valid one. Neither is an error.
+- Writes of different invocations to the same element without a `workgroupBarrier` between them are a data race.
+- Outputs can't be read back. To compute something from the vertices, keep them in a workgroup variable.
 
-- `triangle_indices`, `line_indices`, or `point_index`: The annotated member must be of type `vec3<u32>`, `vec2<u32>`, or `u32`.
+### Order
 
-  The member's components are indices (or, its value is an index) into the list of vertices generated by this workgroup, identifying the vertices of the primitive to be drawn. These indices must be less than the value of `numVertices` passed to `setMeshOutputs`.
+Primitives are drawn in the order of their index within a mesh workgroup, then in the order of the workgroups
+if there is no task shader. With a task shader, they are in the order of the task workgroups, but the order of
+the mesh workgroups that one task workgroup dispatched is undefined. Draws are in order.
 
-  The type `P` must contain exactly one member with one of these attributes, determining what sort of primitives the mesh shader generates.
+Each task and mesh workgroup runs once. With multiview, each runs at least once and at most once per view, so its
+storage writes and atomics may happen more than once.
 
-- `cull_primitive`: The annotated member must be of type `bool`. If it is true, then the primitive is skipped during rendering.
+### Built-in inputs
 
-The `@location` attributes of `P` and `V` must not overlap, since they are merged to produce the user-defined inputs to the fragment shader.
+Task and mesh shaders have the inputs of compute shaders, including the subgroup ones. In a mesh shader that
+follows a task shader, `workgroup_id`, `global_invocation_id` and `num_workgroups` refer to the grid that the
+task shader workgroup dispatched.
 
-Mesh shaders may write to the `primitive_index` builtin. This is treated just like a field decorated with `@location`, so if the mesh shader outputs `primitive_index` the fragment shader must input it, and if the fragment shader inputs it, the mesh shader must write it (unlike vertex shader pipelines).
+`draw_index` is available in task shaders, and in mesh shaders of pipelines without one. `view_index` is only
+available in mesh shaders.
 
-Mesh shaders can use compute and mesh shader builtin inputs, in addition to `view_index`, and if no task shader is present, `draw_id`.
+### `view_index` and multiview
 
-### Fragment shader
+Multiview needs [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`], see also
+[multiview](super::multiview). `view_index` is the array layer that the invocation renders to, and 0 without
+multiview. A mesh shader may run once for each view or once for all of them, and both must give the same
+primitives. So `view_index` must not affect, directly or indirectly:
 
-Fragment shaders can access vertex output data as if it is from a vertex shader. They can also access primitive output data, provided the input is decorated with `@per_primitive`. The `@per_primitive` decoration may only be applied to inputs or struct members decorated with `@location`.
+1. the arguments of `setMeshOutputs`,
+2. the index of `setVertex`, `setPrimitive` and `setPrimitiveIndices`,
+3. the indices that `setPrimitiveIndices` sets, and whether it runs,
+4. an index into a `workgroup`, `private`, `function` or `task_payload` variable, or into a value that isn't a
+   constant.
 
-The primitive state is part of the fragment input and must match the output of the mesh shader in the pipeline. Using `@per_primitive` also requires enabling the mesh shader extension. Additionally, the locations of vertex and primitive input cannot overlap.
+Breaking a rule is a shader-creation error. Positions, the other members of `V` and `P` including
+`cull_primitive`, whether `setVertex` and `setPrimitive` run, and indices into buffers and constants may all depend on
+it.
 
-### Full example
+A value depends on `view_index` if it is computed or loaded using it, comes from a `workgroup`, `private` or
+`function` variable that is written using it, is written inside control flow that depends on it, or is returned by
+a function in one of these ways. Values that pass through storage memory are not tracked. A `for` loop of setter calls inside
+`if view_index == 1` is an error, because its counter, which is the setter's index, is then written in control
+flow that depends on the view. Moving the `if` into the loop, around the setter, fixes that.
 
-The following is a full example of WGSL shaders that could be used to create a mesh shader pipeline, showing off many of the features.
+### Fragment shaders
+
+Per-primitive values are inputs with `@interpolate(per_primitive)`, which must match a member of `P` in location
+and type. They can't have a sampling qualifier, and integers don't need `flat`.
+
+`@builtin(primitive_index)` can be read in a mesh pipeline only if `P` contains it. A mesh shader may write it
+without the fragment shader reading it.
+
+## Runtime checks
+
+`wgpu` makes these shaders safe with checks that cost a little. Native users who create modules with
+[`Device::create_shader_module_trusted`](crate::Device::create_shader_module_trusted) can turn them off with
+[`ShaderRuntimeChecks`](crate::ShaderRuntimeChecks), and are then responsible for what they check:
+
+- `task_shader_dispatch_tracking`: empties a grid above the limits.
+- `mesh_shader_output_checks`: keeps the counts, output indices and vertex indices in range.
+- `mesh_shader_output_zero_init`: zeroes the outputs.
+  [`PipelineCompilationOptions::zero_initialize_workgroup_memory`](crate::PipelineCompilationOptions::zero_initialize_workgroup_memory)
+  does not cover the outputs.
+- `uniformity_analysis`: includes that the arguments of `emitMeshTasks` and `setMeshOutputs` are uniform, and the
+  rules for `view_index`.
+
+## Full example
+
+The shaders of the `mesh_shader` example:
 
 ```wgsl
 enable wgpu_mesh_shader;
 
-const positions = array(
-    vec4(0., 1., 0., 1.),
-    vec4(-1., -1., 0., 1.),
-    vec4(1., -1., 0., 1.)
-);
-const colors = array(
-    vec4(0., 1., 0., 1.),
-    vec4(0., 0., 1., 1.),
-    vec4(1., 0., 0., 1.)
-);
-
-struct TaskPayload {
-    colorMask: vec4<f32>,
-    visible: bool,
+struct Payload {
+    color_mask: vec4<f32>,
 }
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
 }
 struct PrimitiveOutput {
-    @builtin(triangle_indices) indices: vec3<u32>,
     @builtin(cull_primitive) cull: bool,
-    @per_primitive @location(1) colorMask: vec4<f32>,
+    @location(1) @interpolate(per_primitive) color_mask: vec4<f32>,
 }
 struct PrimitiveInput {
-    @per_primitive @location(1) colorMask: vec4<f32>,
+    @location(1) @interpolate(per_primitive) color_mask: vec4<f32>,
 }
 
-var<task_payload> taskPayload: TaskPayload;
-var<workgroup> workgroupData: f32;
+const positions = array(
+    vec4(0., 1., 0., 1.),
+    vec4(-1., -1., 0., 1.),
+    vec4(1., -1., 0., 1.),
+);
+const colors = array(
+    vec4(0., 1., 0., 1.),
+    vec4(0., 0., 1., 1.),
+    vec4(1., 0., 0., 1.),
+);
+
+var<task_payload> payload: Payload;
 
 @task
-@payload(taskPayload)
+@payload(payload)
 @workgroup_size(1)
-fn ts_main() -> @builtin(mesh_task_size) vec3<u32> {
-    workgroupData = 1.0;
-    taskPayload.colorMask = vec4(1.0, 1.0, 0.0, 1.0);
-    taskPayload.visible = true;
-    return vec3(1, 1, 1);
+fn ts_main() {
+    payload.color_mask = vec4(1., 1., 0., 1.);
+    // One mesh shader workgroup, which receives the payload.
+    emitMeshTasks(1, 1, 1);
 }
 
-struct MeshOutput {
-    @builtin(vertices) vertices: array<VertexOutput, 3>,
-    @builtin(primitives) primitives: array<PrimitiveOutput, 1>,
-    @builtin(vertex_count) vertex_count: u32,
-    @builtin(primitive_count) primitive_count: u32,
-}
-
-var<workgroup> mesh_output: MeshOutput;
-
-@mesh(mesh_output)
-@payload(taskPayload)
+@mesh(triangles)
+@payload(payload)
+@vertices(3, VertexOutput)
+@primitives(1, PrimitiveOutput)
 @workgroup_size(1)
 fn ms_main() {
-    mesh_output.vertex_count = 3;
-    mesh_output.primitive_count = 1;
-    workgroupData = 2.0;
+    // Has to come before the other `set` functions.
+    setMeshOutputs(3, 1);
 
-    mesh_output.vertices[0].position = positions[0];
-    mesh_output.vertices[0].color = colors[0] * taskPayload.colorMask;
+    for (var i = 0u; i < 3u; i++) {
+        setVertex(i, VertexOutput(positions[i], colors[i] * payload.color_mask));
+    }
 
-    mesh_output.vertices[1].position = positions[1];
-    mesh_output.vertices[1].color = colors[1] * taskPayload.colorMask;
-
-    mesh_output.vertices[2].position = positions[2];
-    mesh_output.vertices[2].color = colors[2] * taskPayload.colorMask;
-
-    mesh_output.primitives[0].indices = vec3<u32>(0, 1, 2);
-    mesh_output.primitives[0].cull = !taskPayload.visible;
-    mesh_output.primitives[0].colorMask = vec4<f32>(1.0, 0.0, 1.0, 1.0);
+    setPrimitiveIndices(0, vec3(0, 1, 2));
+    setPrimitive(0, PrimitiveOutput(false, vec4(1., 0., 1., 1.)));
 }
 
 @fragment
 fn fs_main(vertex: VertexOutput, primitive: PrimitiveInput) -> @location(0) vec4<f32> {
-    return vertex.color * primitive.colorMask;
+    return vertex.color * primitive.color_mask;
 }
 ```
 

@@ -295,14 +295,17 @@ static_assertions::assert_impl_all!(RenderPipelineDescriptor<'_>: Send, Sync);
 ///
 /// A mesh pipeline is invoked by [`RenderPass::draw_mesh_tasks`], which looks
 /// like a compute shader dispatch with [`ComputePass::dispatch_workgroups`]:
-/// you pass `x`, `y`, and `z` values indicating the number of task shaders to
-/// invoke in parallel. The output value of the first thread in a task shader
-/// workgroup determines how many mesh workgroups should be dispatched from there.
-/// Those mesh workgroups also get a special payload passed from the task shader.
+/// you pass `x`, `y`, and `z` values indicating the number of task shader
+/// workgroups to run. Each of them calls `emitMeshTasks`, which determines how
+/// many mesh shader workgroups are dispatched from there. Those mesh workgroups
+/// also get the task payload that the task shader wrote.
 ///
 /// If the task shader is omitted, then the (`x`, `y`, `z`) parameters to
-/// `draw_mesh_tasks` are used to decide how many invocations of the mesh shader
-/// to invoke directly, without a task payload.
+/// `draw_mesh_tasks` are the number of mesh shader workgroups to run, without
+/// a task payload.
+///
+/// The shader language is described in the
+/// [mesh shading documentation](crate::documentation::extensions::mesh_shading).
 ///
 /// [vertex formats]: wgpu_types::VertexFormat
 /// [`task`]: Self::task
@@ -358,10 +361,10 @@ pub struct MeshPipelineDescriptor<'a> {
     /// wanted to render to only the 2nd layer, you would use 2=0b10. If you aren't using
     /// multiview this should be `None`.
     ///
-    /// Requires [`Features::MULTIVIEW`]. Masks that are not of the form `0b1…1` also require
-    /// [`Features::SELECTIVE_MULTIVIEW`]. Drawing with this pipeline in a multiview render pass
-    /// requires [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`], and the highest bit set in the
-    /// mask must be less than [`Limits::max_mesh_multiview_view_count`]. See the
+    /// Requires [`Features::MULTIVIEW`] and [`Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW`].
+    /// Masks that are not of the form `0b1…1` also require [`Features::SELECTIVE_MULTIVIEW`].
+    /// The highest bit set in the mask must be less than
+    /// [`Limits::max_mesh_multiview_view_count`]. See the
     /// [multiview documentation](crate::documentation::extensions::multiview).
     pub multiview_mask: Option<NonZeroU32>,
     /// The pipeline cache to use when creating this pipeline.

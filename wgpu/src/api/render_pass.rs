@@ -251,15 +251,12 @@ impl RenderPass<'_> {
     ///
     /// The current pipeline must be a mesh pipeline.
     ///
-    /// If the current pipeline has a task shader, run it with an workgroup for
+    /// If the current pipeline has a task shader, run it with a workgroup for
     /// every `vec3<u32>(i, j, k)` where `i`, `j`, and `k` are between `0` and
-    /// `group_count_x`, `group_count_y`, and `group_count_z`. The invocation with
-    /// index zero in each group is responsible for determining the mesh shader dispatch.
-    /// Its return value indicates the number of workgroups of mesh shaders to invoke. It also
-    /// passes a payload value for them to consume. Because each task workgroup is essentially
-    /// a mesh shader draw call, mesh workgroups dispatched by different task workgroups
-    /// cannot interact in any way, and `workgroup_id` corresponds to its location in the
-    /// calling specific task shader's dispatch group.
+    /// `group_count_x`, `group_count_y`, and `group_count_z`. Each workgroup ends
+    /// with `emitMeshTasks`, which dispatches a grid of mesh shader workgroups and
+    /// passes them the task payload. In the mesh shader, `workgroup_id` is the
+    /// position in that grid.
     ///
     /// If the current pipeline lacks a task shader, run its mesh shader with a
     /// workgroup for every `vec3<u32>(i, j, k)` where `i`, `j`, and `k` are
@@ -272,6 +269,9 @@ impl RenderPass<'_> {
     /// choose to cull specific primitives or pass per-primitive non-interpolated values
     /// to the fragment shader. As such, each primitive is then rendered with the current
     /// pipeline's fragment shader, if present. Otherwise, [No Color Output mode] is used.
+    ///
+    /// The limits of the grid are described in the
+    /// [mesh shading documentation](crate::documentation::extensions::mesh_shading).
     ///
     /// [No Color Output mode]: https://www.w3.org/TR/webgpu/#no-color-output
     pub fn draw_mesh_tasks(&mut self, group_count_x: u32, group_count_y: u32, group_count_z: u32) {

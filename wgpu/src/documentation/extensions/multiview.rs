@@ -43,6 +43,24 @@ WGSL also has a new `@builtin(view_index)` `u32` built-in. It doesn't currently 
 is the index of the layer in the array texture as a whole, not just the index within the layers in the bitmask.
 Layers are counted from the base array layer of the attachment texture views, not from the start of the texture.
 
+It is available in vertex, fragment and mesh shaders, but not in task shaders.
+
+## Multiview in mesh pipelines
+
+A mesh shader may run once for each view, or once for all views while duplicating only what depends on the view.
+Both must give the same primitives. So in a mesh shader, `view_index` must not affect, directly or indirectly:
+
+1. the arguments of `setMeshOutputs`,
+2. the index of `setVertex`, `setPrimitive` and `setPrimitiveIndices`,
+3. the indices that `setPrimitiveIndices` sets, and whether it runs,
+4. an index into a `workgroup`, `private`, `function` or `task_payload` variable, or into a value that isn't a
+   constant.
+
+Everything else may depend on it, including the position and the other vertex and primitive outputs. The
+[mesh shading documentation](super::mesh_shading#view_index-and-multiview) has the details. Each view also
+counts towards the output limits of the mesh shader, and a workgroup may run more than once, so its storage
+writes may be repeated.
+
 An example of using multiview can be seen
 [here](https://github.com/gfx-rs/wgpu/tree/trunk/examples/features/src/multiview).
 

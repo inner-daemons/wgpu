@@ -719,9 +719,10 @@ features! {
         #[name("wgpu-ray-tracing-invocation-reorder")]
         const EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER = 1 << 25;
 
-        /// Enables multiview render passes and `@builtin(view_index)` in vertex, fragment, task and
+        /// Enables multiview render passes and `@builtin(view_index)` in vertex, fragment and
         /// mesh shaders. Multiview lets a single draw call render to several layers of an array
-        /// texture, selected by the multiview mask of the render pass and pipeline.
+        /// texture, selected by the multiview mask of the render pass and pipeline. Task shaders
+        /// don't have `view_index`, and what a mesh shader may do with it is limited.
         ///
         /// Supported platforms:
         /// - Vulkan (1.1+ or with VK_KHR_multiview)
