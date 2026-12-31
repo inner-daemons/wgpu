@@ -257,7 +257,7 @@ All are in `tests/tests/wgpu-gpu/mesh_shader/`. The comment above each test name
 | `multiview.rs`   | V15, V17 to V19, V23, and unread per-primitive data on Metal, also with a depth output. V16 is in `../multiview/` |
 | `odd_uses.rs`    | O01 to O04, O06 to O08, O10, O12, O13, O16 to O18, O20, O21, O23, O24, O27, O28, O32, O34, R06                    |
 | `outputs.rs`     | O09, O11                                                                                                          |
-| `passes.rs`      | O22, O26, O30, O33                                                                                                |
+| `passes.rs`      | O22, O26, O30, O33, O35                                                                                           |
 | `payloads.rs`    | L10, O19, G14 for direct draws, G23, R02, R04                                                                     |
 | `random.rs`      | X01                                                                                                               |
 | `regressions.rs` | R01, R11                                                                                                          |
@@ -1043,6 +1043,7 @@ Group C checks what is accepted. These tests check that what is accepted works.
 | O32 | N   | Face and sample inputs      | `front_facing` for both windings, `sample_mask`, `position` in the fragment shader                                                                                                                                                                                                                               | As with a vertex pipeline                                                                                                                                                                                                                                                          |
 | O33 | N   | Large bindings              | `arrayLength` of runtime-sized buffers in both stages, and immediates in both                                                                                                                                                                                                                                    | The right values. Metal passes buffer sizes separately for each stage                                                                                                                                                                                                              |
 | O34 | M   | Payload after a barrier     | In a task shader, invocation 0 writes the whole payload, then a `workgroupBarrier`, then all 128 invocations read it and write what they saw to a storage buffer. 1000 workgroups, also with the read in a helper                                                                                                | No old values. The barrier's effect on the payload isn't clear in Vulkan's text, and in HLSL a helper could get an old copy                                                                                                                                                        |
+| O35 | S   | Storage reads after compute | A compute pass writes a storage buffer and a storage texture, and in the same submission a task shader reads the buffer and a mesh shader both                                                                                                                                                                   | The new values. A missing barrier only shows with `VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1`                                                                                                                                                                                   |
 
 ## 12. Untrusted shaders (X) and regressions (R)
 
@@ -1284,12 +1285,12 @@ The steps in section 10 of [the plan](mesh-shader-rework-plan.md) decide the ord
 | G: Grids and indirect draws         | 14  | 10  | 1   | 25    |
 | B: Basic outputs                    | 11  | 3   | 0   | 14    |
 | L: Limits on the GPU                | 8   | 7   | 0   | 15    |
-| O: Odd but valid uses               | 18  | 14  | 2   | 34    |
+| O: Odd but valid uses               | 18  | 15  | 2   | 35    |
 | X: Untrusted shaders                | 3   | 3   | 1   | 7     |
 | R: Regressions                      | 6   | 8   | 0   | 14    |
 | D: Device pack                      | 0   | 6   | 2   | 8     |
 | P: Benchmarks                       | 0   | 5   | 3   | 8     |
-| **Total**                           | 173 | 91  | 9   | 273   |
+| **Total**                           | 173 | 92  | 9   | 274   |
 
 A row counts as one test, although many rows have several cases.
 

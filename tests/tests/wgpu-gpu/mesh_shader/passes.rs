@@ -1,4 +1,4 @@
-//! O22, O26, O30 and O33 of `docs/mesh-shader-rework-tests.md`, which need their own passes
+//! O22, O26, O30, O33 and O35 of `docs/mesh-shader-rework-tests.md`, which need their own passes
 
 use wgpu::util::DeviceExt;
 use wgpu_test::{apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestingContext};
@@ -8,6 +8,7 @@ use super::harness::mesh_params;
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
         MESH_STORAGE_THEN_COMPUTE,
+        MESH_COMPUTE_THEN_STORAGE,
         MESH_MANY_DRAWS,
         MESH_OCCLUSION_QUERIES,
         MESH_BINDING_SIZES_AND_IMMEDIATES,
@@ -264,6 +265,130 @@ pub static MESH_STORAGE_THEN_COMPUTE: GpuTestConfiguration = GpuTestConfiguratio
 
         let copied: Vec<u32> = read(&ctx, &readback).await;
         assert_eq!(copied, (0..512).map(|i| 1001 + i).collect::<Vec<_>>());
+    });
+
+/// O35. The task and mesh shaders pass on what they read as per-primitive data, so that they write
+/// to nothing themselves.
+#[apply(gpu_test!)]
+pub static MESH_COMPUTE_THEN_STORAGE: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let device = &ctx.device;
+        let module = shader(
+            device,
+            "
+            @group(0) @binding(0) var<storage, read_write> written: array<u32, 128>;
+            @group(0) @binding(1) var written_texture: texture_storage_2d<r32uint, write>;
+            @compute @workgroup_size(64)
+            fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+                written[id.x] = 1000 + id.x;
+                if id.x < 64 {
+                    textureStore(written_texture, vec2(id.x, 0), vec4(2000 + id.x));
+                }
+            }
+
+            @group(0) @binding(2) var<storage, read> source: array<u32, 128>;
+            @group(0) @binding(3) var source_texture: texture_storage_2d<r32uint, read>;
+            var<task_payload> payload: array<u32, 64>;
+
+            @task @payload(payload) @workgroup_size(64)
+            fn ts_main(@builtin(local_invocation_index) lid: u32) {
+                payload[lid] = source[lid];
+                emitMeshTasks(1, 1, 1);
+            }
+            struct V { @builtin(position) position: vec4<f32> }
+            struct P { @location(0) @interpolate(per_primitive) values: vec3<u32> }
+            @mesh(triangles) @vertices(192, V) @primitives(64, P) @payload(payload)
+            @workgroup_size(64)
+            fn ms_main(@builtin(local_invocation_index) i: u32) {
+                setMeshOutputs(192, 64);
+                let center = vec2(f32(i % 8), f32(i / 8)) + 0.5;
+                for (var c = 0u; c < 3; c++) {
+                    var offsets = array(vec2(0.0, -0.4), vec2(-0.4, 0.4), vec2(0.4, 0.4));
+                    let p = (center + offsets[c]) / 4.0;
+                    setVertex(3 * i + c, V(vec4(p.x - 1.0, 1.0 - p.y, 0.5, 1.0)));
+                }
+                setPrimitiveIndices(i, 3 * i + vec3(0u, 1u, 2u));
+                let texel = textureLoad(source_texture, vec2(i, 0)).x;
+                setPrimitive(i, P(vec3(payload[i], source[64 + i], texel)));
+            }
+            @fragment
+            fn fs_main(p: P) -> @location(0) vec4<u32> { return vec4(p.values, 1); }",
+        );
+        let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let format = wgpu::TextureFormat::Rgba32Uint;
+        let render = Pipeline {
+            task: Some("ts_main"),
+            format,
+            ..Pipeline::new(&module, "ms_main", "fs_main")
+        }
+        .build(device);
+        let written = buffer(device, 4 * 128, wgpu::BufferUsages::STORAGE);
+        let storage_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Uint,
+            usage: wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let storage_view = storage_texture.create_view(&Default::default());
+        let compute_group = bind_group(
+            device,
+            &compute.get_bind_group_layout(0),
+            &[
+                (0, written.as_entire_binding()),
+                (1, wgpu::BindingResource::TextureView(&storage_view)),
+            ],
+        );
+        let render_group = bind_group(
+            device,
+            &render.get_bind_group_layout(0),
+            &[
+                (2, written.as_entire_binding()),
+                (3, wgpu::BindingResource::TextureView(&storage_view)),
+            ],
+        );
+        let (texture, view) = target(device, [8, 8], format, 1);
+        let readback = wgpu_test::image::ReadbackBuffers::new(device, &texture);
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&compute);
+            pass.set_bind_group(0, &compute_group, &[]);
+            pass.dispatch_workgroups(2, 1, 1);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[color_attachment(&view)],
+                ..Default::default()
+            });
+            pass.set_pipeline(&render);
+            pass.set_bind_group(0, &render_group, &[]);
+            pass.draw_mesh_tasks(1, 1, 1);
+        }
+        readback.copy_from(device, &mut encoder, &texture);
+        ctx.queue.submit([encoder.finish()]);
+
+        let pixels = readback.retrieve(&ctx, wgpu::TextureAspect::All).await;
+        let pixels: Vec<[u32; 4]> = bytemuck::pod_collect_to_vec(pixels.all());
+        let expected: Vec<_> = (0..64).map(|i| [1000 + i, 1064 + i, 2000 + i, 1]).collect();
+        assert_eq!(pixels, expected);
     });
 
 /// O26. Draw `i` colors pixel `i`, which it only knows from its bind group.
