@@ -367,7 +367,7 @@ pub static TEST_CULLING: wgpu_test::GpuTestConfiguration = wgpu_test::GpuTestCon
     .run_async(|ctx| async move {
         use crate::framework::Example as _;
 
-        let (width, height) = (512, 384);
+        let (width, height) = (1024, 768);
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -419,13 +419,24 @@ pub static TEST_CULLING: wgpu_test::GpuTestConfiguration = wgpu_test::GpuTestCon
         // Drawn alone, with nothing in front of them, the culled meshlets must not
         // show a single pixel.
         (example.culling, example.only_culled, example.frozen) = (true, true, None);
-        for i in 0..8 {
-            example.angle = i as f32 * 0.8;
-            example.distance = if i % 2 == 0 { 5.0 } else { 15.0 };
+        // The cone test is only wrong by slivers when it is slightly wrong. The first
+        // views were picked because they show such mistakes.
+        let views = [
+            (3.3, 3.5),
+            (2.8, 4.0),
+            (3.0, 4.0),
+            (3.9, 6.0),
+            (0.0, 5.0),
+            (1.6, 5.0),
+            (0.8, 15.0),
+            (4.7, 15.0),
+        ];
+        for (angle, distance) in views {
+            (example.angle, example.distance) = (angle, distance);
             let image = render_image(&mut example, &ctx, &texture, &readback).await;
             assert!(
                 image.chunks_exact(4).all(|pixel| pixel == &image[..4]),
-                "a visible meshlet was culled in view {i}"
+                "a visible meshlet was culled at angle {angle}, distance {distance}"
             );
         }
     });
