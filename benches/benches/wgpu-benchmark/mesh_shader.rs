@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs::File,
     io::{BufWriter, Write},
     path::PathBuf,
@@ -23,6 +24,8 @@ const CHECK_CELL: u32 = 256;
 /// Images count as different if all pixels in a square of this many pixels per side are. Rounding
 /// can only change pixels whose center is almost on an edge.
 const CHECK_BLOCK: usize = 3;
+/// The size of the target if everything is culled.
+const SMALL_TARGET: [u32; 2] = [16, 16];
 const WARM_UP: Duration = Duration::from_secs(1);
 
 /// A kind of mesh shader, and how much each of its workgroups outputs.
@@ -494,11 +497,16 @@ impl State {
         }
     }
 
-    fn render(&self, case: &Case, bind_group: &wgpu::BindGroup, grid: [u32; 2]) -> Vec<u8> {
-        let size = CHECK_GRID.map(|cells| cells * CHECK_CELL);
+    fn render(
+        &self,
+        case: &Case,
+        bind_group: &wgpu::BindGroup,
+        grid: [u32; 2],
+        size: [u32; 2],
+    ) -> Vec<u8> {
         let target = self.create_target(size);
         let mut encoder = self.encode(case, bind_group, grid, 1, &target, None);
-        let bytes_per_row = size[0] * 8;
+        let bytes_per_row = (size[0] * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self
             .device_state
             .device
@@ -529,13 +537,14 @@ impl State {
     /// Checks that all variants of a form draw the same image except for rounding, in which every
     /// triangle adds to the pixels that it covers, and that culled scenes draw nothing.
     fn check(&self, output: Option<&PathBuf>) {
-        let mut expected: [Option<Vec<[f32; 4]>>; FORMS.len()] = Default::default();
+        let mut expected: [Option<Vec<u8>>; FORMS.len()] = Default::default();
+        let mut checked = HashSet::new();
         for case in self.cases() {
             let scene = &self.scenes[case.scene];
             let name = &self.variants[case.variant].name;
             let [bind_group, check] = &self.bind_groups[case.scene];
             if !scene.visible {
-                let image = self.render(&case, bind_group, self.grid);
+                let image = self.render(&case, bind_group, self.grid, SMALL_TARGET);
                 assert!(
                     image.iter().all(|&byte| byte == 0),
                     "{name} draws something in the scene \"{}\"",
@@ -543,24 +552,25 @@ impl State {
                 );
             }
 
-            let image = self.render(&case, check, CHECK_GRID);
-            let pixels: Vec<_> = image
-                .chunks_exact(8)
-                .map(|pixel| {
-                    let pixel: [half::f16; 4] = bytemuck::pod_read_unaligned(pixel);
-                    pixel.map(f32::from)
-                })
-                .collect();
+            // Whether the scene is visible makes no difference here.
+            if !checked.insert((case.variant, scene.own_data)) {
+                continue;
+            }
+            let size = CHECK_GRID.map(|cells| cells * CHECK_CELL);
+            let image = self.render(&case, check, CHECK_GRID, size);
             let Some(expected) = &expected[scene.form] else {
                 assert!(image.iter().any(|&byte| byte != 0), "{name} draws nothing");
                 if let Some(directory) = output {
                     let file = format!("{}.rgba16f", FORMS[scene.form].name);
                     std::fs::write(directory.join(file), &image).unwrap();
                 }
-                expected[scene.form] = Some(pixels);
+                expected[scene.form] = Some(image);
                 continue;
             };
-            if let Some([x, y]) = find_difference(&pixels, expected) {
+            if image == *expected {
+                continue;
+            }
+            if let Some([x, y]) = find_difference(&image, expected) {
                 panic!(
                     "{name} draws something else at ({x}, {y}) in the scene \"{}\"",
                     scene.name
@@ -617,11 +627,17 @@ fn check_limits(limits: &wgpu::Limits, meshlets: u32) -> anyhow::Result<()> {
 }
 
 /// Finds a block of `CHECK_BLOCK` in which all pixels differ by more than rounding.
-fn find_difference(a: &[[f32; 4]], b: &[[f32; 4]]) -> Option<[usize; 2]> {
+fn find_difference(a: &[u8], b: &[u8]) -> Option<[usize; 2]> {
     let [width, height] = CHECK_GRID.map(|cells| (cells * CHECK_CELL) as usize);
-    let different: Vec<bool> = std::iter::zip(a, b)
+    let pixel = |bytes: &[u8]| {
+        let pixel: [half::f16; 4] = bytemuck::pod_read_unaligned(bytes);
+        pixel.map(f32::from)
+    };
+    let different: Vec<bool> = std::iter::zip(a.chunks_exact(8), b.chunks_exact(8))
         .map(|(a, b)| {
-            std::iter::zip(a, b).any(|(a, b)| (a - b).abs() > 0.02 + 0.02 * a.abs().max(b.abs()))
+            a != b
+                && std::iter::zip(pixel(a), pixel(b))
+                    .any(|(a, b)| (a - b).abs() > 0.02 + 0.02 * a.abs().max(b.abs()))
         })
         .collect();
     (0..=height - CHECK_BLOCK)
@@ -808,7 +824,13 @@ pub fn run_bench(ctx: BenchmarkContext) -> anyhow::Result<Vec<SubBenchResult>> {
     let targets: Vec<_> = state
         .scenes
         .iter()
-        .map(|scene| state.create_target(if scene.visible { [1024, 512] } else { [16, 16] }))
+        .map(|scene| {
+            state.create_target(if scene.visible {
+                [1024, 512]
+            } else {
+                SMALL_TARGET
+            })
+        })
         .collect();
     let mut order: Vec<usize> = (0..cases.len()).collect();
     let mut random = WyRand::new_seed(seed);
