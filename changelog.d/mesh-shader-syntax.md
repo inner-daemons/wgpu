@@ -2,7 +2,7 @@
 category = "major"
 +++
 
-#### #### New WGSL syntax for mesh shaders
+#### New WGSL syntax for mesh shaders
 
 Task and mesh shaders now write their outputs directly, instead of returning a grid size and filling a `var<workgroup>` output variable. All mesh shaders have to be changed.
 
