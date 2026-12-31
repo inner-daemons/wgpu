@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::BTreeSet,
     fs::File,
     io::{BufWriter, Write},
     path::PathBuf,
@@ -538,7 +538,7 @@ impl State {
     /// triangle adds to the pixels that it covers, and that culled scenes draw nothing.
     fn check(&self, output: Option<&PathBuf>) {
         let mut expected: [Option<Vec<u8>>; FORMS.len()] = Default::default();
-        let mut checked = HashSet::new();
+        let mut checked = BTreeSet::new();
         for case in self.cases() {
             let scene = &self.scenes[case.scene];
             let name = &self.variants[case.variant].name;
