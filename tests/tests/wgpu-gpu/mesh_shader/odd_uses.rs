@@ -14,6 +14,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_WRITERS,
         MESH_SUBGROUP_ALLOCATION,
         MESH_COMPACTED,
+        MESH_NORMALS,
         MESH_REPEATED_TRIANGLE,
         MESH_UNUSED_VERTICES,
         MESH_FACES,
@@ -428,10 +429,7 @@ const WRITERS: &[(&str, &str)] = &[
     ),
     (
         "at places from an atomic counter",
-        "// lavapipe doesn't zero workgroup memory.
-        atomicStore(&next, 0);
-        workgroupBarrier();
-        for (var i = 0u; i < 2; i++) { put(atomicAdd(&next, 1), SEED); }",
+        "for (var i = 0u; i < 2; i++) { put(atomicAdd(&next, 1), SEED); }",
     ),
 ];
 
@@ -509,9 +507,6 @@ pub static MESH_SUBGROUP_ALLOCATION: GpuTestConfiguration = GpuTestConfiguration
             @mesh(triangles) @vertices(100, V) @primitives(100, P) @workgroup_size(100)
             fn ms_main() {{
                 setMeshOutputs(100, 100);
-                // lavapipe doesn't zero workgroup memory.
-                atomicStore(&next, 0);
-                workgroupBarrier();
                 let count = subgroupAdd(1u);
                 var first = 0u;
                 let index = subgroupExclusiveAdd(1u);
@@ -552,9 +547,6 @@ pub static MESH_COMPACTED: GpuTestConfiguration = GpuTestConfiguration::new()
 
                 @mesh(triangles) @vertices(3, V) @primitives(128, P) @workgroup_size(128)
                 fn ms_main(@builtin(local_invocation_index) lid: u32) {
-                    // lavapipe doesn't zero workgroup memory.
-                    if lid == 0 { atomicStore(&next, 0); }
-                    workgroupBarrier();
                     var slot = 0u;
                     if is_visible(lid) { slot = atomicAdd(&next, 1); }
                     workgroupBarrier();
@@ -586,6 +578,74 @@ pub static MESH_COMPACTED: GpuTestConfiguration = GpuTestConfiguration::new()
                 assert_eq!(record[0], expected, "triangle {i} with {percent}%");
             }
         }
+    });
+
+/// O23. Outputs can't be read, so a shader that needs its vertices again keeps a copy of them.
+#[apply(gpu_test!)]
+pub static MESH_NORMALS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let program = Program {
+            source: "
+                struct V { @builtin(position) position: vec4<f32> }
+                struct P { @location(0) @interpolate(per_primitive) id_and_normal: vec4<i32> }
+                // 4 x 4 cells of two triangles
+                var<workgroup> positions: array<vec3<i32>, 25>;
+
+                @mesh(triangles) @vertices(25, V) @primitives(32, P) @workgroup_size(32)
+                fn ms_main(@builtin(local_invocation_index) lid: u32) {
+                    setMeshOutputs(25, 32);
+                    if lid < 25 {
+                        let x = i32(lid % 5);
+                        let y = i32(lid / 5);
+                        positions[lid] = vec3(x, y, x * x * y - 3 * y * y);
+                        setVertex(lid, V(vec4(f32(x - 2) / 2.0, f32(y - 2) / 2.0, 0.5, 1.0)));
+                    }
+                    workgroupBarrier();
+                    let cell = lid / 2;
+                    let corner = cell % 4 + 5 * (cell / 4);
+                    let indices = corner + select(vec3(0u, 1, 6), vec3(0u, 6, 5), lid % 2 == 1);
+                    let a = positions[indices.x];
+                    let b = positions[indices.y] - a;
+                    let c = positions[indices.z] - a;
+                    let normal = vec3(
+                        b.y * c.z - b.z * c.y, b.z * c.x - b.x * c.z, b.x * c.y - b.y * c.x);
+                    setPrimitiveIndices(lid, indices);
+                    setPrimitive(lid, P(vec4(i32(lid), normal)));
+                }
+                @fragment
+                fn fs_main(p: P) -> @location(0) vec4<u32> {
+                    let id = p.id_and_normal.x;
+                    for (var i = 0; i < 3; i++) {
+                        atomicStore(&records[id][1 + i], u32(p.id_and_normal[1 + i]));
+                    }
+                    atomicAdd(&records[id][0], 1);
+                    return vec4(1);
+                }",
+            ..Default::default()
+        };
+        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+        let output = render(&ctx, &program, &[draw]).await;
+        for i in 0..32 {
+            let height = |x: i32, y: i32| x * x * y - 3 * y * y;
+            let [x, y] = [i / 2 % 4, i / 2 / 4];
+            // The slopes along both axes, from the edges of the triangle's right angle.
+            let [slope_x, slope_y] = match i % 2 {
+                0 => [
+                    height(x + 1, y) - height(x, y),
+                    height(x + 1, y + 1) - height(x + 1, y),
+                ],
+                _ => [
+                    height(x + 1, y + 1) - height(x, y + 1),
+                    height(x, y + 1) - height(x, y),
+                ],
+            };
+            output.assert_record(
+                i as usize,
+                &[-slope_x as u32, -slope_y as u32, 1, UNWRITTEN],
+            );
+        }
+        output.assert_no_records_from(32);
     });
 
 /// O16. Every copy of a triangle is drawn.

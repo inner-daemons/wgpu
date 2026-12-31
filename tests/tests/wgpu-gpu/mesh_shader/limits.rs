@@ -437,9 +437,14 @@ pub static MESH_MOST_LOCATIONS: GpuTestConfiguration = GpuTestConfiguration::new
                     splits.push([vertex, primitive]);
                 }
             }
-            // Pipelines take long to compile on lavapipe, whose limit is 31.
-            let tested = if limit > 8 { 3 } else { 8 };
-            for split in splits.iter().step_by(splits.len().div_ceil(tested)) {
+            // Pipelines take long to compile on lavapipe, so it only gets one from the middle here.
+            let (first, tested) = match limit {
+                _ if ctx.adapter_info.driver == "llvmpipe" => (splits.len() / 2, 1),
+                0..=8 => (0, 8),
+                _ => (0, 3),
+            };
+            let step = splits.len().div_ceil(tested);
+            for split in splits.iter().skip(first).step_by(step) {
                 check_outputs(&ctx, Outputs::new(counts, *split)).await;
             }
             check_outputs(&ctx, Outputs::new(counts, *splits.last().unwrap())).await;
@@ -608,7 +613,13 @@ struct Memory {
 }
 
 /// 128 invocations write all of the memory, and then each checks what another one wrote.
-async fn check_memory(ctx: &TestingContext, memory: Memory, outputs: Outputs) {
+async fn check_memory(ctx: &TestingContext, mut memory: Memory, outputs: Outputs) {
+    // Compiling the code that zeroes the full sizes takes lavapipe over a minute.
+    if ctx.adapter_info.driver == "llvmpipe" {
+        memory.payload = memory.payload.map(|words| words.min(500));
+        memory.task = memory.task.min(500);
+        memory.mesh = memory.mesh.min(500);
+    }
     println!("{memory:?}, {outputs:?}");
     let Memory {
         payload,
@@ -720,8 +731,6 @@ async fn check_memory(ctx: &TestingContext, memory: Memory, outputs: Outputs) {
         Some(_) => [task_count, task_count * emitted],
         None => [0, emitted],
     };
-    // lavapipe doesn't zero workgroup memory, see `MESH_WORKGROUP_MEMORY_STARTS_ZEROED`.
-    let is_zeroed = ctx.adapter_info.driver != "llvmpipe";
     for (stage, runs) in runs.into_iter().enumerate() {
         let results = &output.records[0][2 + 3 * stage..][..3];
         assert_eq!(results[1], UNWRITTEN, "stage {stage}: wrong words");
@@ -730,9 +739,7 @@ async fn check_memory(ctx: &TestingContext, memory: Memory, outputs: Outputs) {
             runs * 128,
             "stage {stage}: invocations"
         );
-        if is_zeroed {
-            assert_eq!(results[0], UNWRITTEN, "stage {stage}: leftovers");
-        }
+        assert_eq!(results[0], UNWRITTEN, "stage {stage}: leftovers");
     }
 }
 
@@ -751,14 +758,6 @@ const NO_PAYLOAD: Memory = Memory {
     grid: [1, 4],
     has_num_workgroups: false,
 };
-
-/// lavapipe needs about 10 seconds to compile a pipeline that zeroes the largest payload, and CI
-/// more, so it only runs one of them per test.
-fn is_slow_to_compile(ctx: &TestingContext, memory: Memory) -> bool {
-    ctx.adapter_info.driver == "llvmpipe"
-        && memory.payload == LARGEST_PAYLOAD.payload
-        && !memory.has_num_workgroups
-}
 
 /// L11 and L21 to L23. Each of these is exactly at both limits for workgroup memory.
 #[apply(gpu_test!)]
@@ -794,9 +793,6 @@ pub static MESH_FULL_MEMORY: GpuTestConfiguration = GpuTestConfiguration::new()
                     limits.max_task_workgroup_storage_size
                 );
             }
-            if is_slow_to_compile(&ctx, memory) {
-                continue;
-            }
             check_memory(&ctx, memory, Outputs::new([3, 1], [2, 0])).await;
         }
     });
@@ -819,9 +815,7 @@ pub static MESH_EVERYTHING_FULL: GpuTestConfiguration = GpuTestConfiguration::ne
             ..EVERYTHING
         };
         for memory in [LARGEST_PAYLOAD, many, NO_PAYLOAD] {
-            if !is_slow_to_compile(&ctx, memory) {
-                check_memory(&ctx, memory, Outputs::new([256, 256], [4, 4])).await;
-            }
+            check_memory(&ctx, memory, Outputs::new([256, 256], [4, 4])).await;
         }
     });
 

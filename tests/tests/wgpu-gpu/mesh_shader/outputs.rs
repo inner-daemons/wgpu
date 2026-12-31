@@ -252,11 +252,6 @@ pub static MESH_SUBGROUPS: GpuTestConfiguration = GpuTestConfiguration::new()
                 var<workgroup> wrong: atomic<u32>;
 
                 fn test(lid: u32, id: u32, size: u32) {
-                    // lavapipe doesn't zero workgroup memory.
-                    atomicStore(&sum, 0);
-                    atomicStore(&subgroups, 0);
-                    atomicStore(&wrong, 0);
-                    workgroupBarrier();
                     let total = subgroupAdd(lid + 1);
                     let count = subgroupAdd(1u);
                     let ballot = countOneBits(subgroupBallot(true));

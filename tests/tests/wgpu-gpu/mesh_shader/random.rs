@@ -35,22 +35,33 @@ const SHADER: &str = "
     }
     struct P { @location(1) @interpolate(per_primitive) data: vec2<u32> }
 
+    fn is_due(op: Op, phase: u32, lid: u32) -> bool {
+        return op.phase == phase && op.invocation == lid;
+    }
+    fn run(op: Op) {
+        switch op.kind {
+            case 0: {
+                // Spread out, so that also a few vertices make large triangles.
+                let position = ring(op.element * 97 % 256, 256);
+                setVertex(op.element, V(position, vec2(op.element, op.value)));
+            }
+            case 1: { setPrimitiveIndices(op.element, op.corners); }
+            default: { setPrimitive(op.element, P(vec2(op.element, op.value))); }
+        }
+    }
+
     // `params` has the number of vertices, primitives and phases.
     @mesh(triangles) @vertices(256, V) @primitives(256, P) @workgroup_size(128)
     fn ms_main(@builtin(local_invocation_index) lid: u32) {
         setMeshOutputs(params.x, params.y);
         for (var phase = 0u; phase < params.z; phase++) {
-            for (var i = 0u; i < arrayLength(&ops); i++) {
-                let op = ops[i];
-                if op.phase != phase || op.invocation != lid { continue; }
-                switch op.kind {
-                    case 0: {
-                        // Spread out, so that also a few vertices make large triangles.
-                        let position = ring(op.element * 97 % 256, 256);
-                        setVertex(op.element, V(position, vec2(op.element, op.value)));
-                    }
-                    case 1: { setPrimitiveIndices(op.element, op.corners); }
-                    default: { setPrimitive(op.element, P(vec2(op.element, op.value))); }
+            var i = 0u;
+            loop {
+                if i >= arrayLength(&ops) { break; }
+                if ops[i].element % 2 == 0 && is_due(ops[i], phase, lid) { run(ops[i]); }
+                continuing {
+                    if ops[i].element % 2 == 1 && is_due(ops[i], phase, lid) { run(ops[i]); }
+                    i++;
                 }
             }
             workgroupBarrier();
