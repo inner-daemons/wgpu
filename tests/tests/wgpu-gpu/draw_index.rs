@@ -5,8 +5,8 @@ use wgpu::{
     TextureFormat, VertexState,
 };
 use wgpu_test::{
-    apply, gpu_test, image::ReadbackBuffers, FailureCase, GpuTestConfiguration, GpuTestInitializer,
-    TestParameters, TestingContext,
+    apply, fail, gpu_test, image::ReadbackBuffers, FailureCase, GpuTestConfiguration,
+    GpuTestInitializer, TestParameters, TestingContext,
 };
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
@@ -84,7 +84,11 @@ static DRAW_INDEX: GpuTestConfiguration = GpuTestConfiguration::new()
     )
     .run_async(test);
 
-async fn test_mesh(ctx: TestingContext, use_task: bool, mesh_uses_draw_id: bool) {
+fn create_mesh_module(
+    ctx: &TestingContext,
+    use_task: bool,
+    mesh_uses_draw_id: bool,
+) -> wgpu::ShaderModule {
     const CODE: &str = "\
 enable draw_index;
 enable wgpu_mesh_shader;
@@ -142,10 +146,14 @@ fn fragment() -> @location(0) vec4<f32> {
                 ""
             },
         );
-    let module = ctx.device.create_shader_module(ShaderModuleDescriptor {
+    ctx.device.create_shader_module(ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(used_code)),
-    });
+    })
+}
+
+async fn test_mesh(ctx: TestingContext, use_task: bool, mesh_uses_draw_id: bool) {
+    let module = create_mesh_module(&ctx, use_task, mesh_uses_draw_id);
     let _ = ctx.device.create_mesh_pipeline(&MeshPipelineDescriptor {
         label: None,
         layout: None,
@@ -196,8 +204,21 @@ static DRAW_INDEX_MESH_NO_TASK: GpuTestConfiguration = GpuTestConfiguration::new
 
 #[apply(gpu_test!)]
 static DRAW_INDEX_MESH_TASK: GpuTestConfiguration = GpuTestConfiguration::new()
-    .parameters(mesh_params().expect_fail(FailureCase::always()))
-    .run_async(async |ctx| test_mesh(ctx, true, true).await);
+    .parameters(mesh_params())
+    .run_async(async |ctx| {
+        let module = fail(
+            &ctx.device,
+            || create_mesh_module(&ctx, true, true),
+            Some("validation error"),
+        );
+        let info = module.get_compilation_info().await;
+        assert!(
+            info.messages.iter().any(|message| message
+                .message
+                .contains("`draw_index` is not available in a mesh shader with a payload")),
+            "{info:?}"
+        );
+    });
 
 /// Parameters of the tests that draw with a pipeline that writes `draw_index + 1` into the
 /// texel of each draw.
