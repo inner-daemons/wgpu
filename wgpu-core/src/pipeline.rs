@@ -1142,9 +1142,9 @@ pub enum RenderError {
     },
     #[error(
         "This device has a driver bug: with two or more views, a fragment shader behind a mesh shader \
-        gets wrong values of `primitive_index` and `@interpolate(per_primitive)` inputs if it also \
+        reads wrong values of `primitive_index` and `@interpolate(per_primitive)` inputs if it also \
         writes to a buffer or texture or outputs a depth. Use `@early_depth_test(force)` in the \
-        fragment shader, or remove its per-primitive inputs"
+        fragment shader, or don't read its per-primitive inputs"
     )]
     MeshMultiviewDriverBug,
     #[error("Vertex buffer {index} stride {given} exceeds the limit {limit}")]
@@ -1550,7 +1550,13 @@ mod mesh_multiview_tests {
         const DATA: &str = "@location(1) @interpolate(per_primitive) data: u32";
         const FLAT: &str = "@location(0) @interpolate(flat) flat_: u32";
         let check = |attributes: &str, input: &str, result: &str, body: &str, is_affected: bool| {
-            let fragment = format!("@fragment {attributes} fn fs({input}) {result} {{ {body} }}");
+            let read = match input {
+                FLAT => "private_ = flat_;",
+                DATA => "private_ = data;",
+                _ => "private_ = index;",
+            };
+            let fragment =
+                format!("@fragment {attributes} fn fs({input}) {result} {{ {read} {body} }}");
             for (mask, has_two_views) in [
                 (0, false),
                 (0b1, false),
@@ -1645,11 +1651,48 @@ mod mesh_multiview_tests {
         }
         check("", FLAT, depth, return_depth, false);
 
+        // Only inputs that the body uses matter. A use of a structure counts for all members.
+        const STRUCTS: &str = "
+            struct Both {
+                @location(0) @interpolate(flat) flat_: u32,
+                @location(1) @interpolate(per_primitive) data: u32,
+            }
+            struct Index { @builtin(primitive_index) index: u32 }
+            struct Flat { @location(0) @interpolate(flat) flat_: u32 }
+            fn read(both: Both) -> u32 { return both.flat_; }";
+        for (inputs, body, is_affected) in [
+            (INDEX, "", false),
+            (DATA, "", false),
+            ("both: Both, index: Index", "", false),
+            ("flat: Flat, index: Index", "private_ = flat.flat_;", false),
+            ("index: Index, flat: Flat", "private_ = flat.flat_;", false),
+            (INDEX, "write_buffer(index);", true),
+            (DATA, "if data == 1 { discard; }", true),
+            ("index: Index", "private_ = index.index;", true),
+            ("both: Both", "private_ = both.data;", true),
+            ("both: Both", "private_ = both.flat_;", true),
+            ("both: Both", "private_ = read(both);", true),
+            (
+                "both: Both",
+                "var copy = both; private_ = copy.flat_;",
+                true,
+            ),
+            ("both: Both, index: Index", "private_ = index.index;", true),
+        ] {
+            for (result, write) in [("", "write_buffer(1u);"), (depth, return_depth)] {
+                let fragment =
+                    format!("{STRUCTS} @fragment fn fs({inputs}) {result} {{ {body} {write} }}");
+                create(&other, &fragment, 0b11).unwrap();
+                let error = create(&affected, &fragment, 0b11).err();
+                assert_eq!(error.is_some(), is_affected, "{fragment}: {error:?}");
+            }
+        }
+
         // Another entry point and a function that isn't called don't matter.
         let unused = format!(
             "fn unused() {{ write_buffer(1u); }}
             @compute @workgroup_size(1) fn other() {{ write_buffer(1u); }}
-            @fragment fn fs({DATA}) {{}}"
+            @fragment fn fs({DATA}) {{ private_ = data; }}"
         );
         create(&affected, &unused, 0b11).unwrap();
     }

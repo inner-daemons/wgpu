@@ -1609,6 +1609,9 @@ pub struct StageIo {
 impl Interface {
     /// Return `true` if [`hal::Capabilities::mesh_multiview_corrupts_per_primitive_data`]
     /// affects this entry point.
+    ///
+    /// An entry point that only declares per-primitive inputs isn't affected. Any use
+    /// of a structure counts as a use of all its members.
     fn has_per_primitive_data_hazard(
         ep: &EntryPoint,
         entry_point: &naga::EntryPoint,
@@ -1617,10 +1620,29 @@ impl Interface {
     ) -> bool {
         use naga::{valid::GlobalUse, ConservativeDepth, EarlyDepthTest};
 
-        // Whether the body uses an input doesn't matter, because the driver decides that.
-        let reads_per_primitive_data = ep.inputs.iter().any(|input| match *input {
-            Varying::UserDefined { ref iv, .. } => iv.per_primitive(),
-            Varying::BuiltIn(ref built_in) => *built_in == BuiltIn::PrimitiveIndex,
+        let is_per_primitive = |binding: Option<&naga::Binding>| match binding {
+            Some(&naga::Binding::Location { interpolation, .. }) => {
+                interpolation == Some(naga::Interpolation::PerPrimitive)
+            }
+            Some(&naga::Binding::BuiltIn(built_in)) => built_in == naga::BuiltIn::PrimitiveIndex,
+            None => false,
+        };
+        let function = &entry_point.function;
+        let reads_per_primitive_data = function.expressions.iter().any(|(handle, expr)| {
+            let naga::Expression::FunctionArgument(index) = *expr else {
+                return false;
+            };
+            if info[handle].ref_count == 0 {
+                return false;
+            }
+            let argument = &function.arguments[index as usize];
+            is_per_primitive(argument.binding.as_ref())
+                || match module.types[argument.ty].inner {
+                    naga::TypeInner::Struct { ref members, .. } => members
+                        .iter()
+                        .any(|member| is_per_primitive(member.binding.as_ref())),
+                    _ => false,
+                }
         });
         if entry_point.stage != naga::ShaderStage::Fragment
             || entry_point.early_depth_test == Some(EarlyDepthTest::Force)
