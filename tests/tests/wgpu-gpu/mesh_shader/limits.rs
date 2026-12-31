@@ -17,8 +17,9 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_MOST_LOCATIONS,
         MESH_LOCATIONS_RAISED,
         MESH_LOCATIONS_RAISED_FEW_VERTICES,
+        MESH_LOCATIONS_RAISED_MOST,
         MESH_HIGHEST_LOCATION,
-        MESH_LARGEST_PAYLOAD,
+        MESH_ADAPTER_PAYLOAD,
         MESH_WORKGROUP_SHAPES,
         MESH_FULL_MEMORY,
         MESH_EVERYTHING_FULL,
@@ -520,7 +521,7 @@ pub static MESH_LOCATIONS_RAISED: GpuTestConfiguration = GpuTestConfiguration::n
         check_raised(&ctx, &cases).await;
     });
 
-/// L02, more than 16 locations
+/// L02, 30 locations
 #[apply(gpu_test!)]
 pub static MESH_LOCATIONS_RAISED_FEW_VERTICES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
@@ -528,11 +529,21 @@ pub static MESH_LOCATIONS_RAISED_FEW_VERTICES: GpuTestConfiguration = GpuTestCon
         let cases = [
             ([64, 124], [28, 2]),
             ([64, 128], [28, 2]),
+            ([96, 32], [20, 4]),
+        ];
+        check_raised(&ctx, &cases).await;
+    });
+
+/// L02, 31 locations. Apart from the others, because lavapipe compiles these slowly.
+#[apply(gpu_test!)]
+pub static MESH_LOCATIONS_RAISED_MOST: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let cases = [
             ([64, 64], [31, 0]),
             ([64, 64], [1, 30]),
             ([33, 33], [31, 0]),
             ([32, 32], [31, 0]),
-            ([96, 32], [20, 4]),
         ];
         check_raised(&ctx, &cases).await;
     });
@@ -595,7 +606,7 @@ pub static MESH_HIGHEST_LOCATION: GpuTestConfiguration = GpuTestConfiguration::n
 
 /// L12. Does nothing if the adapter has no more than the default.
 #[apply(gpu_test!)]
-pub static MESH_LARGEST_PAYLOAD: GpuTestConfiguration = GpuTestConfiguration::new()
+pub static MESH_ADAPTER_PAYLOAD: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(mesh_params())
     .run_async(|ctx| async move {
         let size = ctx.adapter.limits().max_task_payload_size;
