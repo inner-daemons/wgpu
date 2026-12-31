@@ -1,6 +1,12 @@
 capabilities = "DRAW_INDEX"
-targets = "SPIRV | WGSL"
+targets = "SPIRV | WGSL | METAL"
 
 [spv]
 version = [1, 4]
 capabilities = ["DrawParameters"]
+
+[msl.per_entry_point_map.vertex]
+sizes_buffer = 24
+
+[msl.per_entry_point_map.vertex_args]
+sizes_buffer = 24

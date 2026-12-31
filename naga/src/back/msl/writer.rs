@@ -69,6 +69,7 @@ pub(crate) const ARGUMENT_BUFFER_WRAPPER_STRUCT: &str = "NagaArgumentBufferWrapp
 pub(crate) const EXTERNAL_TEXTURE_WRAPPER_STRUCT: &str = "NagaExternalTextureWrapper";
 pub(crate) const COOPERATIVE_LOAD_FUNCTION: &str = "NagaCooperativeLoad";
 pub(crate) const COOPERATIVE_MULTIPLY_ADD_FUNCTION: &str = "NagaCooperativeMultiplyAdd";
+const DRAW_INDEX_MEMBER: &str = "draw_index";
 
 /// Write the Metal name for a Naga numeric type: scalar, vector, or matrix.
 ///
@@ -683,6 +684,28 @@ fn only_writes_discarded_depth(
     entry_point: &crate::ir::EntryPoint,
 ) -> bool {
     discards_frag_depth(entry_point) && only_writes_frag_depth(module, entry_point)
+}
+
+const fn is_draw_index(binding: Option<&crate::Binding>) -> bool {
+    matches!(
+        binding,
+        Some(crate::Binding::BuiltIn(crate::BuiltIn::DrawIndex))
+    )
+}
+
+/// Returns `true` if `entry_point` reads the draw index, which MSL has no built-in for.
+/// It is passed as the last member of `_mslBufferSizes` instead.
+fn uses_draw_index(module: &crate::ir::Module, entry_point: &crate::ir::EntryPoint) -> bool {
+    entry_point
+        .function
+        .arguments
+        .iter()
+        .any(|arg| match module.types[arg.ty].inner {
+            crate::TypeInner::Struct { ref members, .. } => members
+                .iter()
+                .any(|member| is_draw_index(member.binding.as_ref())),
+            _ => is_draw_index(arg.binding.as_ref()),
+        })
 }
 
 const fn separate(need_separator: bool) -> &'static str {
@@ -4976,7 +4999,11 @@ impl<W: Write> Writer<W> {
                 buffer_indices.push(vbm.id);
             }
 
-            if !globals.is_empty() || !buffer_indices.is_empty() {
+            let needs_draw_index = get_entry_points(module, pipeline_options.entry_point.as_ref())
+                .unwrap_or_default()
+                .any(|ep_index| uses_draw_index(module, &module.entry_points[ep_index]));
+
+            if !globals.is_empty() || !buffer_indices.is_empty() || needs_draw_index {
                 writeln!(self.out, "struct _mslBufferSizes {{")?;
 
                 for global in globals {
@@ -5004,6 +5031,10 @@ impl<W: Write> Writer<W> {
 
                 for idx in buffer_indices {
                     writeln!(self.out, "{}uint buffer_size{};", back::INDENT, idx)?;
+                }
+
+                if needs_draw_index {
+                    writeln!(self.out, "{}uint {DRAW_INDEX_MEMBER};", back::INDENT)?;
                 }
 
                 writeln!(self.out, "}};")?;
@@ -7478,10 +7509,13 @@ template <typename A>
 
         let mut info = TranslationInfo {
             entry_point_names: Vec::with_capacity(ep_range.len()),
+            entry_point_uses_draw_index: Vec::with_capacity(ep_range.len()),
         };
 
         for ep_index in ep_range {
             let ep = &module.entry_points[ep_index];
+            info.entry_point_uses_draw_index
+                .push(uses_draw_index(module, ep));
             let fun = &ep.function;
             let fun_info = mod_info.get_entry_point(ep_index);
             let mut ep_error = None;
@@ -7545,6 +7579,7 @@ template <typename A>
 
             // Is any global variable used by this entry point dynamically sized?
             let needs_buffer_sizes = do_vertex_pulling
+                || uses_draw_index(module, ep)
                 || module
                     .global_variables
                     .iter()
@@ -7949,6 +7984,7 @@ template <typename A>
             }
 
             let mut local_invocation_index = None;
+            let mut draw_index_names = Vec::new();
 
             // Then pass the remaining arguments not included in the varyings
             // struct.
@@ -7962,6 +7998,11 @@ template <typename A>
                     NameKey::StructMember(..) => &flattened_member_names[name_key],
                     _ => &self.names[name_key],
                 };
+
+                if is_draw_index(Some(binding)) {
+                    draw_index_names.push(name.clone());
+                    continue;
+                }
 
                 if binding == &crate::Binding::BuiltIn(crate::BuiltIn::LocalInvocationIndex) {
                     local_invocation_index = Some(name.clone());
@@ -8342,6 +8383,14 @@ template <typename A>
 
             // end of the entry point argument list
             writeln!(self.out, ") {{")?;
+
+            for name in draw_index_names {
+                writeln!(
+                    self.out,
+                    "{}const uint {name} = _buffer_sizes.{DRAW_INDEX_MEMBER};",
+                    back::INDENT
+                )?;
+            }
 
             // Starting the function body.
             if do_vertex_pulling {

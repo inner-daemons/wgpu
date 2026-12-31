@@ -1,16 +1,20 @@
 ; SPIR-V
 ; Version: 1.4
 ; Generator: rspirv
-; Bound: 21
+; Bound: 32
 OpCapability Shader
 OpCapability DrawParameters
 OpExtension "SPV_KHR_shader_draw_parameters"
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
 OpEntryPoint Vertex %14 "vertex" %9 %12
+OpEntryPoint Vertex %27 "vertex_args" %22 %24 %26
 OpMemberDecorate %4 0 Offset 0
 OpDecorate %9 BuiltIn DrawIndex
 OpDecorate %12 BuiltIn Position
+OpDecorate %22 BuiltIn VertexIndex
+OpDecorate %24 BuiltIn DrawIndex
+OpDecorate %26 BuiltIn Position
 %2 = OpTypeVoid
 %3 = OpTypeInt 32 0
 %4 = OpTypeStruct %3
@@ -22,6 +26,9 @@ OpDecorate %12 BuiltIn Position
 %12 = OpVariable  %13  Output
 %15 = OpTypeFunction %2
 %16 = OpConstant  %6  1
+%22 = OpVariable  %10  Input
+%24 = OpVariable  %10  Input
+%26 = OpVariable  %13  Output
 %14 = OpFunction  %2  None %15
 %7 = OpLabel
 %11 = OpLoad  %3  %9
@@ -32,5 +39,17 @@ OpBranch %17
 %19 = OpConvertUToF  %6  %18
 %20 = OpCompositeConstruct  %5  %19 %16 %16 %16
 OpStore %12 %20
+OpReturn
+OpFunctionEnd
+%27 = OpFunction  %2  None %15
+%21 = OpLabel
+%23 = OpLoad  %3  %22
+%25 = OpLoad  %3  %24
+OpBranch %28
+%28 = OpLabel
+%29 = OpConvertUToF  %6  %23
+%30 = OpConvertUToF  %6  %25
+%31 = OpCompositeConstruct  %5  %29 %30 %16 %16
+OpStore %26 %31
 OpReturn
 OpFunctionEnd

@@ -163,6 +163,13 @@ pub struct EntryPointResources {
     /// The slot of a buffer that contains an array of `u32`,
     /// one for the size of each bound buffer that contains a runtime array,
     /// in order of [`crate::GlobalVariable`] declarations.
+    ///
+    /// MSL has no draw index built-in. If any entry point that is written reads
+    /// [`crate::BuiltIn::DrawIndex`], the buffer has one more `u32` after the
+    /// sizes, which holds the draw index. All entry points written at once share
+    /// this layout, so with [`PipelineOptions::entry_point`] set to `None`, the
+    /// extra `u32` is part of it even for entry points that do not read the draw
+    /// index. See [`TranslationInfo::entry_point_uses_draw_index`].
     pub sizes_buffer: Option<Slot>,
 }
 
@@ -833,6 +840,13 @@ pub struct TranslationInfo {
     ///
     ///Note: Some entry points may fail translation because of missing bindings.
     pub entry_point_names: Vec<Result<String, EntryPointError>>,
+
+    /// Whether each entry point reads [`crate::BuiltIn::DrawIndex`], in the order of
+    /// [`Self::entry_point_names`].
+    ///
+    /// MSL has no draw index built-in, so such an entry point reads the draw index from the
+    /// last `u32` of the buffer at [`EntryPointResources::sizes_buffer`].
+    pub entry_point_uses_draw_index: Vec<bool>,
 }
 
 pub fn write_string(
@@ -887,7 +901,7 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         | Caps::COOPERATIVE_MATRIX
         | Caps::PER_VERTEX
         // No RAY_TRACING_PIPELINE
-        // No DRAW_INDEX
+        | Caps::DRAW_INDEX
         // No MEMORY_DECORATION_VOLATILE
         | Caps::MEMORY_DECORATION_COHERENT
         | Caps::LINEAR_INTERPOLATION

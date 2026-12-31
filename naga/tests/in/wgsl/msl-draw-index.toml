@@ -1,0 +1,18 @@
+capabilities = "DRAW_INDEX"
+targets = "METAL"
+
+[msl_pipeline]
+allow_and_force_point_size = false
+vertex_pulling_transform = true
+
+[[msl_pipeline.vertex_buffer_mappings]]
+attributes = [{ offset = 0, shader_location = 0, format = "float32x2" }]
+id = 1
+step_mode = "ByVertex"
+stride = 8
+
+[msl.per_entry_point_map.main]
+resources = [
+    { bind_target = { buffer = 0, mutable = false }, resource_binding = { group = 0, binding = 0 } },
+]
+sizes_buffer = 24

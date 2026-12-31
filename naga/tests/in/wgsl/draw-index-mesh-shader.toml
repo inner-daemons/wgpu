@@ -1,0 +1,11 @@
+capabilities = "MESH_SHADER | DRAW_INDEX"
+targets = "WGSL | METAL"
+
+[msl]
+lang_version = [3, 0]
+
+[msl.per_entry_point_map.ts_main]
+sizes_buffer = 24
+
+[msl.per_entry_point_map.ms_main]
+sizes_buffer = 24
