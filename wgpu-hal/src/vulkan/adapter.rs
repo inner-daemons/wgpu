@@ -1235,9 +1235,12 @@ impl PhysicalDeviceFeatures {
 
         features.set(
             F::SHADER_DRAW_INDEX,
-            self.shader_draw_parameters
-                .is_some_and(|a| a.shader_draw_parameters != 0)
-                || caps.supports_extension(c"VK_KHR_shader_draw_parameters"),
+            supports_shader_draw_index(
+                self.core.multi_draw_indirect != 0,
+                self.shader_draw_parameters
+                    .is_some_and(|a| a.shader_draw_parameters != 0)
+                    || caps.supports_extension(c"VK_KHR_shader_draw_parameters"),
+            ),
         );
 
         features.set(
@@ -3847,6 +3850,11 @@ fn supports_bgra8unorm_storage(
     }
 }
 
+// Without `multiDrawIndirect`, multi-draws are recorded as single draws, where `DrawIndex` is 0.
+fn supports_shader_draw_index(multi_draw_indirect: bool, shader_draw_parameters: bool) -> bool {
+    multi_draw_indirect && shader_draw_parameters
+}
+
 // For https://github.com/gfx-rs/wgpu/issues/4599
 // Intel iGPUs with outdated drivers can break rendering if `VK_EXT_robustness2` is used.
 // Driver version 31.0.101.2115 works, but there's probably an earlier functional version.
@@ -4018,6 +4026,13 @@ fn query_cooperative_matrix_properties(
 #[cfg(test)]
 mod tests {
     use super::arm_driver_leaks_timeline_semaphores as leaks;
+
+    #[test]
+    fn shader_draw_index_requirements() {
+        assert!(super::supports_shader_draw_index(true, true));
+        assert!(!super::supports_shader_draw_index(false, true));
+        assert!(!super::supports_shader_draw_index(true, false));
+    }
 
     #[test]
     fn arm_timeline_semaphore_driver_versions() {

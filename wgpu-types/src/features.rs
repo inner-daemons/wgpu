@@ -1161,12 +1161,12 @@ features! {
         /// Enables shader `draw_index` builtin.
         ///
         /// Supported platforms:
-        /// - GLES
-        /// - Vulkan
+        /// - Vulkan (with `multiDrawIndirect`)
         ///
         /// Potential platforms:
         /// - DX12
         /// - Metal
+        /// - GLES
         ///
         /// This is a native only feature.
         #[name("wgpu-shader-draw-index")]
