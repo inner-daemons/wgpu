@@ -19,6 +19,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_MULTI_DRAW_INDIRECT_COUNT,
         MESH_PIPELINE_BASIC_MESH_NO_DRAW,
         MESH_PIPELINE_BASIC_TASK_MESH_FRAG_NO_DRAW,
+        MESH_STORAGE_THEN_COMPUTE,
     ]);
 }
 
@@ -554,3 +555,159 @@ pub static MESH_MULTI_DRAW_INDIRECT_COUNT: GpuTestConfiguration =
             },
         );
     });
+
+/// Without the barrier between the passes, this is only reported by synchronization validation
+/// with `VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1`.
+#[apply(gpu_test!)]
+pub static MESH_STORAGE_THEN_COMPUTE: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(
+        TestParameters::default()
+            .features(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
+            .downlevel_flags(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+            .limits(wgpu::Limits::default().using_recommended_minimum_mesh_shader_values()),
+    )
+    .run_async(|ctx| async move { mesh_storage_then_compute(&ctx).await });
+
+async fn mesh_storage_then_compute(ctx: &TestingContext) {
+    let device = &ctx.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "
+            enable wgpu_mesh_shader;
+
+            @group(0) @binding(0) var<storage, read_write> written: array<u32, 128>;
+            var<task_payload> payload: u32;
+
+            @task @payload(payload) @workgroup_size(64)
+            fn ts_main(
+                @builtin(local_invocation_index) lid: u32,
+            ) -> @builtin(mesh_task_size) vec3<u32> {
+                written[lid] = 1000 + lid;
+                if lid == 0 { payload = 64; }
+                return vec3(1, 1, 1);
+            }
+
+            struct V { @builtin(position) position: vec4<f32> }
+            struct P { @builtin(triangle_indices) indices: vec3<u32> }
+            struct MeshOutput {
+                @builtin(vertices) vertices: array<V, 3>,
+                @builtin(primitives) primitives: array<P, 1>,
+                @builtin(vertex_count) vertex_count: u32,
+                @builtin(primitive_count) primitive_count: u32,
+            }
+            var<workgroup> mesh_output: MeshOutput;
+
+            @mesh(mesh_output) @payload(payload) @workgroup_size(64)
+            fn ms_main(@builtin(local_invocation_index) lid: u32) {
+                let i = payload + lid;
+                written[i] = 1000 + i;
+            }
+
+            @group(0) @binding(1) var<storage, read> source: array<u32, 128>;
+            @group(0) @binding(2) var<storage, read_write> copy: array<u32, 128>;
+            @compute @workgroup_size(64)
+            fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+                copy[id.x] = source[id.x] + 1;
+            }"
+            .into(),
+        ),
+    });
+    let (_depth_image, depth_view, depth_state) = create_depth(device);
+    let render = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+        label: None,
+        layout: None,
+        task: Some(wgpu::TaskState {
+            module: &module,
+            entry_point: Some("ts_main"),
+            compilation_options: Default::default(),
+        }),
+        mesh: wgpu::MeshState {
+            module: &module,
+            entry_point: Some("ms_main"),
+            compilation_options: Default::default(),
+        },
+        fragment: None,
+        primitive: Default::default(),
+        depth_stencil: Some(depth_state),
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    });
+    let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("cs_main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+
+    let buffer = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4 * 128,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let written = buffer(wgpu::BufferUsages::STORAGE);
+    let copy = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let readback = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let render_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &render.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: written.as_entire_binding(),
+        }],
+    });
+    let compute_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &compute.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: written.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: copy.as_entire_binding(),
+            },
+        ],
+    });
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&render);
+        pass.set_bind_group(0, &render_group, &[]);
+        pass.draw_mesh_tasks(1, 1, 1);
+    }
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&compute);
+        pass.set_bind_group(0, &compute_group, &[]);
+        pass.dispatch_workgroups(2, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&copy, 0, &readback, 0, readback.size());
+    ctx.queue.submit([encoder.finish()]);
+
+    let slice = readback.slice(..);
+    slice.map_async(wgpu::MapMode::Read, Result::unwrap);
+    ctx.async_poll(wgpu::PollType::wait_indefinitely())
+        .await
+        .unwrap();
+    let copied: Vec<u32> = bytemuck::pod_collect_to_vec(&slice.get_mapped_range().unwrap());
+    assert_eq!(copied, (0..128).map(|i| 1001 + i).collect::<Vec<_>>());
+}

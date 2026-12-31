@@ -739,6 +739,11 @@ fn shader_stages(queue_flags: vk::QueueFlags, features: wgt::Features) -> vk::Pi
 
     if queue_flags.contains(vk::QueueFlags::GRAPHICS) {
         stages |= vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER;
+        // This feature enables both `meshShader` and `taskShader` on the device.
+        if features.contains(wgt::Features::EXPERIMENTAL_MESH_SHADER) {
+            stages |=
+                vk::PipelineStageFlags::TASK_SHADER_EXT | vk::PipelineStageFlags::MESH_SHADER_EXT;
+        }
     }
     if queue_flags.contains(vk::QueueFlags::COMPUTE) {
         stages |= vk::PipelineStageFlags::COMPUTE_SHADER;
@@ -1292,6 +1297,24 @@ mod tests {
     }
 
     #[test]
+    fn buffer_shader_stages_include_mesh_stages() {
+        let usage = wgt::BufferUses::STORAGE_READ_WRITE;
+        let features = wgt::Features::EXPERIMENTAL_MESH_SHADER;
+
+        let (stages, _) = map_buffer_usage_to_barrier(usage, vk::QueueFlags::GRAPHICS, features);
+        assert_eq!(
+            stages,
+            vk::PipelineStageFlags::VERTEX_SHADER
+                | vk::PipelineStageFlags::FRAGMENT_SHADER
+                | vk::PipelineStageFlags::TASK_SHADER_EXT
+                | vk::PipelineStageFlags::MESH_SHADER_EXT
+        );
+
+        let (stages, _) = map_buffer_usage_to_barrier(usage, vk::QueueFlags::COMPUTE, features);
+        assert_eq!(stages, vk::PipelineStageFlags::COMPUTE_SHADER);
+    }
+
+    #[test]
     fn non_shader_buffer_usage_is_unchanged() {
         let (stages, access) = map_buffer_usage_to_barrier(
             wgt::BufferUses::COPY_SRC | wgt::BufferUses::VERTEX,
@@ -1347,6 +1370,26 @@ mod tests {
                 | vk::PipelineStageFlags::COMPUTE_SHADER
         );
         assert_eq!(access, vk::AccessFlags::SHADER_READ);
+    }
+
+    #[test]
+    fn texture_shader_stages_include_mesh_stages() {
+        let usage = wgt::TextureUses::STORAGE_READ_WRITE;
+        let features = wgt::Features::EXPERIMENTAL_MESH_SHADER;
+
+        let (stages, _) =
+            map_texture_usage_to_barrier(usage, vk::QueueFlags::GRAPHICS, false, features);
+        assert_eq!(
+            stages,
+            vk::PipelineStageFlags::VERTEX_SHADER
+                | vk::PipelineStageFlags::FRAGMENT_SHADER
+                | vk::PipelineStageFlags::TASK_SHADER_EXT
+                | vk::PipelineStageFlags::MESH_SHADER_EXT
+        );
+
+        let (stages, _) =
+            map_texture_usage_to_barrier(usage, vk::QueueFlags::COMPUTE, false, features);
+        assert_eq!(stages, vk::PipelineStageFlags::COMPUTE_SHADER);
     }
 
     #[test]
