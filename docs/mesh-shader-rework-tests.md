@@ -252,18 +252,21 @@ All are in `tests/tests/wgpu-gpu/mesh_shader/`. The comment above each test name
 | ---------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `basic.rs`       | B02 to B14, L04                                                                                                   |
 | `grids.rs`       | G01 to G04, G06, G07, G15, G16, O25                                                                               |
-| `limits.rs`      | G05, L01, L03, L04, L11, L13, L20 to L23, L30 to L32, R13                                                         |
+| `images.rs`      | O29, X08 |
+| `limits.rs`      | G05, L01 to L04, L11 to L13, L20 to L23, L30 to L32, R13                                                         |
 | `multiview.rs`   | V15, V17 to V19, V23, and unread per-primitive data on Metal, also with a depth output. V16 is in `../multiview/` |
 | `odd_uses.rs`    | O01 to O04, O06 to O08, O10, O12, O13, O16 to O18, O20, O21, O23, O24, O27, O28, O32, O34, R06                    |
 | `outputs.rs`     | O09, O11                                                                                                          |
+| `passes.rs`      | O22, O26, O30, O33 |
 | `payloads.rs`    | L10, O19, G14 for direct draws, G23, R02, R04                                                                     |
 | `random.rs`      | X01                                                                                                               |
 | `regressions.rs` | R01, R11                                                                                                          |
 | `safety.rs`      | O05, O14, O15, X05 to X07                                                                                         |
 | `mod.rs`         | Older tests in the new syntax, also R12. Those with indirect draws are skipped until step 12                      |
 
-B01 waits for the example. L02 and L12 have no test of their own: L03 and L13 use the adapter's limits, but L13 is skipped on lavapipe.
-These don't exist yet, and none has priority M: G08, O22, O26, O29, O30, O33, X02, X03, X08, and the 64/64 case of V19.
+B01 waits for the example. These don't exist yet, and none has priority M: G08, X02 and X03. The second part of V19, `MESH_MOST_LOCATIONS_TWO_VIEWS`,
+needs 30 locations and multiview, which only D3D12 and some Vulkan drivers have. Of the cases of L02, `MESH_HIGHEST_LOCATION` is case 47, and case 42 is in
+`MESH_LOCATIONS_CLIP_DISTANCES`. With one vertex, as in case 32, nothing can be drawn, so that case only checks that the pipeline works.
 
 ## 3. Building blocks
 

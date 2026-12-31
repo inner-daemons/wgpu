@@ -15,6 +15,10 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_LOCATIONS_CLIP_DISTANCES,
         MESH_LOCATIONS_POINTS,
         MESH_MOST_LOCATIONS,
+        MESH_LOCATIONS_RAISED,
+        MESH_LOCATIONS_RAISED_FEW_VERTICES,
+        MESH_HIGHEST_LOCATION,
+        MESH_LARGEST_PAYLOAD,
         MESH_WORKGROUP_SHAPES,
         MESH_FULL_MEMORY,
         MESH_EVERYTHING_FULL,
@@ -318,7 +322,8 @@ impl Outputs {
             return;
         };
         for (i, record) in output.records.iter().enumerate() {
-            let is_hit = (i as u32) < ids;
+            // With one vertex, no triangle has an area.
+            let is_hit = (i as u32) < ids && (self.counts[0] > 1 || self.is_points);
             assert_eq!(record[0] > 0, is_hit, "{self:?}, record {i}");
             assert_eq!(
                 record[1], UNWRITTEN,
@@ -403,6 +408,15 @@ pub static MESH_LOCATIONS_CLIP_DISTANCES: GpuTestConfiguration = GpuTestConfigur
             };
             check_outputs(&ctx, outputs).await;
         }
+        // L02, with 9 locations
+        if ctx.adapter.limits().max_mesh_output_locations >= 9 {
+            let ctx = with_limits(&ctx, |limits, _| limits.max_mesh_output_locations = 9).await;
+            let outputs = Outputs {
+                clip_distances: 8,
+                ..Outputs::new([128, 128], [1, 0])
+            };
+            check_outputs(&ctx, outputs).await;
+        }
     });
 
 /// L01 and L04 with points, whose hidden size takes one location
@@ -465,6 +479,177 @@ pub static MESH_MOST_LOCATIONS: GpuTestConfiguration = GpuTestConfiguration::new
             }
             check_outputs(&ctx, Outputs::new(counts, *splits.last().unwrap())).await;
         }
+    });
+
+/// The cases of section 8.4 that need more than the default. Those that the adapter doesn't have
+/// enough locations for are left out.
+async fn check_raised(ctx: &TestingContext, cases: &[([u32; 2], [u32; 2])]) {
+    let ctx = with_limits(ctx, |limits, adapter| {
+        limits.max_mesh_output_locations = adapter.max_mesh_output_locations;
+        limits.max_inter_stage_shader_variables = adapter.max_inter_stage_shader_variables;
+    })
+    .await;
+    for &(counts, locations) in cases {
+        let outputs = Outputs::new(counts, locations);
+        let [vertex, primitive] = locations;
+        let limits = &ctx.device_limits;
+        if vertex + primitive > limits.max_mesh_output_locations
+            || vertex - 1 + primitive > limits.max_inter_stage_shader_variables
+        {
+            println!("skipped: {outputs:?}");
+            continue;
+        }
+        check_outputs(&ctx, outputs).await;
+    }
+}
+
+/// L02, up to 16 locations
+#[apply(gpu_test!)]
+pub static MESH_LOCATIONS_RAISED: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let cases = [
+            ([255, 255], [8, 0]),
+            ([128, 128], [8, 8]),
+            ([128, 128], [15, 1]),
+            ([128, 128], [15, 0]),
+            ([224, 32], [8, 8]),
+            ([1, 256], [8, 7]),
+            ([160, 1], [12, 4]),
+        ];
+        check_raised(&ctx, &cases).await;
+    });
+
+/// L02, more than 16 locations
+#[apply(gpu_test!)]
+pub static MESH_LOCATIONS_RAISED_FEW_VERTICES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let cases = [
+            ([64, 124], [28, 2]),
+            ([64, 128], [28, 2]),
+            ([64, 64], [31, 0]),
+            ([64, 64], [1, 30]),
+            ([33, 33], [31, 0]),
+            ([32, 32], [31, 0]),
+            ([96, 32], [20, 4]),
+        ];
+        check_raised(&ctx, &cases).await;
+    });
+
+/// L02, case 47: the highest location number, in the vertices and in the primitives. Does nothing
+/// if the adapter has fewer.
+#[apply(gpu_test!)]
+pub static MESH_HIGHEST_LOCATION: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        if ctx.adapter.limits().max_inter_stage_shader_variables < 31 {
+            return;
+        }
+        let ctx = with_limits(&ctx, |limits, _| {
+            limits.max_inter_stage_shader_variables = 31
+        })
+        .await;
+        for (vertex, primitive) in [
+            ("@location(30) @interpolate(flat, first) a: u32,", ""),
+            ("", "@location(30) @interpolate(per_primitive) a: u32,"),
+        ] {
+            let in_vertex = !vertex.is_empty();
+            let source = format!(
+                "
+                struct V {{ @builtin(position) position: vec4<f32>, {vertex} }}
+                struct P {{ @builtin(cull_primitive) cull: bool, {primitive} }}
+                struct Input {{ {vertex} {primitive} }}
+                @mesh(triangles) @vertices(3, V) @primitives(1, P) @workgroup_size(1)
+                fn ms_main() {{
+                    setMeshOutputs(3, 1);
+                    for (var i = 0u; i < 3; i++) {{
+                        var v: V;
+                        v.position = fullscreen(i);
+                        {set_vertex}
+                        setVertex(i, v);
+                    }}
+                    setPrimitiveIndices(0, vec3(0, 1, 2));
+                    var p: P;
+                    {set_primitive}
+                    setPrimitive(0, p);
+                }}
+                @fragment
+                fn fs_main(input: Input) -> @location(0) vec4<u32> {{
+                    atomicStore(&records[0][1], input.a);
+                    atomicAdd(&records[0][0], 1);
+                    return vec4(1);
+                }}",
+                set_vertex = if in_vertex { "v.a = 3030;" } else { "" },
+                set_primitive = if in_vertex { "" } else { "p.a = 3030;" },
+            );
+            let program = Program {
+                source: &source,
+                ..Default::default()
+            };
+            let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+            let output = render(&ctx, &program, &[draw]).await;
+            output.assert_record(0, &[3030]);
+        }
+    });
+
+/// L12. Does nothing if the adapter has no more than the default.
+#[apply(gpu_test!)]
+pub static MESH_LARGEST_PAYLOAD: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(mesh_params())
+    .run_async(|ctx| async move {
+        let size = ctx.adapter.limits().max_task_payload_size;
+        if size == ctx.device_limits.max_task_payload_size {
+            println!("the adapter has the default of {size} bytes");
+            return;
+        }
+        let ctx = with_limits(&ctx, |limits, adapter| {
+            limits.max_task_payload_size = adapter.max_task_payload_size;
+        })
+        .await;
+        let count = size / 4;
+        println!("{size} bytes");
+        let source = format!(
+            "
+            struct V {{ @builtin(position) position: vec4<f32> }}
+            var<task_payload> payload: array<u32, {count}>;
+
+            fn word(i: u32) -> u32 {{ return (i + params.x) * 2654435761u; }}
+
+            @task @payload(payload) @workgroup_size(128)
+            fn ts_main(@builtin(local_invocation_index) lid: u32) {{
+                for (var i = lid; i < {count}; i += 128) {{ payload[i] = word(i); }}
+                emitMeshTasks(1, 1, 1);
+            }}
+            @mesh(triangles) @vertices(3, V) @primitives(1) @payload(payload)
+            @workgroup_size(128)
+            fn ms_main(@builtin(local_invocation_index) lid: u32) {{
+                setMeshOutputs(0, 0);
+                var right = 0u;
+                for (var i = lid; i < {count}; i += 128) {{ right += u32(payload[i] == word(i)); }}
+                atomicAdd(&records[0][1], right);
+            }}
+            @fragment
+            fn fs_main() -> @location(0) vec4<u32> {{ return vec4(1); }}"
+        );
+        let program = Program {
+            source: &source,
+            // The code that zeroes the payload takes lavapipe over 30 seconds to compile, and
+            // every word is written here.
+            zero_initialize_workgroup_memory: false,
+            ..Default::default()
+        };
+        let geometry = Geometry::Mesh {
+            task: Some("ts_main"),
+            mesh: "ms_main",
+            grid: [1; 3],
+        };
+        let draw = Draw {
+            params: [7, 0, 0, 0],
+            ..Draw::new(geometry, "fs_main")
+        };
+        let output = render(&ctx, &program, &[draw]).await;
+        assert_eq!(output.records[0][1].wrapping_sub(UNWRITTEN), count);
     });
 
 /// L13. Metal corrupts payloads that are too large, but only with many in flight.

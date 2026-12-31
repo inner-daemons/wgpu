@@ -15,6 +15,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         MESH_LARGEST_MULTIVIEW,
         MESH_LARGEST_MULTIVIEW_EARLY_TESTS,
         MESH_LARGEST_MULTIVIEW_COLOR,
+        MESH_MOST_LOCATIONS_TWO_VIEWS,
         MESH_TWO_VIEWS,
         MESH_THREE_VIEWS,
         MESH_EIGHT_VIEWS,
@@ -199,6 +200,70 @@ pub static MESH_LARGEST_MULTIVIEW: GpuTestConfiguration = GpuTestConfiguration::
 pub static MESH_LARGEST_MULTIVIEW_EARLY_TESTS: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(multiview_params(2).features(wgpu::Features::SHADER_EARLY_DEPTH_TEST))
     .run_async(|ctx| async move { check_largest(&ctx, "@early_depth_test(force)").await });
+
+/// V19, the second part: 64/64 with 15 locations, all of which count once for each view.
+#[apply(gpu_test!)]
+pub static MESH_MOST_LOCATIONS_TWO_VIEWS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(multiview_params(2).limits(wgpu::Limits {
+        max_multiview_view_count: 2,
+        max_mesh_multiview_view_count: 2,
+        max_mesh_output_locations: 30,
+        ..wgpu::Limits::default().using_recommended_minimum_mesh_shader_values()
+    }))
+    .run_async(|ctx| async move {
+        let locations = 0..14;
+        let members: String = locations
+            .clone()
+            .map(|l| format!("@location({l}) @interpolate(flat, first) a{l}: vec4<u32>,\n"))
+            .collect();
+        let stores: String = locations
+            .clone()
+            .map(|l| format!("v.a{l} = value(i, {l}, view);\n"))
+            .collect();
+        let checks: String = locations
+            .map(|l| format!("wrong |= u32(any(v.a{l} != value(i, {l}, view)));\n"))
+            .collect();
+        let source = format!(
+            "
+            struct V {{ @builtin(position) position: vec4<f32>, {members} }}
+            fn value(i: u32, location: u32, view: u32) -> vec4<u32> {{
+                return vec4(i, location, view, i * 100 + location * 2 + view);
+            }}
+            @mesh(triangles) @vertices(64, V) @primitives(64) @workgroup_size(64)
+            fn ms_main(
+                @builtin(local_invocation_index) i: u32,
+                @builtin(view_index) view: u32,
+            ) {{
+                setMeshOutputs(64, 64);
+                var v: V;
+                v.position = ring(i, 64);
+                {stores}
+                setVertex(i, v);
+                setPrimitiveIndices(i, vec3(i, ring_corner(i, 1, 64), ring_corner(i, 2, 64)));
+            }}
+            @fragment
+            fn fs_main(v: V, @builtin(view_index) view: u32) -> @location(0) vec4<u32> {{
+                let i = v.a0.x;
+                var wrong = 0u;
+                {checks}
+                if wrong != 0 {{ atomicStore(&records[i][3], 1); }}
+                atomicStore(&records[i][1 + view], 1);
+                atomicAdd(&records[i][0], 1);
+                return vec4(1);
+            }}"
+        );
+        let program = Program {
+            source: &source,
+            views: 2,
+            ..Default::default()
+        };
+        let draw = Draw::new(Geometry::mesh("ms_main"), "fs_main");
+        let output = render(&ctx, &program, &[draw]).await;
+        for i in 0..64 {
+            output.assert_record(i, &[1, 1, UNWRITTEN]);
+        }
+        output.assert_no_records_from(64);
+    });
 
 /// V19 with fragment shaders that only write a color. They don't read `view_index`, because
 /// Metal's compiler can crash if they also read per-primitive data.
