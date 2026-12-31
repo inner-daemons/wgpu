@@ -578,7 +578,7 @@ features! {
         ///
         /// Supported platforms:
         /// - DX12
-        /// - Vulkan 1.2+ (or VK_KHR_draw_indirect_count)
+        /// - Vulkan 1.2+ (or VK_KHR_draw_indirect_count), with `multiDrawIndirect`
         ///
         /// This is a native only feature.
         ///

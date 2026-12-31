@@ -939,7 +939,10 @@ impl PhysicalDeviceFeatures {
         //if caps.supports_extension(ext::sampler_filter_minmax::NAME) {
         features.set(
             F::MULTI_DRAW_INDIRECT_COUNT,
-            caps.supports_extension(khr::draw_indirect_count::NAME),
+            supports_multi_draw_indirect_count(
+                self.core.multi_draw_indirect != 0,
+                caps.supports_extension(khr::draw_indirect_count::NAME),
+            ),
         );
         features.set(
             F::CONSERVATIVE_RASTERIZATION,
@@ -4023,6 +4026,14 @@ fn query_cooperative_matrix_properties(
     result
 }
 
+// `maxDrawIndirectCount` may be 1 without `multiDrawIndirect`.
+fn supports_multi_draw_indirect_count(
+    multi_draw_indirect: bool,
+    draw_indirect_count: bool,
+) -> bool {
+    multi_draw_indirect && draw_indirect_count
+}
+
 #[cfg(test)]
 mod tests {
     use super::arm_driver_leaks_timeline_semaphores as leaks;
@@ -4045,5 +4056,12 @@ mod tests {
         assert!(leaks("?"));
         assert!(leaks("v1.x50p0"));
         assert!(leaks("v1.r50"));
+    }
+
+    #[test]
+    fn multi_draw_indirect_count_requirements() {
+        assert!(super::supports_multi_draw_indirect_count(true, true));
+        assert!(!super::supports_multi_draw_indirect_count(false, true));
+        assert!(!super::supports_multi_draw_indirect_count(true, false));
     }
 }
