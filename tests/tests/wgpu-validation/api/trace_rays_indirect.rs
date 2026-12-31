@@ -222,3 +222,60 @@ fn buffer_must_not_be_bound_writable() {
         Some("Attempted to use Buffer with 'bound buffer' label with"),
     );
 }
+
+/// The types of the payloads must be the same, not only as large.
+#[test]
+fn payload_types_must_match() {
+    let (device, _queue) = Device::noop(&DeviceDescriptor {
+        required_features: INDIRECT_FEATURES,
+        required_limits: Limits::defaults()
+            .using_minimum_supported_acceleration_structure_values()
+            .using_minimum_supported_ray_tracing_pipeline_values(),
+        // SAFETY: the noop backend does not execute anything.
+        experimental_features: unsafe { ExperimentalFeatures::enabled() },
+        ..Default::default()
+    });
+    let module = |source: &str, ty: &str| {
+        // A payload that the ray generation shader doesn't use doesn't matter.
+        let source = source
+            .replace("payload: u32", &format!("payload: {ty}"))
+            .replace("atomicAdd", "_ = payload; atomicAdd");
+        let source =
+            format!("{source} struct A {{ x: u32, y: f32 }} struct B {{ z: u32, w: f32 }}");
+        device.create_shader_module(ShaderModuleDescriptor {
+            label: None,
+            source: ShaderSource::Wgsl(source.into()),
+        })
+    };
+    for (ray_generation, miss, same) in [
+        ("u32", "u32", true),
+        ("A", "B", true),
+        ("u32", "f32", false),
+        ("vec2<u32>", "A", false),
+        ("array<u32, 2>", "array<u32, 3>", false),
+    ] {
+        let ray_generation = module(RAY_GENERATION_SHADER, ray_generation);
+        let miss = module(MISS_SHADER, miss);
+        let stage = |module| RayTracingStage {
+            module,
+            entry_point: None,
+            compilation_options: Default::default(),
+        };
+        let create = || {
+            device.create_ray_tracing_pipeline(&RayTracingPipelineDescriptor {
+                label: None,
+                layout: None,
+                ray_generation: stage(&ray_generation),
+                miss: stage(&miss),
+                intersections: &[],
+                max_recursion_depth: 1,
+                cache: None,
+            })
+        };
+        if same {
+            valid(&device, create);
+        } else {
+            fail(&device, create, Some("Ray tracing payloads do not match"));
+        }
+    }
+}

@@ -830,7 +830,19 @@ fn shared_locations_with_64_bits() {
     ] {
         check_valid(&source(ty, [0, 2], 3));
         check_valid(&source(ty, [3, 0], 1));
+        // Vulkan rejects the wide types here too, but naga only checks mesh shaders for that.
+        check_valid(&format!(
+            "enable wgpu_f64;
+            enable wgpu_int64;
+            struct A {{
+                @builtin(position) pos: vec4<f32>,
+                @location(0) @interpolate(flat) x: {ty},
+                @location(1) y: f32,
+            }}
+            @vertex fn main() -> A {{ return A(); }}"
+        ));
         for (v, p, message) in [
+            ([0, 1], 4, "Multiple bindings at location 1 are present"),
             ([1, 2], 4, "Multiple bindings at location 2 are present"),
             ([1, 5], 2, &format!("{both} 2")),
             ([5, 3], 2, &format!("{both} 3")),

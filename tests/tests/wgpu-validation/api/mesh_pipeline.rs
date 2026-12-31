@@ -192,6 +192,7 @@ struct Outputs {
     cull_primitive: bool,
     primitive_index: bool,
     view_index: bool,
+    local_invocation_index: bool,
 }
 
 impl Default for Outputs {
@@ -206,6 +207,7 @@ impl Default for Outputs {
             cull_primitive: false,
             primitive_index: false,
             view_index: false,
+            local_invocation_index: false,
         }
     }
 }
@@ -257,11 +259,13 @@ impl Outputs {
             LineList => "lines",
             _ => "triangles",
         };
-        let input = if self.view_index {
-            "@builtin(view_index) view: u32"
-        } else {
-            ""
-        };
+        let mut inputs = String::new();
+        if self.view_index {
+            inputs += "@builtin(view_index) view: u32,";
+        }
+        if self.local_invocation_index {
+            inputs += "@builtin(local_invocation_index) lid: u32,";
+        }
         let [max_vertices, max_primitives] = self.max;
         format!(
             "{ENABLE}
@@ -271,7 +275,7 @@ impl Outputs {
             @vertices({max_vertices}, V)
             @primitives({max_primitives}{primitive_type})
             @workgroup_size(1)
-            fn ms_main({input}) {{ setMeshOutputs(0, 0); }}"
+            fn ms_main({inputs}) {{ setMeshOutputs(0, 0); }}"
         )
     }
 
@@ -390,6 +394,12 @@ fn payload_types() {
         ["array<Packed, 2>", "array<Padded, 2>"],
         ["Pair", "OtherPair"],
         ["SecondLarger", "LastLarger"],
+        // Only the length of an array differs, and the padding after it.
+        ["Two", "Three"],
+        ["array<Two, 2>", "array<Three, 2>"],
+        // Only the padding at the end of a member differs.
+        ["OuterTight", "OuterLoose"],
+        ["array<OuterTight, 2>", "array<OuterLoose, 2>"],
     ] {
         const ITEMS: &str = "
             struct Mixed { a: f32, b: vec4<f32> }
@@ -402,7 +412,13 @@ fn payload_types() {
             struct Pair { a: Wrapped, b: u32 }
             struct OtherPair { a: u32, b: Wrapped }
             struct SecondLarger { a: u32, @size(8) b: u32, c: u32 }
-            struct LastLarger { a: u32, b: u32, @size(8) c: u32 }";
+            struct LastLarger { a: u32, b: u32, @size(8) c: u32 }
+            struct Two { a: array<u32, 2>, @align(16) b: u32 }
+            struct Three { a: array<u32, 3>, @align(16) b: u32 }
+            struct Tight { a: u32 }
+            struct Loose { @size(8) a: u32 }
+            struct OuterTight { a: Tight, @align(16) b: u32 }
+            struct OuterLoose { a: Loose, @align(16) b: u32 }";
         check([ITEMS, task], [ITEMS, mesh], false);
         check([ITEMS, mesh], [ITEMS, task], false);
         check([ITEMS, task], [ITEMS, task], true);
@@ -1243,6 +1259,21 @@ fn counted_locations() {
     .check(&device, 0, None);
 }
 
+/// C26: lines have no additional location per vertex, unlike points.
+#[test]
+fn locations_of_lines() {
+    let device = mesh_device(mesh_limits());
+    for counted in [[8, 0], [4, 4], [1, 7]] {
+        let lines = |[vertex, primitive]: [u32; 2]| Outputs {
+            topology: LineList,
+            ..Outputs::counted([256, 256], [vertex, primitive])
+        };
+        lines(counted).check(&device, 0, None);
+        lines([counted[0] + 1, counted[1]]).check(&device, 0, Some(&[LOCATIONS]));
+        lines([counted[0], counted[1] + 1]).check(&device, 0, Some(&[LOCATIONS]));
+    }
+}
+
 /// C26, the third table of section 8.4
 #[test]
 fn location_numbers() {
@@ -1315,6 +1346,61 @@ fn wide_locations() {
                     Some(&["max_inter_stage_shader_variables"]),
                 );
             }
+        }
+    }
+}
+
+/// For vertex shaders, wgpu counts a location for each output, whatever its type is. Vulkan
+/// counts two for vectors of three or four 64-bit components, but that isn't checked yet.
+#[test]
+fn wide_vertex_outputs() {
+    let device = mesh_device(mesh_limits());
+    let limit = device.limits().max_inter_stage_shader_variables;
+    for ty in ["vec4<f32>", "vec4<f64>"] {
+        for (location, expected) in [
+            (limit - 1, None),
+            (limit, Some("max_inter_stage_shader_variables")),
+        ] {
+            let source = format!(
+                "{ENABLE}
+                struct V {{
+                    @builtin(position) position: vec4<f32>,
+                    @location({location}) @interpolate(flat) a: {ty},
+                }}
+                @vertex fn vs_main() -> V {{ return V(); }}"
+            );
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: None,
+                source: ShaderSource::Wgsl(source.into()),
+            });
+            let create = || {
+                device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: None,
+                    layout: None,
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: None,
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(CompareFunction::Always),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: None,
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            match expected {
+                None => valid(&device, create),
+                Some(_) => fail(&device, create, expected),
+            };
         }
     }
 }
@@ -1537,16 +1623,22 @@ fn multiview_locations() {
         ([256, 32], [7, 7], true),
         ([256, 32], [7, 8], false),
     ] {
-        let outputs = Outputs::counted(max, counted);
-        for mask in [0b1, 0b11, 0b1000_0000] {
-            let expected: &[&str] = &[
-                OUTPUT_SIZE,
-                "one location more",
-                &format!("with {} locations.", counted[1] + 1),
-            ];
-            outputs.check(&device, mask, (!fits).then_some(expected));
+        // Other built-ins make no difference.
+        for local_invocation_index in [false, true] {
+            let outputs = Outputs {
+                local_invocation_index,
+                ..Outputs::counted(max, counted)
+            };
+            for mask in [0b1, 0b11, 0b1000_0000] {
+                let expected: &[&str] = &[
+                    OUTPUT_SIZE,
+                    "one location more",
+                    &format!("with {} locations.", counted[1] + 1),
+                ];
+                outputs.check(&device, mask, (!fits).then_some(expected));
+            }
+            outputs.check(&device, 0, None);
         }
-        outputs.check(&device, 0, None);
     }
 
     // Only the mesh shader's own `view_index` counts.
